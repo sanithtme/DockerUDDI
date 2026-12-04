@@ -1,13 +1,870 @@
-let current=null;
-async function api(path,opt={}){let r=await fetch(path,{headers:{'Content-Type':'application/json'},...opt});let j=await r.json();if(!r.ok)throw new Error(j.error||r.statusText);return j}
-function esc(x){return String(x??'—').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
-function renderReadiness(r){let b=document.getElementById('readyBadge'),box=document.getElementById('readiness');if(!r){b.textContent='WAITING';return}b.textContent=r.deployment_ready?(r.traffic_ready?'DEPLOY + TRAFFIC READY':'DEPLOY READY'):'BLOCKED';b.className='statuspill '+(r.deployment_ready?'ok':'bad');box.innerHTML=(r.checks||[]).map(c=>`<div class="check ${c.ok===true?'ok':c.ok===false?'bad':''}"><div class="checkicon">${c.ok===true?'✓':c.ok===false?'!':'○'}</div><div><b>${esc(c.name)}</b><div>${esc(c.detail)}</div>${c.action&&c.ok!==true?`<small>${esc(c.action)}</small>`:''}</div></div>`).join('')}
-function renderState(s){let d=s?.deployment||{},r=s?.readiness,j=s?.job,box=document.getElementById('decision'),badge=document.getElementById('decisionBadge');renderReadiness(r);if(!r?.deployment_ready){badge.textContent='BLOCKED';badge.className='statuspill bad';box.innerHTML='<p>Resolve readiness blockers before deployment.</p>';return}if(s.reconciliation?.state==='partial'){badge.textContent='REVIEW REQUIRED';badge.className='statuspill bad';box.innerHTML='<p>Only part of the saved deployment could be verified. No deployment mutation is allowed.</p>';return}if(j?.running){badge.textContent='RUNNING';box.innerHTML='<p>An operation is running. Follow the live output below.</p>';return}if(!d.deployment_id||s.reconciliation?.state==='stale'){badge.textContent='READY TO DEPLOY';badge.className='statuspill ok';box.innerHTML='<button class="primary big" onclick="runDeploy(true)">Deploy New Demo</button>';return}if(d.phase==='ready'||d.phase==='traffic'){badge.textContent='DEMO READY';badge.className='statuspill ok';box.innerHTML=`<button class="primary big" ${r.traffic_ready?'':'disabled'} onclick="runAction('traffic',{})">Generate Traffic</button> <button onclick="cleanup()">Cleanup Demo</button>`;return}badge.textContent='RESUMABLE';box.innerHTML=`<p>Deployment <b>${esc(d.deployment_id)}</b> is incomplete at <b>${esc(d.phase)}</b>.</p><button class="primary big" onclick="runDeploy(false)">Resume Deployment</button> <button onclick="cleanup()">Cleanup Demo</button>`}
-function renderDeployment(s){let d=s?.deployment||{};document.getElementById('deployment').innerHTML=d.deployment_id?`<div class="facts">${[['Workspace',current],['Customer',document.getElementById('customer').value],['Deployment',d.deployment_id],['Phase',d.phase],['Service IP',d.service_ip||(d.service_network||{}).dns],['VGW',d.vgw_id]].map(x=>`<div class="fact"><b>${x[0]}</b>${esc(x[1])}</div>`).join('')}</div>`:'<p class="muted">No active deployment in this workspace.</p>';let j=s?.job;if(j){document.getElementById('job').textContent=`${j.action} · ${j.running?'running':'finished'} · ${j.elapsed}s${j.returncode===null?'':` · rc=${j.returncode}`}`;document.getElementById('log').textContent=(j.log_tail||[]).join('\n')||'Waiting for output…'}else{document.getElementById('job').textContent='No operation running.'}}
-async function openWorkspace(){let w=document.getElementById('workspace').value.trim(),c=document.getElementById('customer').value.trim(),k=document.getElementById('apiKey').value.trim(),btn=document.getElementById('openBtn');if(!w||!c||!k)return alert('Workspace name, customer/demo name, and API key are required.');btn.disabled=true;btn.textContent='Creating / validating…';try{let x=await api('/api/workspaces/open',{method:'POST',body:JSON.stringify({workspace:w,customer:c,infoblox_api_key:k})});current=x.workspace.workspace;document.getElementById('apiKey').value='';document.getElementById('badge').textContent='WORKSPACE '+current.toUpperCase();renderState(x.state);renderDeployment(x.state);startPolling()}catch(e){alert(e.message)}finally{btn.disabled=false;btn.textContent='Create / Open Workspace & Validate'}}
-async function state(){if(!current)return;try{let s=await api(`/api/workspaces/${encodeURIComponent(current)}/state`);renderState(s);renderDeployment(s)}catch(e){document.getElementById('badge').textContent='DISCONNECTED'}}
-async function runAction(action,body){if(!current)return;try{await api(`/api/workspaces/${encodeURIComponent(current)}/run/${action}`,{method:'POST',body:JSON.stringify(body||{})});state()}catch(e){alert(e.message)}}
-function runDeploy(isNew){if(isNew&&!confirm('Create a NEW demo deployment in this workspace?'))return;runAction('deploy',{new:isNew})}
-async function cleanup(){if(!current)return;let s=await api(`/api/workspaces/${encodeURIComponent(current)}/state`),id=s.deployment?.deployment_id;if(!id)return alert('No active deployment.');if(!confirm(`Cleanup deployment ${id}?`))return;runAction('cleanup',{confirm_deployment_id:id})}
-async function interrupt(){if(!current||!confirm('Interrupt the running operation? Saved state can be resumed.'))return;try{await api(`/api/workspaces/${encodeURIComponent(current)}/job/stop`,{method:'POST',body:'{}'});state()}catch(e){alert(e.message)}}
-let timer=null;function startPolling(){if(timer)clearInterval(timer);timer=setInterval(state,2000);state()}
+/* Infoblox NIOS-XaaS Demo Center
+ * One UI for both servers:
+ *   - host portal (workspace_web, mode "workspace-manager"): step 1 runs the installer, then every call is
+ *     proxied to the selected workspace container under /api/workspaces/<name>/...
+ *   - in-container web UI (demo_web, mode "workspace"): the workspace already exists; calls go to /api/...
+ * The backend stays authoritative for every gate; the browser only explains and asks.
+ */
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = x => String(x ?? '—').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* storage unavailable */ } },
+};
+const fmtDur = s => { s = Math.max(0, Math.round(s || 0)); const m = Math.floor(s / 60); return m ? `${m}m ${String(s % 60).padStart(2, '0')}s` : `${s}s`; };
+const num = n => Number(n).toLocaleString(undefined, { maximumFractionDigits: 1 });
+
+/* ------------------------------------------------------------------ icons */
+const ICONS = {
+  box: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+  folder: '<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  shield: '<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M17 6l3 3M14 9l2 2"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+  wave: '<path d="M3 12h3l3-8 6 16 3-8h3"/>',
+  sync: '<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/>',
+  plug: '<path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/>',
+  play: '<path d="M7 4v16l13-8z"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/>',
+  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+  gauge: '<path d="M4 18a9 9 0 1 1 16 0"/><path d="m12 14 4-5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  term: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
+  cloud: '<path d="M7 18a5 5 0 1 1 1-9.9A6 6 0 0 1 19.5 10 4 4 0 0 1 18 18z"/>',
+  laptop: '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
+  router: '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 16.5h.01M11 16.5h.01M8 13l4-7 4 7"/>',
+  check: '<path d="m5 12 5 5 9-10"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  alert: '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/>',
+  db: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+  bug: '<rect x="7" y="7" width="10" height="13" rx="5"/><path d="M12 7V4M7 12H3M21 12h-4M7 17l-3 2M17 17l3 2M7 8 4 6M17 8l3-2"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  building: '<path d="M4 21V5l8-2v18M12 9h8v12M8 8h.01M8 12h.01M8 16h.01M16 13h.01M16 17h.01"/>',
+  rocket: '<path d="M5 15c-1.5 1.5-2 5-2 5s3.5-.5 5-2M9 18l-3-3M14.5 4.5C17 2 21 3 21 3s1 4-1.5 6.5L13 16l-5-5z"/><circle cx="15.5" cy="8.5" r="1.5"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+};
+const ico = (n, s = 18) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+const hydrateIcons = (root = document) => $$('[data-ico]', root).forEach(el => { if (!el.firstChild) el.innerHTML = ico(el.dataset.ico, el.classList.contains('b-ico') ? 16 : 18); });
+
+/* ------------------------------------------------------------------ static data */
+const STEPS = [
+  { id: 'install', title: 'Install workspace', sub: 'Demo installer' },
+  { id: 'access', title: 'API key & licenses', sub: 'Validate entitlements' },
+  { id: 'params', title: 'Deployment parameters', sub: 'Region · VPN · services' },
+  { id: 'provision', title: 'Provision NIOS-XaaS', sub: 'Live progress' },
+  { id: 'status', title: 'Deployment status', sub: 'Tunnels · BGP · resources' },
+  { id: 'services', title: 'Enable services', sub: 'DNS · DHCP · Threat Defense' },
+  { id: 'traffic', title: 'Generate traffic', sub: 'DNS · TD · DHCP queries' },
+];
+const ENT_META = {
+  'Controller workspace': { ico: 'folder', api: 'Local workspace ownership and 0700 permissions', desc: 'Isolated per-SE workspace' },
+  'Infoblox authentication': { ico: 'key', api: 'GET /api/universalinfra/v1/endpoints/', desc: 'The Infoblox Portal accepts the API key' },
+  'NIOS-XaaS': { ico: 'cloud', api: 'GET /api/universalinfra/v1/endpoints/', desc: 'Universal service / NIOS-XaaS provisioning' },
+  'Threat Defense': { ico: 'shield', api: 'GET /api/atcfw/v1/security_policies', desc: 'Security policies (DNS firewall)' },
+  'DNS': { ico: 'globe', api: 'GET /api/ddi/v1/dns/view', desc: 'Universal DDI DNS configuration' },
+  'DHCP / IPAM': { ico: 'plug', api: 'GET /api/ddi/v1/ipam/ip_space', desc: 'IP spaces, subnets and ranges' },
+  'Asset Insights': { ico: 'users', api: 'POST /api/v1/assets/search', desc: 'Discovered device inventory' },
+  'TIDE': { ico: 'bug', api: 'GET /tide/api/data/threats/state', desc: 'Active threat intelligence indicators' },
+  'AWS deployment access': { ico: 'server', api: 'demo readiness → IAM role, shared VPC, security policy', desc: 'Controller IAM role and AWS APIs' },
+};
+const PHASES = [
+  { key: 'planned', title: 'Plan & allocate', desc: 'Reserve a dedicated service /24 and two tunnel inside /30s, then discover the shared VPC, subnet and route tables.', tech: 'deployment-state/<id>.json · phase=planned' },
+  { key: 'csp-ready', title: 'NIOS-XaaS service', desc: 'Create the universal service, endpoint and Cloud VPN access location in the Infoblox Portal, then wait for the two PoP tunnel IPs.', tech: 'POST /api/universalinfra/v1/consolidated/configure' },
+  { key: 'aws-vpn-ready', title: 'AWS site-to-site VPN', desc: 'Create one customer gateway per PoP, plus two VPN connections on the shared virtual private gateway.', tech: 'ec2:CreateCustomerGateway · ec2:CreateVpnConnection' },
+  { key: 'client-ready', title: 'Demo client', desc: 'Enable route propagation and launch a dedicated EC2 client that resolves through the NIOS-XaaS service IP.', tech: 'ec2:EnableVgwRoutePropagation · ec2:RunInstances' },
+  { key: 'csp-tunnels-updated', title: 'Tunnel endpoints & services', desc: 'Point the CSP tunnels at the AWS outside IPs, and enable the DNS, DHCP and Threat Defense capabilities.', tech: 'consolidated/configure (UPDATE)' },
+  { key: 'ready', title: 'IPsec + BGP up', desc: 'Wait for both IPsec tunnels to come UP, BGP to establish and routes to be learned. Only then is the demo READY.', tech: 'VgwTelemetry: Status=UP · AcceptedRouteCount > 0' },
+];
+const REGIONS = ['us-east-1', 'us-east-2', 'us-west-1', 'us-west-2', 'ca-central-1', 'sa-east-1', 'eu-west-1', 'eu-west-2', 'eu-west-3', 'eu-central-1', 'eu-north-1', 'eu-south-1', 'me-central-1', 'ap-south-1', 'ap-southeast-1', 'ap-southeast-2', 'ap-northeast-1', 'ap-northeast-2'];
+const CFG_GROUPS = [
+  { title: 'Infoblox Cloud', ico: 'cloud', sub: 'Where the NIOS-XaaS service is created', fields: [
+    ['infoblox.base_url', 'Portal URL', 'select', { options: [['https://csp.infoblox.com', 'US · csp.infoblox.com'], ['https://csp.eu.infoblox.com', 'EU · csp.eu.infoblox.com']], help: 'The Infoblox Portal your API key belongs to.' }],
+    ['infoblox.service_location', 'Service location', 'text', { help: 'NIOS-XaaS service location exactly as named in the Infoblox Portal, e.g. AWS Europe (Frankfurt).' }],
+    ['infoblox.endpoint_size', 'Endpoint size', 'select', { options: [['S', 'S · small (demo)'], ['M', 'M · medium'], ['L', 'L · large']] }],
+  ] },
+  { title: 'AWS', ico: 'server', sub: 'Shared demo VPC and the demo client', fields: [
+    ['platform.aws_region', 'AWS region', 'select', { options: REGIONS.map(r => [r, r]), help: 'The shared VPC/VGW and this deployment\'s VPNs live here.' }],
+    ['platform.client_instance_type', 'Demo client instance type', 'text', { list: ['t3.micro', 't3.small', 't3.medium'] }],
+  ] },
+  { title: 'VPN & BGP', ico: 'sync', sub: 'Two redundant IPsec tunnels with dynamic routing', fields: [
+    ['vpn.customer_gateway_asn', 'NIOS-XaaS side ASN', 'number', { help: 'BGP ASN advertised by NIOS-XaaS (the customer gateway).' }],
+    ['vpn.aws_bgp_asn', 'AWS VGW ASN', 'number', { help: 'Amazon-side ASN of the shared virtual private gateway.' }],
+  ] },
+  { title: 'Services', ico: 'shield', sub: 'Capabilities enabled on the universal service', fields: [
+    ['services.dns_enabled', 'DNS', 'bool', { help: 'DNS resolution on the service IP.' }],
+    ['services.dhcp_enabled', 'DHCP', 'bool', { help: 'DHCP served from the same service IP.' }],
+    ['services.threat_defense_enabled', 'Threat Defense', 'bool', { help: 'DNS firewall using the security policy below.' }],
+    ['services.security_policy', 'Security policy', 'text', { help: 'Threat Defense policy name. It must already exist in the tenant.' }],
+  ] },
+  { title: 'DHCP demo scope', ico: 'plug', sub: 'IPAM objects created for synthetic DHCP clients', fields: [
+    ['telemetry_integration.dhcp.subnet', 'Subnet address', 'text', {}],
+    ['telemetry_integration.dhcp.cidr', 'Prefix length', 'number', {}],
+    ['telemetry_integration.dhcp.range_start', 'Range start', 'text', {}],
+    ['telemetry_integration.dhcp.range_end', 'Range end', 'text', {}],
+    ['telemetry_integration.dhcp.ip_space', 'IP space name', 'text', {}],
+    ['telemetry_integration.dhcp.relay_agent_ip', 'Relay agent IP (optional)', 'text', { help: 'Must be reachable through the VPN from NIOS-XaaS. Leave blank to auto-detect.' }],
+  ] },
+  { title: 'Traffic & telemetry', ico: 'wave', sub: 'How demo queries identify devices', fields: [
+    ['telemetry_integration.dns_source_mode', 'Device identity mode', 'select', { options: [['spoof', 'spoof · source IP = device IP'], ['edns', 'edns · EDNS client-subnet'], ['direct', 'direct · controller IP'], ['bind', 'bind · local IP aliases']] }],
+    ['telemetry_integration.tide_limit', 'TIDE domains to fetch', 'number', {}],
+    ['telemetry_integration.max_assets', 'Max Asset Insights devices', 'number', { help: '0 = whole inventory.' }],
+  ] },
+];
+const CFG_ADVANCED = [
+  ['platform.shared_vpc.cidr', 'Shared VPC CIDR', 'text', {}],
+  ['platform.shared_vpc.client_subnet_cidr', 'Client subnet CIDR', 'text', {}],
+  ['platform.service_network_pool.cidr', 'Service network pool', 'text', { help: 'Each deployment takes one prefix from this pool.' }],
+  ['platform.service_network_pool.prefix', 'Service network prefix', 'number', {}],
+  ['infoblox.provision_timeout_seconds', 'Provision timeout (s)', 'number', {}],
+  ['infoblox.poll_interval_seconds', 'Poll interval (s)', 'number', {}],
+];
+const SCENARIOS = [
+  { id: 'normal-dns', desc: 'Baseline realistic DNS only; no threat domains.', ratio: 0, mult: 1 },
+  { id: 'blocked-domain', desc: 'Queries for domains your policy is expected to block.', ratio: 1, mult: 1 },
+  { id: 'suspicious-domain', desc: 'Domains your policy flags as suspicious (A, AAAA, TXT).', ratio: 1, mult: 1 },
+  { id: 'mixed-workload', desc: 'Mostly normal DNS with a minority of threat domains.', ratio: 0.2, mult: 1 },
+  { id: 'high-volume-dns', desc: 'Elevated rate across normal and threat domains.', ratio: 0.3, mult: 5 },
+];
+const QTYPES = ['A', 'AAAA', 'PTR', 'TXT', 'MX', 'CNAME', 'SRV', 'NS'];
+const MAX_QPS = 200;
+
+/* ------------------------------------------------------------------ state + API */
+const S = {
+  mode: null, health: null, ws: null, state: null, stateErr: null, cfg: null, cfgDirty: false, svcDraft: null,
+  install: null, workspaces: [], active: 'install', lastJob: null, busy: new Set(), reverifying: false,
+  dns: { profile: 'normal', types: new Set(['A', 'AAAA']) }, td: { scenario: 'mixed-workload' }, dhcp: { op: 'request' },
+};
+
+async function api(path, { method = 'GET', body } = {}) {
+  const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' });
+  let j = {};
+  try { j = await r.json(); } catch { /* non-JSON */ }
+  if (!r.ok) { const e = new Error(j.error || `${r.status} ${r.statusText}`); e.status = r.status; e.data = j; throw e; }
+  return j;
+}
+const base = () => S.mode === 'portal' ? (S.ws ? `/api/workspaces/${encodeURIComponent(S.ws)}` : null) : '/api';
+function wsApi(path, opt) {
+  const b = base();
+  if (!b) return Promise.reject(new Error('Install or open a workspace first (step 1).'));
+  return api(b + path, opt);
+}
+
+function derive() {
+  const s = S.state || {}, r = s.readiness || null, d = s.deployment || null, j = s.job || null;
+  const phase = d?.phase || null, running = !!j?.running;
+  return {
+    s, r, d, j, phase, running,
+    deploying: running && j.action === 'deploy' && j.kind !== 'plan',
+    ready: phase === 'ready', attention: phase === 'bgp-attention',
+    authed: !!s.credentials?.infoblox_api_key_configured,
+    depReady: !!r?.deployment_ready, trafficReady: !!r?.traffic_ready,
+    rec: s.reconciliation?.state, cfgExists: !!s.config_exists, connected: !!S.state,
+  };
+}
+
+/* ------------------------------------------------------------------ UI helpers */
+function toast(msg, tone = '') {
+  const el = document.createElement('div');
+  el.className = `toast ${tone}`;
+  el.innerHTML = `${ico(tone === 'bad' ? 'alert' : tone === 'warn' ? 'info' : 'check', 16)}<div>${msg}</div>`;
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), tone === 'bad' ? 9000 : 5000);
+}
+function modal({ title, body, ok = 'Confirm', tone = 'primary', confirmText = null, icon = 'alert' }) {
+  return new Promise(resolve => {
+    const m = $('#modal'), okBtn = $('#mOk');
+    $('#mTitle').textContent = title;
+    $('#mBody').innerHTML = body + (confirmText ? `<label class="field"><span>Type <code>${esc(confirmText)}</code> to confirm</span><input type="text" id="mInput" autocomplete="off" spellcheck="false"></label>` : '');
+    $('#mIco').className = `si ${tone === 'danger' ? 'bad' : 'ok'}`;
+    $('#mIco').innerHTML = ico(icon, 14);
+    okBtn.textContent = ok;
+    okBtn.className = `btn ${tone === 'danger' ? 'danger solid' : 'primary'}`;
+    okBtn.disabled = !!confirmText;
+    const input = $('#mInput');
+    if (input) { input.oninput = () => { okBtn.disabled = input.value.trim() !== confirmText; }; setTimeout(() => input.focus(), 50); }
+    const close = v => { m.classList.remove('open'); okBtn.onclick = null; $('#mCancel').onclick = null; resolve(v); };
+    okBtn.onclick = () => close(true);
+    $('#mCancel').onclick = () => close(false);
+    m.onclick = e => { if (e.target === m) close(false); };
+    m.classList.add('open');
+  });
+}
+async function busy(btn, text, fn) {
+  if (!btn) return fn();
+  const html = btn.innerHTML;
+  S.busy.add(btn.id); btn.disabled = true; btn.innerHTML = `<span class="spin"></span>${esc(text)}`;
+  try { return await fn(); }
+  finally { S.busy.delete(btn.id); btn.innerHTML = html; btn.disabled = false; render(); }
+}
+const setHTML = (el, html) => { if (el && el._html !== html) { el._html = html; el.innerHTML = html; } };
+const gate = (btn, disabled, why = '') => { if (!btn) return; btn.disabled = disabled || S.busy.has(btn.id); btn.title = disabled ? why : ''; };
+const banner = (tone, icon, title, text = '', actions = '') =>
+  `<div class="banner ${tone}"><div class="b-ico">${ico(icon, 16)}</div><div class="spacer"><b class="b-title">${title}</b>${text ? `<p>${text}</p>` : ''}${actions ? `<div class="row">${actions}</div>` : ''}</div></div>`;
+const si = (st, label = '') => `<div class="si ${st}">${st === 'ok' ? ico('check', 14) : st === 'bad' || st === 'failed' ? ico('x', 14) : st === 'warn' ? '!' : st === 'run' ? '' : label}</div>`;
+const fact = (k, v) => `<div class="fact"><b>${esc(k)}</b><span>${esc(Array.isArray(v) ? v.join(', ') || '—' : v)}</span></div>`;
+function reportError(e, prefix = '') {
+  const blockers = e?.data?.blockers;
+  const extra = blockers?.length ? `<br><small>${blockers.map(b => esc(b.name)).join(' · ')}</small>` : (e?.data?.reconciliation?.detail ? `<br><small>${esc(e.data.reconciliation.detail)}</small>` : '');
+  toast(`${prefix}${esc(e.message)}${extra}`, 'bad');
+}
+
+/* ------------------------------------------------------------------ navigation */
+function buildRail() {
+  $('#railSteps').innerHTML = STEPS.map((s, i) => `<button class="navstep" data-step="${s.id}"><span class="navnum">${i + 1}</span><span class="navtext"><b>${s.title}</b><span>${s.sub}</span></span></button>`).join('');
+  $$('.navstep').forEach(b => b.onclick = () => go(b.dataset.step));
+}
+function go(step) {
+  if (!STEPS.some(s => s.id === step)) step = 'install';
+  S.active = step;
+  $$('.panel').forEach(p => p.classList.toggle('active', p.id === `p-${step}`));
+  $$('.navstep').forEach(b => b.classList.toggle('active', b.dataset.step === step));
+  try { history.replaceState(null, '', `#${step}`); } catch { /* sandboxed */ }
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (step === 'params' && !S.cfgDirty) loadConfig();
+}
+function recommendedStep(x) {
+  if (S.mode === 'portal' && !S.ws) return 'install';
+  if (!x.authed || !x.depReady) return 'access';
+  if (!x.cfgExists) return 'params';
+  if (!x.d || !x.ready) return 'provision';
+  return 'status';
+}
+function stepStates(x) {
+  const inst = S.install;
+  const st = {};
+  st.install = S.mode === 'direct' ? 'done' : inst && !inst.done ? 'running' : inst?.error ? 'blocked' : (S.ws && x.connected) ? 'done' : '';
+  st.access = x.depReady ? 'done' : x.r ? 'blocked' : '';
+  st.params = x.cfgExists ? 'done' : '';
+  st.provision = x.ready ? 'done' : x.deploying ? 'running' : x.d ? 'attention' : '';
+  st.status = x.ready ? 'done' : x.attention ? 'attention' : x.deploying ? 'running' : x.d ? 'attention' : '';
+  st.services = x.ready && x.s.data?.assets != null ? 'done' : '';
+  st.traffic = x.running && x.j.kind === 'traffic' ? 'running' : '';
+  return st;
+}
+
+/* ------------------------------------------------------------------ render: global */
+function render() {
+  const x = derive();
+  renderTop(x); renderRail(x); renderInstall(x); renderAccess(x); renderProvision(x);
+  renderStatus(x); renderServices(x); renderTraffic(x); renderConsole(x);
+}
+function renderTop(x) {
+  const ws = S.mode === 'portal' ? (S.ws || 'No workspace') : (S.health?.customer || 'Workspace');
+  $('#wsChip').innerHTML = `${ico('building', 14)}${esc(ws)}`;
+  $('#idChip').innerHTML = `${ico('user', 14)}${esc(x.s.se_identity || S.health?.se_identity || (S.mode === 'portal' ? 'Workspace manager' : '…'))}`;
+  let tone = '', label = 'No deployment';
+  if (!S.health) { tone = 'bad'; label = 'Backend offline'; }
+  else if (S.stateErr && S.ws) { tone = 'bad'; label = 'Workspace unreachable'; }
+  else if (x.running) { tone = 'run'; label = x.j.label || x.j.action; }
+  else if (x.ready) { tone = 'ok'; label = 'Demo ready'; }
+  else if (x.attention) { tone = 'warn'; label = 'BGP attention'; }
+  else if (x.d) { tone = 'warn'; label = 'Resumable'; }
+  else if (x.rec === 'stale') { tone = 'warn'; label = 'Stale local state'; }
+  else if (S.mode === 'portal' && !S.ws) label = 'Select workspace';
+  else if (!x.authed) label = 'Key required';
+  const p = $('#statusPill');
+  p.className = `pill ${tone}`;
+  p.innerHTML = `<span class="dot"></span><span>${esc(label)}</span>`;
+}
+function renderRail(x) {
+  const st = stepStates(x);
+  $$('.navstep').forEach((b, i) => {
+    const s = st[b.dataset.step];
+    b.className = `navstep ${s} ${b.dataset.step === S.active ? 'active' : ''}`;
+    $('.navnum', b).innerHTML = s === 'done' ? ico('check', 14) : s === 'blocked' ? ico('x', 14) : s === 'attention' ? '!' : String(i + 1);
+  });
+  const done = Object.values(st).filter(v => v === 'done').length;
+  $('#railProgress').style.width = `${Math.round(done / STEPS.length * 100)}%`;
+}
+
+/* ------------------------------------------------------------------ 1 install */
+function renderInstall() {
+  const portal = S.mode === 'portal';
+  $('#installFormCard').classList.toggle('hidden', !portal);
+  $('#wsListCard').classList.toggle('hidden', !portal);
+  $('#directCard').classList.toggle('hidden', portal);
+  if (!portal) {
+    $('#directFacts').innerHTML = fact('SE identity', S.health?.se_identity) + fact('Customer', S.health?.customer || '—') + fact('Workspace', S.health?.workspace);
+  }
+  const inst = S.install;
+  const defs = (S.health?.install_steps || [
+    { key: 'docker', label: 'Docker daemon accessible', command: 'docker info' }, { key: 'runtime', label: 'Isolated runtime directory ready', command: 'mkdir -m 700' },
+    { key: 'image', label: 'Demo image available', command: 'docker build' }, { key: 'container', label: 'Isolated container started', command: 'docker run' },
+    { key: 'health', label: 'Backend API healthy', command: 'GET /api/health' }, { key: 'setup', label: 'Demo workspace initialized', command: 'demo setup' }]);
+  const steps = inst?.steps || defs.map(d => ({ ...d, status: (!portal || (S.ws && S.state)) ? 'ok' : 'pending', detail: (!portal || (S.ws && S.state)) ? 'Installed' : '' }));
+  setHTML($('#installSteps'), steps.map((s, i) => {
+    const cls = s.status === 'ok' ? 'ok' : s.status === 'failed' ? 'failed' : s.status === 'running' ? 'run' : '';
+    return `<li class="${cls}">${si(cls === 'failed' ? 'bad' : cls, i + 1)}<div class="st-body"><b>${esc(s.label)}</b><span class="cmd">${esc(s.command)}</span>${s.detail ? `<div class="det">${esc(s.detail)}</div>` : ''}</div>${s.elapsed != null ? `<span class="st-time">${s.elapsed}s</span>` : ''}</li>`;
+  }).join(''));
+  const pill = $('#installPill'), sub = $('#installSub');
+  if (inst && !inst.done) { pill.className = 'pill run'; pill.innerHTML = '<span class="dot"></span>Running'; sub.textContent = `Installing ${inst.workspace} · ${fmtDur(Date.now() / 1000 - inst.started)}`; }
+  else if (inst?.error) { pill.className = 'pill bad'; pill.textContent = 'Failed'; sub.textContent = inst.error; }
+  else if (!portal || (S.ws && S.state)) { pill.className = 'pill ok'; pill.textContent = 'Ready'; sub.textContent = portal ? `Workspace ${S.ws} is running` : 'Running inside the demo container'; }
+  else { pill.className = 'pill'; pill.textContent = 'Idle'; sub.textContent = S.ws && S.stateErr ? `Workspace ${S.ws}: ${S.stateErr}` : 'Waiting to start'; }
+  $('#installLogBox').classList.toggle('hidden', !inst);
+  if (inst) { const pre = $('#installLog'); const txt = (inst.log || []).join('\n') || 'No output yet.'; if (pre.textContent !== txt) { pre.textContent = txt; pre.scrollTop = pre.scrollHeight; } }
+  gate($('#installBtn'), !!(inst && !inst.done), 'Installer already running');
+  if (portal) {
+    setHTML($('#wsList'), S.workspaces.length ? S.workspaces.map(w => `<div class="ws ${w.workspace === S.ws ? 'on' : ''}"><div class="si ${w.status === 'running' ? 'ok' : ''}">${w.status === 'running' ? ico('check', 14) : ico('box', 14)}</div><div class="spacer"><b>${esc(w.workspace)}</b><span>${esc(w.customer || '—')} · ${esc(w.status || 'unknown')} · port ${esc(w.port)}</span></div>${w.workspace === S.ws ? '<span class="pill ok">Selected</span>' : `<button class="btn sm" data-open="${esc(w.workspace)}" data-customer="${esc(w.customer || '')}">${w.status === 'running' ? 'Open' : 'Start & open'}</button>`}</div>`).join('')
+      : '<div class="empty"><b>No workspaces yet</b>Run the installer to create the first one.</div>');
+  }
+}
+async function loadWorkspaces() {
+  if (S.mode !== 'portal') return;
+  try { S.workspaces = (await api('/api/workspaces')).workspaces || []; } catch { S.workspaces = []; }
+}
+async function startInstall(name, customer) {
+  name = (name || '').trim(); customer = (customer || '').trim();
+  if (!name || !customer) { toast('Enter both the SE / workspace name and the customer / demo name.', 'warn'); return; }
+  try {
+    S.install = await api('/api/workspaces/install', { method: 'POST', body: { workspace: name, customer } });
+    toast(`Installer started for <b>${esc(S.install.workspace)}</b>`);
+    render(); schedule(500);
+  } catch (e) { reportError(e, 'Installer: '); }
+}
+async function pollInstall() {
+  const inst = S.install;
+  if (!inst || inst.done) return;
+  try {
+    S.install = await api(`/api/workspaces/${encodeURIComponent(inst.workspace)}/install`);
+    if (S.install.done) {
+      if (S.install.error) toast(`Installer failed: ${esc(S.install.error)}`, 'bad');
+      else { toast(`Workspace <b>${esc(S.install.workspace)}</b> is installed and running`); await selectWorkspace(S.install.workspace, true); go('access'); }
+      loadWorkspaces();
+    }
+  } catch { /* transient */ }
+}
+async function selectWorkspace(name, quiet) {
+  S.ws = name; store.set('ib.ws', name); S.state = null; S.cfg = null; S.svcDraft = null; S.lastJob = null;
+  await refresh(); await loadConfig();
+  if (!quiet) toast(`Opened workspace <b>${esc(name)}</b>`);
+}
+
+/* ------------------------------------------------------------------ 2 access */
+function renderAccess(x) {
+  $('#credState').innerHTML = x.authed
+    ? `<span style="color:var(--ok)">✓ API key configured for this backend session.</span> Re-enter it only to switch keys. It is held in memory, never stored.`
+    : 'The key is kept in backend memory for this session only. It is never written to config, state, logs or browser storage.';
+  gate($('#validateBtn'), !base(), 'Install or open a workspace first');
+  const r = x.r, sum = $('#accessSummary'), pill = $('#readyPill');
+  if (!base()) { sum.innerHTML = banner('warn', 'box', 'No workspace selected', 'Install or open a workspace in step 1 first.', '<button class="btn sm" data-goto="install">Go to step 1</button>'); }
+  else if (!r) { sum.innerHTML = banner('', 'info', 'Not validated yet', 'Paste the API key and select <b>Validate key &amp; check licenses</b>. The AWS probe can take up to a minute.'); }
+  else {
+    const checks = r.checks || [];
+    const auth = checks.find(c => c.name === 'Infoblox authentication');
+    const dep = checks.filter(c => c.scope === 'deployment'), trf = checks.filter(c => c.scope === 'traffic');
+    const okc = a => a.filter(c => c.ok === true).length;
+    const t = new Date((r.checked_at || 0) * 1000);
+    sum.innerHTML = `<div class="grid g4">
+      <div class="stat ${auth?.ok ? 'ok' : 'bad'}"><div class="k">API key</div><div class="v">${auth?.ok ? 'Valid' : 'Rejected'}</div></div>
+      <div class="stat ${r.deployment_ready ? 'ok' : 'bad'}"><div class="k">Deploy entitlements</div><div class="v">${okc(dep)}<small> / ${dep.length}</small></div></div>
+      <div class="stat ${r.traffic_verified ? 'ok' : 'warn'}"><div class="k">Traffic entitlements</div><div class="v">${okc(trf)}<small> / ${trf.length}</small></div></div>
+      <div class="stat"><div class="k">Checked</div><div class="v" style="font-size:17px">${t.toLocaleTimeString()}</div></div></div>`;
+  }
+  if (!r) { pill.className = 'pill'; pill.textContent = 'Not checked'; setHTML($('#entGrid'), Object.entries(ENT_META).map(([n, m]) => entCard({ name: n, ok: null, detail: m.desc, scope: ['Asset Insights', 'TIDE'].includes(n) ? 'traffic' : 'deployment' })).join('')); }
+  else {
+    pill.className = `pill ${r.deployment_ready ? 'ok' : 'bad'}`;
+    pill.textContent = r.deployment_ready ? (r.traffic_ready ? 'Deploy + traffic ready' : 'Deploy ready') : 'Deployment blocked';
+    setHTML($('#entGrid'), (r.checks || []).map(entCard).join(''));
+  }
+  const rec = x.s.reconciliation;
+  const recMap = { verified: ['ok', 'check', 'Saved deployment verified', 'The saved deployment was found in AWS and Infoblox, and this workspace owns it.'], partial: ['bad', 'alert', 'Saved deployment only partly verified', 'Only part of it could be verified remotely. Resume and Deploy new stay blocked until the ownership issue is resolved.'], stale: ['warn', 'info', 'Stale local record', 'The local record does not match an owned active deployment. It will not be resumed.'] };
+  const m = recMap[rec?.state];
+  $('#reconBox').innerHTML = m ? banner(m[0], m[1], m[2], `${m[3]}<br><small class="mono">${esc(rec.detail)}</small>`) : '';
+}
+function entCard(c) {
+  const m = ENT_META[c.name] || { ico: 'info', api: '' };
+  const st = c.ok === true ? 'ok' : c.ok === false ? 'bad' : '';
+  const detail = String(c.detail ?? '').length > 220 ? String(c.detail).slice(-220) : c.detail;
+  return `<div class="ent ${st}"><div class="ent-ico">${ico(m.ico, 20)}</div><div class="ent-body">
+    <div class="ent-top"><b>${esc(c.name)}</b><span class="tag ${c.scope === 'traffic' ? 'trf' : 'dep'}">${c.scope === 'traffic' ? 'Traffic' : 'Deploy'}</span><span class="spacer"></span>${si(st || '', '·')}</div>
+    <p title="${esc(c.detail)}">${esc(detail)}</p>${c.ok === false && c.action ? `<div class="fix">→ ${esc(c.action)}</div>` : ''}${m.api ? `<div class="api">${esc(m.api)}</div>` : ''}</div></div>`;
+}
+async function validate() {
+  const key = $('#apiKey').value.trim();
+  const x = derive();
+  if (!key && !x.authed) { toast('Paste the Infoblox API key first.', 'warn'); $('#apiKey').focus(); return; }
+  await busy($('#validateBtn'), 'Checking entitlements…', async () => {
+    try {
+      if (key) { await wsApi('/credentials', { method: 'POST', body: { infoblox_api_key: key } }); $('#apiKey').value = ''; }
+      const r = await wsApi('/readiness', { method: 'POST', body: {} });
+      await refresh();
+      toast(r.deployment_ready ? 'API key valid. All deployment entitlements passed.' : 'Some entitlements failed. See the cards below.', r.deployment_ready ? '' : 'warn');
+    } catch (e) { reportError(e, 'Validation: '); }
+  });
+}
+async function reverify() {
+  if (S.reverifying) return;
+  S.reverifying = true; render();
+  try { await wsApi('/readiness', { method: 'POST', body: {} }); } catch { /* surfaced on next manual validate */ }
+  S.reverifying = false; await refresh();
+}
+
+/* ------------------------------------------------------------------ 3 params */
+async function loadConfig() {
+  if (!base()) { S.cfg = null; renderParams(); return; }
+  try { S.cfg = await wsApi('/config'); S.cfgDirty = false; S.svcDraft = null; } catch (e) { S.cfg = { error: e.message }; }
+  renderParams(); render();
+}
+function fieldHtml([key, label, type, opt], cfg) {
+  const id = 'cf-' + key.replace(/\./g, '_');
+  const v = cfg.values?.[key];
+  const locked = cfg.locked && cfg.fields?.[key]?.locked;
+  const lock = locked ? `<span class="lock" title="Locked while a deployment is active">${ico('lock', 13)}</span>` : '';
+  const help = opt.help ? `<small class="help">${esc(opt.help)}</small>` : '';
+  if (type === 'bool') return `<label class="field"><span>${esc(label)}</span><label class="switch"><input type="checkbox" id="${id}" data-key="${key}" data-type="bool" ${v ? 'checked' : ''} ${locked ? 'disabled' : ''}><span class="track"></span>${v ? 'Enabled' : 'Disabled'}</label>${help}</label>`;
+  if (type === 'select') {
+    const opts = [...opt.options];
+    if (v != null && !opts.some(o => String(o[0]) === String(v))) opts.unshift([v, `${v} (current)`]);
+    return `<label class="field"><span>${esc(label)}${lock}</span><select id="${id}" data-key="${key}" ${locked ? 'disabled' : ''}>${opts.map(o => `<option value="${esc(o[0])}" ${String(o[0]) === String(v) ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>${help}</label>`;
+  }
+  const list = opt.list ? `<datalist id="${id}-l">${opt.list.map(o => `<option value="${esc(o)}">`).join('')}</datalist>` : '';
+  return `<label class="field"><span>${esc(label)}${lock}</span><input type="${type === 'number' ? 'number' : 'text'}" id="${id}" data-key="${key}" data-type="${type}" value="${esc(v ?? '').replace(/^—$/, '')}" ${opt.list ? `list="${id}-l"` : ''} ${locked ? 'disabled' : ''} spellcheck="false" autocomplete="off">${list}${help}</label>`;
+}
+function renderParams() {
+  const box = $('#cfgForm'), ban = $('#cfgBanner');
+  const cfg = S.cfg;
+  if (!base()) { ban.innerHTML = banner('warn', 'box', 'No workspace selected', 'Install or open a workspace in step 1 first.'); box.innerHTML = ''; return; }
+  if (!cfg) { box.innerHTML = '<div class="empty"><b>Loading parameters…</b></div>'; return; }
+  if (cfg.error) { ban.innerHTML = banner('bad', 'alert', 'Could not load parameters', esc(cfg.error)); box.innerHTML = ''; return; }
+  const notes = [];
+  if (!cfg.exists) notes.push(banner('warn', 'info', 'Template defaults shown', 'This workspace has no config.yaml yet. Review the values and select <b>Save parameters</b> to create it.'));
+  if (cfg.locked) notes.push(banner('warn', 'lock', 'Footprint parameters locked', `${esc(cfg.locked_reason)} Services, DHCP scope and traffic settings stay editable.`));
+  ban.innerHTML = notes.join('<div style="height:10px"></div>');
+  box.innerHTML = CFG_GROUPS.map(g => `<div class="card"><div class="card-head"><div class="row"><div class="ex-ico">${ico(g.ico)}</div><div><h3>${g.title}</h3><div class="sub">${g.sub}</div></div></div></div><div class="form-grid">${g.fields.map(f => fieldHtml(f, cfg)).join('')}</div></div>`).join('')
+    + `<details class="adv"><summary>Advanced network &amp; timing</summary><div class="form-grid">${CFG_ADVANCED.map(f => fieldHtml(f, cfg)).join('')}</div></details>`;
+  $$('[data-key]', box).forEach(el => el.addEventListener('input', () => {
+    S.cfgDirty = true; el.classList.remove('invalid');
+    if (el.dataset.type === 'bool') el.parentElement.lastChild.textContent = el.checked ? 'Enabled' : 'Disabled';
+    $('#cfgSave').textContent = 'Save parameters •';
+  }));
+  $('#cfgSave').textContent = 'Save parameters';
+}
+function collectConfig() {
+  const out = {};
+  $$('#cfgForm [data-key]').forEach(el => {
+    if (el.disabled) return;
+    const k = el.dataset.key;
+    if (el.dataset.type === 'bool') out[k] = el.checked;
+    else if (el.dataset.type === 'number') out[k] = el.value === '' ? '' : Number(el.value);
+    else out[k] = el.value.trim();
+  });
+  return out;
+}
+async function saveConfig(values, btn) {
+  return busy(btn, 'Saving…', async () => {
+    try {
+      S.cfg = await wsApi('/config', { method: 'POST', body: { values } });
+      S.cfgDirty = false; S.svcDraft = null; renderParams(); await refresh();
+      toast('Parameters saved to the workspace config.yaml');
+      return true;
+    } catch (e) {
+      const parts = String(e.message).split('; ');
+      toast(`Parameters not saved: ${esc(e.message)}`, 'bad');
+      $('#cfgBanner').innerHTML = banner('bad', 'alert', 'Parameters not saved', `<ul style="margin:6px 0 0;padding-left:18px">${parts.map(p => `<li>${esc(p)}</li>`).join('')}</ul>`);
+      parts.forEach(p => { const k = Object.keys(values).find(key => p.startsWith(key)); if (k) $(`[data-key="${k}"]`)?.classList.add('invalid'); });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return false;
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ 4 provision */
+function provDecision(x) {
+  const goto = (step, label, cls = '') => `<button class="btn sm ${cls}" data-goto="${step}">${label}</button>`;
+  if (!base()) return banner('warn', 'box', 'Install a workspace first', 'Provisioning runs inside an isolated workspace container.', goto('install', 'Go to step 1', 'primary'));
+  if (!x.connected) return banner('bad', 'alert', 'Workspace unreachable', esc(S.stateErr || 'Connecting…'));
+  if (!x.authed) return banner('warn', 'key', 'API key required', 'Validate the Infoblox API key and license entitlements first.', goto('access', 'Go to step 2', 'primary'));
+  if (!x.r) return banner('warn', 'shield', 'Entitlements not checked', 'Run validation so the backend can confirm deployment prerequisites.', goto('access', 'Validate now', 'primary'));
+  if (!x.depReady) {
+    const failed = (x.r.checks || []).filter(c => c.scope === 'deployment' && c.ok !== true).map(c => c.name);
+    return banner('bad', 'alert', 'Deployment blocked', `These prerequisites did not pass: <b>${esc(failed.join(', '))}</b>.`, goto('access', 'Review entitlements'));
+  }
+  if (x.rec === 'partial') return banner('bad', 'alert', 'Review required', 'Only part of the saved deployment could be verified. No deployment changes are allowed until the ownership/state issue is resolved.');
+  if (x.running) return banner('run', 'sync', `Running: ${esc(x.j.label)}`, 'Follow progress here and in the live console. Closing the browser does not stop the job.', '<button class="btn sm" id="dStop">Interrupt</button>');
+  if (!x.cfgExists) return banner('warn', 'list', 'Save deployment parameters', 'This workspace has no config.yaml yet.', goto('params', 'Go to step 3', 'primary'));
+  if (!x.d) {
+    const stale = x.rec === 'stale' ? ' A stale local record was found and will be ignored.' : '';
+    return banner('ok', 'rocket', 'Ready to deploy', `All deployment prerequisites passed and no active deployment exists.${stale} Preview the plan first: it changes nothing.`,
+      '<button class="btn" id="dPlan">Preview plan (dry run)</button><button class="btn primary" id="dNew">Deploy new NIOS-XaaS</button>');
+  }
+  if (x.ready) return banner('ok', 'check', `DEMO READY · ${esc(x.d.deployment_id)}`, `NIOS-XaaS is serving on <b class="mono">${esc(x.d.service_ip || x.d.service_network?.dns)}</b> with BGP up and routes learned.`,
+    `${goto('services', 'Enable services', 'primary')}${goto('traffic', 'Generate traffic')}<button class="btn sm ghost" id="dResume">Re-run reconcile</button>`);
+  if (x.attention) return banner('warn', 'alert', 'BGP attention required', `IPsec is up but BGP/routes are not ready yet. State is preserved. Fix connectivity, then resume.${x.d.last_error ? `<br><small class="mono">${esc(x.d.last_error)}</small>` : ''}`, '<button class="btn primary" id="dResume">Resume deployment</button>');
+  return banner('warn', 'sync', `Resumable at “${esc(phaseTitle(x.phase))}”`, `Deployment <b class="mono">${esc(x.d.deployment_id)}</b> is incomplete. Resume it rather than creating a new one.`, '<button class="btn primary" id="dResume">Resume deployment</button>');
+}
+const phaseTitle = k => PHASES.find(p => p.key === k)?.title || k;
+function phaseStates(x) {
+  const order = PHASES.map(p => p.key);
+  let idx = x.phase ? order.indexOf(x.phase) : -1;
+  if (x.attention) idx = 4;
+  return PHASES.map((p, i) => {
+    if (i <= idx) return 'ok';
+    if (x.attention && i === 5) return x.deploying ? 'run' : 'warn';
+    if (x.deploying && i === idx + 1) return 'run';
+    return 'pending';
+  });
+}
+function phaseDetail(key, d) {
+  if (!d) return '';
+  const tel = d.vpn_telemetry || [];
+  return {
+    planned: d.service_network ? `Service network ${d.service_network.cidr} · DNS ${d.service_network.dns} · tunnels ${(d.tunnel_inside_cidrs || []).join(', ')}` : '',
+    'csp-ready': d.service_ip ? `Service IP ${d.service_ip} · PoP IPs ${(d.pop_ips || []).join(', ')}` : '',
+    'aws-vpn-ready': d.vpn_connection_ids ? `VPNs ${(d.vpn_connection_ids || []).join(', ')} · VGW ${d.vgw_id}` : '',
+    'client-ready': d.client_instance_id ? `Client ${d.client_instance_id}` : '',
+    'csp-tunnels-updated': d.aws_outside_ips ? `AWS outside IPs ${(d.aws_outside_ips || []).join(', ')}` : '',
+    ready: tel.length ? tel.map((t, i) => `T${i + 1}: ${t.status || '?'} · ${t.routes ?? 0} routes`).join('  ·  ') : '',
+  }[key] || '';
+}
+function renderProvision(x) {
+  setHTML($('#provDecision'), provDecision(x) + (S.reverifying ? `<div style="height:10px"></div>${banner('run', 'sync', 'Re-verifying deployment', 'Checking the finished deployment against AWS and Infoblox…')}` : ''));
+  const v = S.cfg?.values || {};
+  const svc = [v['services.dns_enabled'] && 'DNS', v['services.dhcp_enabled'] && 'DHCP', v['services.threat_defense_enabled'] && 'Threat Defense'].filter(Boolean);
+  setHTML($('#planFacts'), S.cfg?.values ? [
+    fact('AWS region', v['platform.aws_region']), fact('Service location', v['infoblox.service_location']), fact('Endpoint size', v['infoblox.endpoint_size']),
+    fact('Services', svc.join(' · ') || 'none'), fact('BGP ASNs', `${v['vpn.customer_gateway_asn']} ↔ ${v['vpn.aws_bgp_asn']}`), fact('Service pool', `${v['platform.service_network_pool.cidr']} → /${v['platform.service_network_pool.prefix']}`),
+  ].join('') : '<div class="empty">Parameters not loaded</div>');
+  const states = phaseStates(x);
+  const last = x.deploying ? [...(x.j.log_tail || [])].reverse().find(l => l.trim() && !l.startsWith('+')) : '';
+  setHTML($('#provTimeline'), PHASES.map((p, i) => {
+    const st = states[i], det = phaseDetail(p.key, x.d);
+    return `<div class="phase ${st}">${si(st === 'pending' ? '' : st, i + 1)}<div><h4>${p.title}</h4><p>${p.desc}</p><div class="tech">${esc(p.tech)}</div>${det && st !== 'pending' ? `<div class="tech" style="color:var(--ib-green-700)">${esc(det)}</div>` : ''}${st === 'run' && last ? `<div class="now">${esc(last.slice(0, 220))}</div>` : ''}</div><span class="pill ${st === 'ok' ? 'ok' : st === 'run' ? 'run' : st === 'warn' ? 'warn' : ''}">${st === 'ok' ? 'Done' : st === 'run' ? 'Running' : st === 'warn' ? 'Attention' : 'Pending'}</span></div>`;
+  }).join(''));
+  const done = states.filter(s => s === 'ok').length + (states.includes('run') ? 0.5 : 0);
+  const pct = Math.round(done / PHASES.length * 100);
+  $('#provBar').style.width = `${pct}%`; $('#provPct').textContent = `${pct}%`;
+  $('#provBarWrap').classList.toggle('run', x.deploying);
+  const pill = $('#provPill');
+  if (x.deploying) { pill.className = 'pill run'; pill.innerHTML = `<span class="dot"></span>${fmtDur(x.j.elapsed)}`; }
+  else if (x.ready) { pill.className = 'pill ok'; pill.textContent = 'Demo ready'; }
+  else if (x.attention) { pill.className = 'pill warn'; pill.textContent = 'Attention'; }
+  else if (x.d) { pill.className = 'pill warn'; pill.textContent = 'Resumable'; }
+  else { pill.className = 'pill'; pill.textContent = 'Idle'; }
+  $('#provSub').textContent = x.d ? `Deployment ${x.d.deployment_id}` : x.deploying ? 'Allocating a new deployment…' : 'No deployment yet';
+  const bind = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
+  bind('#dPlan', () => deploy({ new: true, dry_run: true }, $('#dPlan')));
+  bind('#dNew', async () => {
+    const ok = await modal({ title: 'Deploy a new NIOS-XaaS demo?', icon: 'rocket', ok: 'Deploy now',
+      body: `<p>This creates <b>billable resources</b> owned by this workspace:</p><ul style="margin:0;padding-left:18px"><li>NIOS-XaaS universal service, endpoint and Cloud VPN access location in <b>${esc(v['infoblox.service_location'])}</b></li><li>2 customer gateways and 2 site-to-site VPN connections in <b>${esc(v['platform.aws_region'])}</b></li><li>1 demo client EC2 instance (${esc(v['platform.client_instance_type'])})</li></ul><p class="small">Takes about 15–25 minutes. You can close the browser; progress is checkpointed.</p>` });
+    if (ok) deploy({ new: true }, $('#dNew'));
+  });
+  bind('#dResume', () => deploy({}, $('#dResume')));
+  bind('#dStop', stopJob);
+}
+async function deploy(body, btn) {
+  await busy(btn, 'Checking prerequisites…', async () => {
+    try { await runAction('deploy', body); } catch (e) { reportError(e, 'Deploy: '); }
+  });
+}
+
+/* ------------------------------------------------------------------ 5 status */
+function renderStatus(x) {
+  const d = x.d, ban = $('#statusBanner');
+  if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
+  else if (!d) ban.innerHTML = x.s.local_record_detected && !x.authed
+    ? banner('warn', 'key', 'Local record found, not yet verified', 'Validate the API key so the record can be reconciled with AWS and Infoblox.', '<button class="btn sm" data-goto="access">Go to step 2</button>')
+    : banner('', 'info', 'No active deployment', 'Provision NIOS-XaaS in step 4 to see live status here.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (x.ready) ban.innerHTML = banner('ok', 'check', 'DEMO READY', `Deployment <b class="mono">${esc(d.deployment_id)}</b> · service IP <b class="mono">${esc(d.service_ip)}</b> · updated ${esc(d.last_updated_at || '—')}`);
+  else if (x.attention) ban.innerHTML = banner('warn', 'alert', 'BGP attention required', `${esc(d.last_error || 'BGP readiness timeout')}. State is preserved; resume from step 4 after fixing connectivity.`, '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else ban.innerHTML = banner(x.deploying ? 'run' : 'warn', 'sync', x.deploying ? 'Provisioning in progress' : 'Deployment incomplete', `Current stage: <b>${esc(phaseTitle(x.phase))}</b>`, '<button class="btn sm" data-goto="provision">View progress</button>');
+
+  const states = phaseStates(x), tel = d?.vpn_telemetry || [];
+  const allUp = tel.length > 0 && tel.every(t => String(t.status).toUpperCase() === 'UP' && (t.routes || 0) > 0);
+  const node = (icon, title, sub, ok) => `<div class="node ${ok ? 'ok' : ''}"><div class="n-ico">${ico(icon, 20)}</div><b>${title}</b><span>${esc(sub || 'pending')}</span></div>`;
+  const link = (label, st) => `<div class="link ${st}"><span>${label}</span><div class="wire"></div></div>`;
+  setHTML($('#topo'), node('laptop', 'Demo client', d?.client_instance_id, states[3] === 'ok')
+    + link('VPC route', states[3] === 'ok' ? 'ok' : '')
+    + node('router', 'AWS VGW', d?.vgw_id, states[2] === 'ok')
+    + link('IPsec · BGP', allUp ? 'ok' : x.attention ? 'warn' : '')
+    + node('cloud', 'NIOS-XaaS', d?.service_ip || d?.service_network?.dns, states[1] === 'ok'));
+
+  setHTML($('#tunnels'), tel.length ? tel.map((t, i) => {
+    const up = String(t.status).toUpperCase() === 'UP' && (t.routes || 0) > 0;
+    return `<div class="tunnel ${up ? 'up' : 'down'}"><div class="tunnel-head"><b>Tunnel ${i + 1}</b><span class="pill ${up ? 'ok' : 'warn'}">${up ? 'BGP up' : esc(t.status || 'down')}</span></div><dl><dt>VPN</dt><dd>${esc(t.vpn)}</dd><dt>Outside IP</dt><dd>${esc(t.outside_ip)}</dd><dt>Routes learned</dt><dd>${esc(t.routes ?? 0)}</dd><dt>Status message</dt><dd>${esc(t.message || '—')}</dd></dl></div>`;
+  }).join('') : (d?.vpn_connection_ids || []).length
+    ? d.vpn_connection_ids.map((v, i) => `<div class="tunnel"><div class="tunnel-head"><b>Tunnel ${i + 1}</b><span class="pill">Awaiting telemetry</span></div><dl><dt>VPN</dt><dd>${esc(v)}</dd><dt>Inside CIDR</dt><dd>${esc((d.tunnel_inside_cidrs || [])[i])}</dd></dl></div>`).join('')
+    : '<div class="empty" style="grid-column:1/-1"><b>No tunnels yet</b>Tunnels appear after the AWS VPN stage.</div>');
+
+  setHTML($('#statusFacts'), d ? [
+    ['Deployment ID', d.deployment_id], ['Phase', d.phase], ['Region', d.region], ['VPC', d.vpc_id], ['Subnet', d.subnet_id], ['Route tables', d.route_table_ids],
+    ['Service network', d.service_network?.cidr], ['Service IP', d.service_ip || d.service_network?.dns], ['PoP IPs', d.pop_ips], ['VGW', d.vgw_id],
+    ['Customer gateways', d.customer_gateway_ids], ['VPN connections', d.vpn_connection_ids], ['AWS outside IPs', d.aws_outside_ips], ['Tunnel inside CIDRs', d.tunnel_inside_cidrs],
+    ['Demo client', d.client_instance_id], ['Last updated', d.last_updated_at], ['Reconciliation', x.s.reconciliation?.state],
+  ].map(([k, v]) => fact(k, v)).join('') : '<div class="empty" style="grid-column:1/-1">No resources recorded.</div>');
+  gate($('#cleanupBtn'), !d || x.running, !d ? 'No active deployment' : 'An operation is running');
+  gate($('#statusCheckBtn'), !base() || !x.authed || x.running, 'Requires a validated workspace and no running job');
+  gate($('#statusRefresh'), !base());
+}
+async function cleanup() {
+  const d = derive().d; if (!d) return;
+  const ok = await modal({ title: 'Clean up this deployment?', tone: 'danger', ok: 'Clean up', icon: 'trash', confirmText: d.deployment_id,
+    body: `<p>Deletes this deployment's VPN connections, customer gateways, demo client and security groups, and removes its stored PSKs. The shared VPC/VGW stays.</p><p><b>A cleaned deployment cannot be resumed.</b></p>` });
+  if (!ok) return;
+  try { await runAction('cleanup', { confirm_deployment_id: d.deployment_id }); } catch (e) { reportError(e, 'Cleanup: '); }
+}
+
+/* ------------------------------------------------------------------ 6 services */
+const SVC = [
+  { id: 'dns', key: 'services.dns_enabled', ico: 'globe', title: 'DNS', desc: 'Resolution and authoritative answers on the NIOS-XaaS service IP.' },
+  { id: 'dhcp', key: 'services.dhcp_enabled', ico: 'plug', title: 'DHCP', desc: 'Leases for the demo scope, relayed through the VPN.' },
+  { id: 'td', key: 'services.threat_defense_enabled', ico: 'shield', title: 'Threat Defense', desc: 'DNS firewall that blocks and logs malicious domains.' },
+];
+function renderServices(x) {
+  const v = S.cfg?.values || {};
+  if (!S.svcDraft && S.cfg?.values) S.svcDraft = Object.fromEntries(SVC.map(s => [s.key, !!v[s.key]]).concat([['services.security_policy', v['services.security_policy'] || '']]));
+  const draft = S.svcDraft || {};
+  const ban = $('#svcBanner');
+  const changed = SVC.some(s => draft[s.key] !== !!v[s.key]) || (draft['services.security_policy'] ?? '') !== (v['services.security_policy'] || '');
+  if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
+  else if (!x.ready) ban.innerHTML = banner('warn', 'info', 'Service toggles are saved now and applied during provisioning', 'Zone, DHCP network and TIDE setup unlock once the deployment is DEMO READY.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (changed) ban.innerHTML = banner('warn', 'sync', 'Unapplied service changes', 'Select <b>Apply service changes</b>. The parameters are saved, then the deployment is reconciled so NIOS-XaaS picks up the new capabilities.');
+  else ban.innerHTML = banner('ok', 'check', 'Services in sync with the saved configuration', `NIOS-XaaS <b class="mono">${esc(x.d?.service_ip)}</b> is delivering the enabled capabilities below.`);
+
+  const d = x.d, data = x.s.data || {};
+  const svcActs = {
+    dns: [['zones', { operation: 'apply' }, 'Create demo zone', 'primary'], ['zones', { operation: 'verify' }, 'Verify answers'], ['zones', { operation: 'status' }, 'Zone status']],
+    dhcp: [['ipam', { operation: 'apply' }, 'Create DHCP network', 'primary'], ['ipam', { operation: 'status' }, 'IPAM status']],
+    td: [['tide', {}, 'Fetch TIDE domains', 'primary']],
+  };
+  const kv = {
+    dns: [['Service IP', d?.service_ip || '—'], ['Demo zone', 'demo.internal.'], ['Answers', 'authoritative (AA flag)']],
+    dhcp: [['Scope', v['telemetry_integration.dhcp.subnet'] ? `${v['telemetry_integration.dhcp.subnet']}/${v['telemetry_integration.dhcp.cidr']}` : '—'], ['Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`], ['IP space', v['telemetry_integration.dhcp.ip_space'] || '—']],
+    td: [['TIDE domains', data.tide_domains ?? 'not fetched'], ['Fetched', data.tide_fetched_at || '—']],
+  };
+  const lockToggles = x.running || !S.cfg?.values;
+  setHTML($('#svcCards'), SVC.map(s => {
+    const on = !!draft[s.key], saved = !!v[s.key];
+    const status = on !== saved ? ['warn', 'Pending apply'] : on ? (x.ready ? ['ok', 'Enabled'] : ['', 'Enabled at deploy']) : ['', 'Disabled'];
+    const pol = s.id === 'td' ? `<label class="field"><span>Security policy</span><input type="text" id="svcPolicy" value="${esc(draft['services.security_policy'] || '')}" ${lockToggles ? 'disabled' : ''}></label>` : '';
+    const acts = svcActs[s.id].map(([a, b, label, cls], i) => `<button class="btn sm ${cls || ''}" id="sa-${s.id}-${i}" data-act="${a}" data-body='${JSON.stringify(b)}' data-label="${esc(label)}">${label}</button>`).join('');
+    return `<div class="svc"><div class="svc-top"><div class="svc-ico">${ico(s.ico, 22)}</div><div class="spacer"><h3>${s.title}</h3><p>${s.desc}</p></div><label class="switch" title="Enable ${s.title}"><input type="checkbox" data-svc="${s.key}" ${on ? 'checked' : ''} ${lockToggles ? 'disabled' : ''}><span class="track"></span></label></div>
+      <div class="svc-body"><div><span class="pill ${status[0]}">${status[1]}</span></div>${kv[s.id].map(([k, val]) => `<div class="kv"><span>${k}</span><b>${esc(val)}</b></div>`).join('')}${pol}</div>
+      <div class="svc-actions">${acts}</div></div>`;
+  }).join(''));
+  $$('[data-svc]').forEach(el => el.onchange = () => { S.svcDraft[el.dataset.svc] = el.checked; renderServices(derive()); });
+  const pol = $('#svcPolicy'); if (pol) pol.onchange = () => { S.svcDraft['services.security_policy'] = pol.value.trim(); renderServices(derive()); };
+  const why = !x.ready ? 'Requires a DEMO READY deployment' : x.running ? 'Another operation is running' : '';
+  $$('[data-act]', $('#svcCards')).forEach(b => {
+    const enabled = SVC.find(s => b.id.startsWith(`sa-${s.id}`));
+    gate(b, !!why || !draft[enabled.key], why || `${enabled.title} is disabled`);
+    b.onclick = () => serviceAction(b);
+  });
+  gate($('#svcApply'), !changed || lockToggles, !changed ? 'No changes to apply' : 'Wait for the running operation');
+  $('#dataAssets').textContent = data.assets ?? '—';
+  $('#dataTide').textContent = data.tide_domains ?? '—';
+  gate($('#prepareBtn'), !!why, why);
+}
+async function serviceAction(btn) {
+  await busy(btn, 'Starting…', async () => {
+    try { await runAction(btn.dataset.act, JSON.parse(btn.dataset.body || '{}')); } catch (e) { reportError(e, `${btn.dataset.label}: `); }
+  });
+}
+async function applyServices() {
+  const x = derive(), btn = $('#svcApply');
+  const saved = await saveConfig({ ...S.svcDraft }, btn);
+  if (!saved || !x.d) return;
+  const ok = await modal({ title: 'Apply services to NIOS-XaaS?', icon: 'sync', ok: 'Reconcile now',
+    body: `<p>The new service selection is saved. To push it to the running universal service, the deployment is resumed. Existing gateways, VPNs and tunnels are reused, and the capabilities are updated.</p><p class="small">BGP readiness is re-checked at the end.</p>` });
+  if (ok) deploy({}, btn);
+}
+
+/* ------------------------------------------------------------------ 7 traffic */
+function bindRange(id) { const el = $('#' + id), o = $('#' + id + 'O'); const f = () => { o.textContent = el.value; renderEstimates(); }; el.addEventListener('input', f); f(); }
+function seg(id, onPick) { $$(`#${id} button`).forEach(b => b.onclick = () => { $$(`#${id} button`).forEach(x => x.classList.toggle('on', x === b)); onPick(b.dataset.v); }); }
+function renderEstimates() {
+  const est = (limit, rate, dur, mult = 1, ratio = null) => {
+    const qps = limit * rate * mult, total = qps * dur, over = qps > MAX_QPS;
+    return `<div><span>Devices</span><b>${num(limit)}</b></div><div><span>Rate</span><b class="${over ? 'over' : ''}">${num(qps)} q/s</b></div><div><span>Duration</span><b>${fmtDur(dur)}</b></div><div><span>${ratio == null ? 'Total queries' : 'Threat queries'}</span><b>≈ ${num(ratio == null ? total : total * ratio)}</b></div>${over ? `<div style="flex-basis:100%;font-size:12px;color:#F2B33D">Above the ${MAX_QPS} q/s safety cap. The backend will refuse or throttle this run; lower devices or rate.</div>` : ''}`;
+  };
+  $('#dnsEst').innerHTML = est(+$('#dnsLimit').value, +$('#dnsRate').value, +$('#dnsDur').value);
+  const sc = SCENARIOS.find(s => s.id === S.td.scenario) || SCENARIOS[0];
+  $('#tdEst').innerHTML = est(+$('#tdLimit').value, +$('#tdRate').value, +$('#tdDur').value, sc.mult, sc.ratio);
+}
+function buildTraffic() {
+  $('#dnsTypes').innerHTML = QTYPES.map(q => `<button class="chipsel ${S.dns.types.has(q) ? 'on' : ''}" data-q="${q}">${q}</button>`).join('');
+  $$('#dnsTypes .chipsel').forEach(b => b.onclick = () => { const q = b.dataset.q; if (S.dns.types.has(q)) { if (S.dns.types.size > 1) S.dns.types.delete(q); } else S.dns.types.add(q); b.classList.toggle('on', S.dns.types.has(q)); });
+  const helpTxt = { normal: 'Everyday business domains: a realistic baseline for DNS dashboards.', 'security-demo': 'Mixes TIDE threat domains into the stream, so Threat Defense activity appears alongside DNS.' };
+  seg('dnsProfile', v => { S.dns.profile = v; $('#dnsProfileHelp').textContent = helpTxt[v]; });
+  $('#dnsProfileHelp').textContent = helpTxt.normal;
+  $('#tdScen').innerHTML = SCENARIOS.map(s => `<button data-s="${s.id}" class="${s.id === S.td.scenario ? 'on' : ''}"><b>${s.id}</b><p>${s.desc}</p><div class="meter"><span style="width:${Math.max(3, s.ratio * 100)}%"></span></div><div class="mrow"><span>threat ${Math.round(s.ratio * 100)}%</span><span>rate ×${s.mult}</span></div></button>`).join('');
+  $$('#tdScen button').forEach(b => b.onclick = () => { S.td.scenario = b.dataset.s; $$('#tdScen button').forEach(x => x.classList.toggle('on', x === b)); renderEstimates(); });
+  seg('dhcpOp', v => { S.dhcp.op = v; });
+  ['dnsLimit', 'dnsDur', 'dnsRate', 'tdLimit', 'tdDur', 'tdRate', 'dhcpCount'].forEach(bindRange);
+  $$('.tab').forEach(t => t.onclick = () => { $$('.tab').forEach(x => x.classList.toggle('on', x === t)); $$('.tabpane').forEach(p => p.classList.toggle('on', p.id === `tab-${t.dataset.tab}`)); store.set('ib.tab', t.dataset.tab); });
+  const saved = store.get('ib.tab'); if (saved) $(`.tab[data-tab="${saved}"]`)?.click();
+  $('#dnsRun').innerHTML = `${ico('play', 16)}Send DNS queries`;
+  $('#tdRun').innerHTML = `${ico('shield', 16)}Run Threat Defense scenario`;
+  $('#dhcpRun').innerHTML = `${ico('plug', 16)}Send DHCP traffic`;
+  $('#fullRun').innerHTML = `${ico('rocket', 16)}Run full demo`;
+}
+function renderTraffic(x) {
+  const ban = $('#trafficBanner'), data = x.s.data || {};
+  if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
+  else if (!x.ready) ban.innerHTML = banner('warn', 'rocket', 'Traffic needs a DEMO READY deployment', 'Queries go only to this deployment\'s NIOS-XaaS service IP. Finish provisioning first.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (data.assets == null) ban.innerHTML = banner('warn', 'db', 'Prepare demo data first', 'DNS and Threat Defense runs send queries on behalf of Asset Insights devices. Run <b>Prepare data</b> once. The Full demo tab does this automatically.', '<button class="btn sm" data-goto="services">Go to step 6</button>');
+  else if (!x.trafficReady) ban.innerHTML = banner('warn', 'info', 'Traffic entitlements not fully verified', 'Asset Insights or TIDE did not pass validation; some runs may fail.', '<button class="btn sm" data-goto="access">Review</button>');
+  else ban.innerHTML = banner('ok', 'target', `Target: NIOS-XaaS ${esc(x.d.service_ip)}`, `${esc(data.assets)} devices and ${esc(data.tide_domains ?? 0)} threat domains are available.`);
+  const why = !x.ready ? 'Requires a DEMO READY deployment' : x.running ? 'Another operation is running' : '';
+  ['dnsRun', 'tdRun', 'dhcpRun', 'fullRun'].forEach(id => gate($('#' + id), !!why, why));
+  const v = S.cfg?.values || {};
+  $('#dhcpFacts').innerHTML = fact('DHCP server', x.d?.service_ip || '—') + fact('Scope', v['telemetry_integration.dhcp.subnet'] ? `${v['telemetry_integration.dhcp.subnet']}/${v['telemetry_integration.dhcp.cidr']}` : '—') + fact('Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`);
+  const skip = $('#fullSkipDhcp').checked;
+  $('#fullSteps').innerHTML = [
+    ['db', 'Asset Insights discovery', 'Refresh the device inventory'], ['plug', 'DHCP network + synthetic leases', skip ? 'Skipped' : 'IPAM scope, then DORA from synthetic clients'],
+    ['globe', 'Baseline DNS', 'Realistic queries from discovered devices'], ['shield', 'Threat Defense scenarios', 'Blocked, suspicious and mixed workloads'],
+    ['list', 'Demo zone + verification checklist', 'Authoritative answers and portal checklist'],
+  ].map(([i, t, s], n) => `<li style="${skip && n === 1 ? 'opacity:.45' : ''}"><div class="si">${ico(i, 13)}</div><div class="st-body"><b>${t}</b><div class="det">${s}</div></div></li>`).join('');
+}
+async function runTraffic(kind, btn) {
+  const body = {};
+  if (kind === 'dns') {
+    Object.assign(body, { profile: S.dns.profile, query_types: [...S.dns.types], limit: +$('#dnsLimit').value, duration: +$('#dnsDur').value, rate: +$('#dnsRate').value, dry_run: $('#dnsDry').checked,
+      domains: $('#dnsDomains').value.split(/[\s,]+/).map(s => s.trim()).filter(Boolean) });
+  } else if (kind === 'td') {
+    Object.assign(body, { scenario: S.td.scenario, limit: +$('#tdLimit').value, duration: +$('#tdDur').value, rate: +$('#tdRate').value, dry_run: $('#tdDry').checked });
+  } else if (kind === 'dhcp') {
+    Object.assign(body, { count: +$('#dhcpCount').value, operation: S.dhcp.op, dry_run: $('#dhcpDry').checked });
+  } else {
+    Object.assign(body, { dry_run: $('#fullDry').checked, skip_dhcp: $('#fullSkipDhcp').checked });
+  }
+  await busy(btn, 'Starting…', async () => {
+    try { await runAction(kind === 'full' ? 'traffic' : kind, body); } catch (e) { reportError(e, 'Traffic: '); }
+  });
+}
+
+/* ------------------------------------------------------------------ jobs + console */
+async function runAction(action, body = {}) {
+  const j = await wsApi(`/run/${action}`, { method: 'POST', body });
+  if (j && j.id) { S.state = { ...(S.state || {}), job: j }; S.lastJob = { id: j.id, running: true }; toast(`Started: <b>${esc(j.label || action)}</b>`); openConsole(true); }
+  await refresh();
+  return j;
+}
+async function stopJob() {
+  const j = derive().j; if (!j?.running) return;
+  const ok = await modal({ title: `Interrupt “${j.label}”?`, tone: 'danger', ok: 'Interrupt', icon: 'alert',
+    body: j.action === 'deploy' ? '<p>Checkpointed resources are <b>not</b> deleted. Resume later from step 4; do not use Deploy new to resume.</p>' : '<p>The running operation receives an interrupt signal and stops at the next safe point.</p>' });
+  if (!ok) return;
+  try { await wsApi('/job/stop', { method: 'POST', body: {} }); toast('Interrupt sent', 'warn'); await refresh(); } catch (e) { reportError(e); }
+}
+function lineClass(l) {
+  if (/^\+ |^\$ /.test(l)) return 'l-cmd';
+  if (/✗|\bERROR\b|Traceback|\bFAILED\b|exit code [1-9]/i.test(l)) return 'l-bad';
+  if (/⚠|\bWARN(ING)?\b|ATTENTION/i.test(l)) return 'l-warn';
+  if (/✓|\bOK\b|DEMO READY|DOCTOR OK|completed/i.test(l)) return 'l-ok';
+  if (/^(Deployment ID|Mode|Infoblox NIOS|PLAN)/.test(l)) return 'l-head';
+  if (/⠋|Waiting|Provisioning|Updating/.test(l)) return 'l-run';
+  return '';
+}
+let lastLogSig = '';
+function renderConsole(x) {
+  const j = x.j, pill = $('#jobPill');
+  if (!j) { pill.className = 'pill'; pill.textContent = 'Idle'; $('#jobLabel').textContent = 'No operation running'; $('#jobTime').textContent = ''; }
+  else {
+    const ok = j.returncode === 0;
+    pill.className = `pill ${j.running ? 'run' : ok ? 'ok' : 'bad'}`;
+    pill.innerHTML = j.running ? '<span class="dot"></span>Running' : ok ? 'Completed' : `Exit ${esc(j.returncode)}`;
+    $('#jobLabel').textContent = j.label || j.action;
+    $('#jobTime').textContent = fmtDur(j.elapsed);
+  }
+  gate($('#stopBtn'), !x.running, 'Nothing running');
+  const lines = j?.log_tail || [];
+  const sig = `${j?.id}|${lines.length}|${lines[lines.length - 1] || ''}`;
+  if (sig !== lastLogSig) {
+    lastLogSig = sig;
+    const pre = $('#log'), atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+    pre.innerHTML = lines.length ? lines.map(l => { const c = lineClass(l); return c ? `<span class="${c}">${esc(l)}</span>` : esc(l); }).join('\n') : (j ? 'Waiting for output…' : 'Waiting for activity…');
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+  }
+}
+function openConsole(open) {
+  const c = $('#console');
+  c.classList.toggle('open', open ?? !c.classList.contains('open'));
+  if (c.classList.contains('open')) { const pre = $('#log'); pre.scrollTop = pre.scrollHeight; }
+}
+function trackJob() {
+  const j = S.state?.job;
+  if (!j) return;
+  const prev = S.lastJob;
+  if (prev && prev.id === j.id && prev.running && !j.running) {
+    const ok = j.returncode === 0;
+    toast(`${esc(j.label || j.action)} ${ok ? 'completed' : `finished with exit code ${esc(j.returncode)}`}`, ok ? '' : 'bad');
+    if ((j.action === 'deploy' || j.action === 'cleanup') && j.kind !== 'plan') { reverify(); loadConfig(); }
+  } else if ((!prev || prev.id !== j.id) && j.running) openConsole(true);
+  S.lastJob = { id: j.id, running: j.running };
+}
+
+/* ------------------------------------------------------------------ refresh loop */
+let timer = null;
+async function refresh() {
+  if (S.mode === 'portal' && S.install && !S.install.done) await pollInstall();
+  if (base()) {
+    try { S.state = await wsApi('/state'); S.stateErr = null; }
+    catch (e) { S.state = null; S.stateErr = e.message; }
+  } else { S.state = null; }
+  trackJob();
+  render();
+}
+function schedule(ms) {
+  clearTimeout(timer);
+  timer = setTimeout(async () => {
+    try { await refresh(); } catch { /* keep polling */ }
+    const active = S.state?.job?.running || (S.install && !S.install.done) || S.reverifying;
+    schedule(document.hidden ? 15000 : active ? 2000 : 6000);
+  }, ms);
+}
+
+/* ------------------------------------------------------------------ boot */
+function bindStatic() {
+  document.addEventListener('click', e => {
+    const g = e.target.closest('[data-goto]'); if (g) { e.preventDefault(); go(g.dataset.goto); return; }
+    const o = e.target.closest('[data-open]'); if (o) { const w = S.workspaces.find(x => x.workspace === o.dataset.open); if (w?.status === 'running') selectWorkspace(o.dataset.open); else startInstall(o.dataset.open, o.dataset.customer || w?.customer || o.dataset.open); }
+  });
+  $('#installBtn').onclick = () => startInstall($('#wsName').value, $('#wsCustomer').value);
+  $('#wsRefresh').onclick = async () => { await loadWorkspaces(); render(); };
+  $('#validateBtn').onclick = validate;
+  $('#apiKey').addEventListener('keydown', e => { if (e.key === 'Enter') validate(); });
+  $('#eyeBtn').onclick = () => { const k = $('#apiKey'); k.type = k.type === 'password' ? 'text' : 'password'; };
+  $('#cfgSave').onclick = () => saveConfig(collectConfig(), $('#cfgSave'));
+  $('#cfgRevert').onclick = () => { S.cfgDirty = false; loadConfig(); };
+  $('#statusRefresh').onclick = () => busy($('#statusRefresh'), 'Refreshing…', refresh);
+  $('#statusCheckBtn').onclick = () => runAction('status').catch(e => reportError(e));
+  $('#cleanupBtn').onclick = cleanup;
+  $('#svcApply').onclick = applyServices;
+  $('#prepareBtn').onclick = () => busy($('#prepareBtn'), 'Starting…', () => runAction('prepare').catch(e => reportError(e, 'Prepare: ')));
+  $('#dnsRun').onclick = () => runTraffic('dns', $('#dnsRun'));
+  $('#tdRun').onclick = () => runTraffic('td', $('#tdRun'));
+  $('#dhcpRun').onclick = () => runTraffic('dhcp', $('#dhcpRun'));
+  $('#fullRun').onclick = () => runTraffic('full', $('#fullRun'));
+  $('#fullSkipDhcp').onchange = () => renderTraffic(derive());
+  $('#stopBtn').onclick = e => { e.stopPropagation(); stopJob(); };
+  $('#consoleHead').onclick = e => { if (!e.target.closest('button')) openConsole(); };
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#modal').classList.contains('open')) $('#mCancel').click(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(100); });
+}
+async function boot() {
+  hydrateIcons(); buildRail(); bindStatic(); buildTraffic();
+  try { S.health = await api('/api/health'); }
+  catch { render(); toast('Cannot reach the demo backend. Is the server running and the SSM port forward open?', 'bad'); schedule(5000); return; }
+  S.mode = S.health.mode === 'workspace-manager' ? 'portal' : 'direct';
+  if (S.mode === 'portal') {
+    await loadWorkspaces();
+    const saved = store.get('ib.ws');
+    if (saved && S.workspaces.some(w => w.workspace === saved)) S.ws = saved;
+    $('#railFoot').innerHTML = 'Workspace manager mode. Each SE workspace is an isolated container, reached only through <b>localhost</b>.';
+  }
+  await refresh();
+  await loadConfig();
+  const hash = location.hash.replace('#', '');
+  go(STEPS.some(s => s.id === hash) ? hash : recommendedStep(derive()));
+  schedule(2000);
+}
+boot();

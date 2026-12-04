@@ -1,8 +1,344 @@
-<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Infoblox NIOS-XaaS Demo</title><link rel="stylesheet" href="/style.css"></head><body><main>
-<header><div><div class="eyebrow">INFOBLOX · NIOS-XAAS DEMO</div><h1>Demo Workspace Portal</h1><p>One browser workflow for workspace, readiness, deployment, traffic and cleanup.</p></div><span id="badge">START</span></header>
-<section class="hero"><div class="stepnum">1</div><div class="grow"><h2>Demo details & Infoblox access</h2><p class="muted">The workspace name isolates this SE runtime on the shared controller. It is a workspace selector, not authentication. SSM controls access to the controller.</p><div class="formgrid"><label>SE / Workspace Name<input id="workspace" placeholder="sanith" autocomplete="off"></label><label>Customer / Demo Name<input id="customer" placeholder="ACME Bank" autocomplete="off"></label><label class="wide">Infoblox API Key<input id="apiKey" type="password" placeholder="Enter API key" autocomplete="off"></label></div><button id="openBtn" class="primary big" onclick="openWorkspace()">Create / Open Workspace & Validate</button><p class="muted small">API key is forwarded only to the selected container backend and held in memory for that container web session.</p></div></section>
-<section><div class="sectionhead"><div><div class="stepnum inline">2</div><h2>Readiness</h2></div><span id="readyBadge" class="statuspill">WAITING</span></div><div id="readiness"><p class="muted">Enter the details above to create/open the isolated workspace and run readiness automatically.</p></div></section>
-<section><div class="sectionhead"><div><div class="stepnum inline">3</div><h2>Recommended action</h2></div><span id="decisionBadge" class="statuspill">WAITING</span></div><div id="decision"><p class="muted">The selected workspace backend will decide whether to deploy, resume, generate traffic, or block for prerequisites.</p></div></section>
-<section><h2>Deployment</h2><div id="deployment"><p class="muted">No workspace selected.</p></div></section>
-<section><div class="sectionhead"><h2>Live operation</h2><button class="ghost" onclick="interrupt()">Interrupt</button></div><div id="job">No operation running.</div><pre id="log">Waiting for activity…</pre></section>
-</main><script src="/app.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NIOS-XaaS Demo Center</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-name">Infoblox</span>
+    <span class="brand-sep" aria-hidden="true"></span>
+    <span class="brand-product"><b>NIOS-XaaS</b> Demo Center</span>
+  </div>
+  <div class="topbar-meta">
+    <span class="chip" id="wsChip" title="Workspace"></span>
+    <span class="chip" id="idChip" title="SE identity"></span>
+    <span class="pill" id="statusPill"><span class="dot"></span><span>Connecting</span></span>
+  </div>
+</header>
+
+<div class="shell">
+  <nav class="rail" aria-label="Demo workflow">
+    <div class="rail-title">Demo workflow</div>
+    <div class="rail-progress"><span id="railProgress" style="width:0"></span></div>
+    <div id="railSteps"></div>
+    <div class="rail-foot" id="railFoot">Localhost-only. Reach this page through <b>AWS SSM port forwarding</b>; never open port 8787 in a security group.</div>
+  </nav>
+
+  <main>
+    <!-- ============================================================ 1 INSTALL -->
+    <section class="panel" id="p-install">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Step 1 · Demo installer</div>
+          <h1>Install the demo workspace</h1>
+          <p class="lead">Runs the demo installer (<code>install-demo.sh</code>) from the browser. It creates an isolated Docker runtime and persistent workspace for this SE and customer.</p>
+        </div>
+      </div>
+
+      <div class="split">
+        <div class="stack">
+          <div class="card" id="installFormCard">
+            <div class="card-head"><div><h3>New or existing workspace</h3><div class="sub">The same name reopens the same isolated runtime.</div></div></div>
+            <div class="stack" style="gap:14px">
+              <label class="field"><span>SE / workspace name</span><input type="text" id="wsName" placeholder="e.g. sanith" autocomplete="off" maxlength="48"><small class="help">Lowercase letters, digits, dot, dash or underscore. It labels ownership; it does not authenticate anyone.</small></label>
+              <label class="field"><span>Customer / demo name</span><input type="text" id="wsCustomer" placeholder="e.g. ACME Bank" autocomplete="off" maxlength="80"></label>
+              <button class="btn primary lg" id="installBtn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Run demo installer</button>
+            </div>
+          </div>
+          <div class="card" id="directCard">
+            <div class="card-head"><div><h3>Connected to an installed workspace</h3><div class="sub">This page is served from inside the demo container.</div></div><span class="pill ok"><span class="dot"></span>Installed</span></div>
+            <div class="facts" id="directFacts"></div>
+          </div>
+          <div class="card" id="wsListCard">
+            <div class="card-head"><div><h3>Existing workspaces</h3><div class="sub">Containers created on this controller.</div></div><button class="btn sm ghost" id="wsRefresh">Refresh</button></div>
+            <div class="ws-list" id="wsList"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><div><h3>Installer progress</h3><div class="sub" id="installSub">Waiting to start</div></div><span class="pill" id="installPill">Idle</span></div>
+          <ul class="steps" id="installSteps"></ul>
+          <details class="adv" id="installLogBox"><summary>Installer log</summary><pre class="mono small" id="installLog" style="margin:0;max-height:260px;overflow:auto;white-space:pre-wrap">No output yet.</pre></details>
+        </div>
+      </div>
+
+      <div class="section-title"><h2>What the installer does</h2><span class="line"></span></div>
+      <div class="explain">
+        <div class="explain-grid">
+          <div class="ex"><div class="ex-ico" data-ico="box"></div><div><b>Isolated container</b><span>One container per SE workspace. Runs with <code>--cap-drop ALL --cap-add NET_RAW</code>, never <code>--privileged</code>.</span></div></div>
+          <div class="ex"><div class="ex-ico" data-ico="folder"></div><div><b>Persistent workspace</b><span>Deployment state, locks, logs and reports survive restarts in a 0700 directory owned by the workspace.</span></div></div>
+          <div class="ex"><div class="ex-ico" data-ico="shield"></div><div><b>Localhost only</b><span>The backend binds to 127.0.0.1. SEs reach it through authenticated SSM port forwarding.</span></div></div>
+          <div class="ex"><div class="ex-ico" data-ico="key"></div><div><b>No baked secrets</b><span>No API keys in the image, Git or config. The key is entered in step 2 and held in memory only.</span></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ 2 ACCESS -->
+    <section class="panel" id="p-access">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Step 2 · API key &amp; licenses</div>
+          <h1>Validate the API key and license entitlements</h1>
+          <p class="lead">Confirms the Infoblox API key authenticates. Then probes, read-only, every API the demo needs: if a license or role is missing, you find out now instead of halfway through a deployment.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="align-items:flex-end;gap:14px">
+          <label class="field" style="flex:1;min-width:260px"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M17 6l3 3M14 9l2 2"/></svg>Infoblox API key</span>
+            <div class="input-wrap"><input type="password" id="apiKey" autocomplete="off" spellcheck="false" placeholder="Paste a Universal DDI / CSP API key"><button class="eye" id="eyeBtn" type="button" aria-label="Show key"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+          </label>
+          <button class="btn primary lg" id="validateBtn">Validate key &amp; check licenses</button>
+        </div>
+        <p class="small faint" style="margin-top:10px" id="credState">The key is kept in backend memory for this session only. It is never written to config, state, logs or browser storage.</p>
+      </div>
+
+      <div id="accessSummary" style="margin-top:16px"></div>
+      <div class="section-title"><h2>Entitlements</h2><span class="line"></span><span class="pill" id="readyPill">Not checked</span></div>
+      <div class="grid g2" id="entGrid"></div>
+      <div id="reconBox" style="margin-top:16px"></div>
+
+      <div class="section-title"><h2>How validation works</h2><span class="line"></span></div>
+      <div class="explain">
+        <div class="explain-grid">
+          <div class="ex"><div class="ex-ico" data-ico="eye"></div><div><b>Read-only probes</b><span>Each check makes a single GET (or a 1-row search). Nothing is created or changed.</span></div></div>
+          <div class="ex"><div class="ex-ico" data-ico="server"></div><div><b>Deploy entitlements</b><span>NIOS-XaaS, DNS, DHCP/IPAM, Threat Defense and AWS access must all pass before a deployment can start.</span></div></div>
+          <div class="ex"><div class="ex-ico" data-ico="wave"></div><div><b>Traffic entitlements</b><span>Asset Insights (device inventory) and TIDE (threat intelligence) feed realistic DNS and Threat Defense traffic.</span></div></div>
+          <div class="ex"><div class="ex-ico" data-ico="sync"></div><div><b>State reconciliation</b><span>A saved deployment is checked against AWS and Infoblox before it is resumed or shown as active.</span></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ 3 PARAMS -->
+    <section class="panel" id="p-params">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Step 3 · Deployment parameters</div>
+          <h1>Set the deployment parameters</h1>
+          <p class="lead">Where NIOS-XaaS runs, how it connects to AWS, which services it delivers, and how demo traffic behaves. Saved to this workspace's <code>config.yaml</code>; no secrets are stored.</p>
+        </div>
+        <div class="actions row"><button class="btn" id="cfgRevert">Revert</button><button class="btn primary" id="cfgSave">Save parameters</button></div>
+      </div>
+      <div id="cfgBanner"></div>
+      <div id="cfgForm" class="stack"></div>
+    </section>
+
+    <!-- ============================================================ 4 PROVISION -->
+    <section class="panel" id="p-provision">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Step 4 · Provision NIOS-XaaS</div>
+          <h1>Provision NIOS-XaaS and connect it to AWS</h1>
+          <p class="lead">Creates the NIOS-XaaS universal service in the Infoblox Portal, builds two redundant AWS site-to-site VPN tunnels with BGP, and launches a demo client. Each stage is checkpointed, so an interrupted run resumes where it stopped.</p>
+        </div>
+      </div>
+
+      <div class="split">
+        <div class="stack">
+          <div id="provDecision"></div>
+          <div class="card">
+            <div class="card-head"><div><h3>Deployment plan</h3><div class="sub">From step 3 parameters</div></div><button class="btn sm ghost" data-goto="params">Edit</button></div>
+            <div class="facts" id="planFacts"></div>
+          </div>
+          <div class="explain">
+            <h4>Safety rules</h4>
+            <div class="stack" style="gap:10px">
+              <div class="ex"><div class="ex-ico" data-ico="plus"></div><div><b>Deploy new</b><span>Always a fresh deployment ID, service network and tunnel /30s. Never adopts an older endpoint.</span></div></div>
+              <div class="ex"><div class="ex-ico" data-ico="sync"></div><div><b>Resume</b><span>Reconciles only the saved deployment and reuses its gateways, VPNs and tunnels.</span></div></div>
+              <div class="ex"><div class="ex-ico" data-ico="lock"></div><div><b>Ownership &amp; locking</b><span>Foreign CSP/AWS objects are never modified. Two operations can't change the same deployment at once.</span></div></div>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h3>Provisioning progress</h3><div class="sub" id="provSub">No deployment yet</div></div><span class="pill" id="provPill">Idle</span></div>
+          <div class="row" style="margin-bottom:6px"><div class="progress spacer" id="provBarWrap"><span id="provBar" style="width:0"></span></div><b class="mono" id="provPct">0%</b></div>
+          <div class="timeline" id="provTimeline"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ 5 STATUS -->
+    <section class="panel" id="p-status">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Step 5 · Deployment status</div>
+          <h1>Deployment status</h1>
+          <p class="lead">Live view of the deployment record, VPN tunnel and BGP telemetry, and every resource this workspace owns. A stage gets a ✓ only when it is confirmed, never just because it was attempted.</p>
+        </div>
+        <div class="actions row"><button class="btn" id="statusCheckBtn">Run status check</button><button class="btn dark" id="statusRefresh">Refresh</button></div>
+      </div>
+      <div id="statusBanner"></div>
+      <div class="card" style="margin-top:16px">
+        <div class="card-head"><div><h3>Topology</h3><div class="sub">Demo client → AWS VGW → IPsec/BGP → NIOS-XaaS</div></div></div>
+        <div class="topo" id="topo"></div>
+      </div>
+      <div class="section-title"><h2>VPN tunnels &amp; BGP</h2><span class="line"></span></div>
+      <div class="grid g2" id="tunnels"></div>
+      <div class="section-title"><h2>Resources</h2><span class="line"></span></div>
+      <div class="facts" id="statusFacts"></div>
+      <div class="section-title"><h2>Danger zone</h2><span class="line"></span></div>
+      <div class="card" style="border-color:var(--bad-line)">
+        <div class="row">
+          <div class="spacer"><b>Clean up this deployment</b><p class="small muted">Deletes this deployment's VPN connections, customer gateways, demo client and security groups. The shared VPC/VGW stays. A cleaned deployment cannot be resumed.</p></div>
+          <button class="btn danger" id="cleanupBtn">Clean up…</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ 6 SERVICES -->
+    <section class="panel" id="p-services">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Step 6 · Enable services</div>
+          <h1>Enable DNS, DHCP and Threat Defense</h1>
+          <p class="lead">Turn NIOS-XaaS capabilities on or off, then prepare each service for the demo: an authoritative DNS zone, a DHCP network, and live threat intelligence for Threat Defense.</p>
+        </div>
+        <div class="actions"><button class="btn primary" id="svcApply">Apply service changes</button></div>
+      </div>
+      <div id="svcBanner"></div>
+      <div class="grid g3" id="svcCards" style="margin-top:16px"></div>
+      <div class="section-title"><h2>Demo data</h2><span class="line"></span></div>
+      <div class="card">
+        <div class="row">
+          <div class="spacer">
+            <b>Prepare Asset Insights inventory and TIDE threat domains</b>
+            <p class="small muted">Pulls the tenant's discovered devices, which DNS and Threat Defense queries are sent on behalf of. Also takes a snapshot of active threat domains. Run this once before individual traffic runs.</p>
+          </div>
+          <div class="row"><div class="stat" style="padding:10px 14px"><div class="k">Assets</div><div class="v" id="dataAssets">—</div></div><div class="stat" style="padding:10px 14px"><div class="k">Threat domains</div><div class="v" id="dataTide">—</div></div><button class="btn dark" id="prepareBtn">Prepare data</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ 7 TRAFFIC -->
+    <section class="panel" id="p-traffic">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Step 7 · Generate traffic</div>
+          <h1>Generate DNS, Threat Defense and DHCP queries</h1>
+          <p class="lead">Send controlled, rate-limited traffic to the deployed NIOS-XaaS service IP, so the customer sees real activity in the Infoblox Portal. Every run can be previewed first as a dry run.</p>
+        </div>
+      </div>
+      <div id="trafficBanner"></div>
+      <div class="tabs" role="tablist" style="margin-top:16px">
+        <button class="tab on" data-tab="dns"><span data-ico="globe"></span>DNS queries</button>
+        <button class="tab" data-tab="td"><span data-ico="shield"></span>Threat Defense</button>
+        <button class="tab" data-tab="dhcp"><span data-ico="plug"></span>DHCP</button>
+        <button class="tab" data-tab="full"><span data-ico="play"></span>Full demo</button>
+      </div>
+
+      <div class="tabpane on" id="tab-dns">
+        <div class="split">
+          <div class="card stack">
+            <div><div class="field"><span>Traffic profile</span></div><div class="seg" id="dnsProfile"><button class="on" data-v="normal">Normal</button><button data-v="security-demo">Security demo</button></div><p class="small faint" style="margin-top:6px" id="dnsProfileHelp"></p></div>
+            <div><div class="field"><span>Query types</span></div><div class="chips" id="dnsTypes"></div></div>
+            <label class="field"><span>Devices (Asset Insights)</span><div class="range"><input type="range" id="dnsLimit" min="1" max="100" value="10"><output id="dnsLimitO">10</output></div></label>
+            <label class="field"><span>Duration (seconds)</span><div class="range"><input type="range" id="dnsDur" min="5" max="300" step="5" value="30"><output id="dnsDurO">30</output></div></label>
+            <label class="field"><span>Rate per device (queries/sec)</span><div class="range"><input type="range" id="dnsRate" min="0.5" max="5" step="0.5" value="1"><output id="dnsRateO">1</output></div></label>
+            <label class="field"><span>Custom domains <small class="faint">(optional, one per line)</small></span><textarea id="dnsDomains" placeholder="www.example.com&#10;api.example.com"></textarea></label>
+            <label class="switch"><input type="checkbox" id="dnsDry"><span class="track"></span>Dry run: plan only, send nothing</label>
+          </div>
+          <div class="stack">
+            <div class="estimate" id="dnsEst"></div>
+            <button class="btn primary lg" id="dnsRun" data-ico-btn="play">Send DNS queries</button>
+            <div class="explain">
+              <h4>What happens</h4>
+              <div class="stack" style="gap:10px">
+                <div class="ex"><div class="ex-ico" data-ico="users"></div><div><b>Sent as real devices</b><span>Queries carry the identity of devices discovered by Asset Insights, so the portal attributes activity to the right asset.</span></div></div>
+                <div class="ex"><div class="ex-ico" data-ico="target"></div><div><b>Only to your NIOS-XaaS</b><span>The safety allow-list permits only this deployment's service IP. Public resolvers are refused.</span></div></div>
+                <div class="ex"><div class="ex-ico" data-ico="gauge"></div><div><b>Rate-limited</b><span>Hard caps of 200 queries/sec in total and 900 seconds per run protect the tenant.</span></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tabpane" id="tab-td">
+        <div class="card"><div class="card-head"><div><h3>Scenario</h3><div class="sub">Threat domains come from the TIDE snapshot (step 6) or approved config entries.</div></div></div><div class="scen" id="tdScen"></div></div>
+        <div class="split" style="margin-top:16px">
+          <div class="card stack">
+            <label class="field"><span>Devices</span><div class="range"><input type="range" id="tdLimit" min="1" max="100" value="5"><output id="tdLimitO">5</output></div></label>
+            <label class="field"><span>Duration (seconds)</span><div class="range"><input type="range" id="tdDur" min="5" max="300" step="5" value="30"><output id="tdDurO">30</output></div></label>
+            <label class="field"><span>Base rate per device (queries/sec)</span><div class="range"><input type="range" id="tdRate" min="0.5" max="5" step="0.5" value="1"><output id="tdRateO">1</output></div></label>
+            <label class="switch"><input type="checkbox" id="tdDry"><span class="track"></span>Dry run: plan only, send nothing</label>
+          </div>
+          <div class="stack">
+            <div class="estimate" id="tdEst"></div>
+            <button class="btn primary lg" id="tdRun">Run Threat Defense scenario</button>
+            <div class="banner"><div class="b-ico" data-ico="info"></div><div><b>Where to show it</b><p>Blocked and logged queries appear under Security Activity / Threat Defense reports in the Infoblox Portal. Allow a few minutes for aggregation. Whether a domain is blocked depends on the feeds your security policy enables.</p></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tabpane" id="tab-dhcp">
+        <div class="split">
+          <div class="card stack">
+            <label class="field"><span>Synthetic DHCP clients</span><div class="range"><input type="range" id="dhcpCount" min="1" max="100" value="5"><output id="dhcpCountO">5</output></div></label>
+            <div><div class="field"><span>Exchange</span></div><div class="seg" id="dhcpOp"><button class="on" data-v="request">Full lease (DORA)</button><button data-v="discover">Discover only</button></div></div>
+            <label class="switch"><input type="checkbox" id="dhcpDry"><span class="track"></span>Dry run: show packets, send nothing</label>
+            <button class="btn primary lg" id="dhcpRun">Send DHCP traffic</button>
+          </div>
+          <div class="stack">
+            <div class="card"><div class="card-head"><div><h3>DHCP exchange</h3><div class="sub">Relayed to the NIOS-XaaS service IP through the VPN</div></div></div>
+              <div class="dora">
+                <div class="msg"><i>DISCOVER</i><span class="arrow">client → server</span></div><div class="msg"><i>OFFER</i><span class="arrow">server → client</span></div>
+                <div class="msg"><i>REQUEST</i><span class="arrow">client → server</span></div><div class="msg"><i>ACK</i><span class="arrow">server → client</span></div>
+              </div>
+              <div class="facts" id="dhcpFacts" style="margin-top:12px"></div>
+            </div>
+            <div class="explain"><h4>Isolation</h4><div class="stack" style="gap:10px">
+              <div class="ex"><div class="ex-ico" data-ico="users"></div><div><b>Synthetic identities</b><span>Generated hostnames and locally administered MACs from a per-workspace prefix. Asset Insights inventory is never touched.</span></div></div>
+              <div class="ex"><div class="ex-ico" data-ico="eye"></div><div><b>Verify leases</b><span>Leases appear in the Infoblox Portal under the demo IP space created in step 6.</span></div></div>
+            </div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tabpane" id="tab-full">
+        <div class="split">
+          <div class="card stack">
+            <h3>Complete customer demo</h3>
+            <p class="muted small">One click runs the full storyline against this deployment, in order:</p>
+            <ul class="steps" id="fullSteps"></ul>
+            <label class="switch"><input type="checkbox" id="fullSkipDhcp"><span class="track"></span>Skip DHCP</label>
+            <label class="switch"><input type="checkbox" id="fullDry"><span class="track"></span>Dry run: plan only</label>
+            <button class="btn primary lg" id="fullRun">Run full demo</button>
+          </div>
+          <div class="explain"><h4>Presenter tips</h4><div class="stack" style="gap:10px">
+            <div class="ex"><div class="ex-ico" data-ico="play"></div><div><b>Start with a dry run</b><span>Shows exactly which devices, domains and packets will be used, before anything is sent.</span></div></div>
+            <div class="ex"><div class="ex-ico" data-ico="clock"></div><div><b>Allow reporting time</b><span>Portal dashboards aggregate activity. Run traffic 5–10 minutes before the customer walkthrough.</span></div></div>
+            <div class="ex"><div class="ex-ico" data-ico="term"></div><div><b>Watch the console</b><span>Output streams live at the bottom of the screen. Closing the browser does not stop a running job.</span></div></div>
+          </div></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<aside class="console" id="console" aria-label="Live operation console">
+  <div class="console-head" id="consoleHead">
+    <span class="title">Live operation</span>
+    <span class="pill" id="jobPill">Idle</span>
+    <span class="label spacer" id="jobLabel">No operation running</span>
+    <span class="mono small" id="jobTime" style="color:#8F9AA3"></span>
+    <button class="btn" id="stopBtn" disabled>Interrupt</button>
+    <svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 15 6-6 6 6"/></svg>
+  </div>
+  <pre id="log">Waiting for activity…</pre>
+</aside>
+
+<div class="modal" id="modal" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <header><div class="si" id="mIco">!</div><h3 id="mTitle"></h3></header>
+    <div class="m-body" id="mBody"></div>
+    <footer><button class="btn" id="mCancel">Cancel</button><button class="btn primary" id="mOk">Confirm</button></footer>
+  </div>
+</div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

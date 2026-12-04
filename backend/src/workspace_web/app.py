@@ -1,12 +1,104 @@
 from __future__ import annotations
-import json, os, requests
+import json, os, re, subprocess, threading, time, requests
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
+import demo_workspace as dw
 from demo_workspace import create, get_record, list_records, sanitize, container_status
 
 STATIC=Path(__file__).resolve().parent/'static'
 PRODUCT='Infoblox NIOS-XaaS Demo'
+
+# --------------------------------------------------------------------------- installer job
+# Browser equivalent of install-demo.sh: each stage is reported separately so the GUI can show
+# exactly which prerequisite passed or failed. Same isolation model as demo_workspace.create().
+INSTALL_STEPS=[
+    ('docker','Docker daemon accessible','docker info'),
+    ('runtime','Isolated runtime directory ready','mkdir -m 700 <users-root>/<workspace>'),
+    ('image','Demo image available','docker image inspect / docker build'),
+    ('container','Isolated container started','docker run --cap-drop ALL --cap-add NET_RAW'),
+    ('health','Backend API healthy','GET /api/health inside the container'),
+    ('setup','Demo workspace initialized','demo setup (creates config.yaml from template)'),
+]
+_installs={}
+_install_lock=threading.Lock()
+
+def _install_view(job):
+    if not job: return None
+    return {k:v for k,v in job.items() if k!='thread'}
+
+def _run_install(job):
+    name=job['workspace']; customer=job['customer']; steps={s['key']:s for s in job['steps']}
+    def log(line):
+        job['log'].append(line.rstrip()); del job['log'][:-300]
+    def step(key, fn):
+        s=steps[key]; s['status']='running'; s['started']=time.time()
+        try:
+            s['detail']=fn() or 'OK'; s['status']='ok'
+        except Exception as e:
+            s['status']='failed'; s['detail']=str(e); job['error']=f"{s['label']}: {e}"; raise
+        finally:
+            s['elapsed']=round(time.time()-s['started'],1)
+    def sh(cmd, check=True):
+        log('$ '+' '.join(cmd))
+        p=subprocess.run(cmd,text=True,capture_output=True)
+        for ln in (p.stdout+p.stderr).splitlines()[-40:]: log(ln)
+        if check and p.returncode!=0: raise RuntimeError((p.stderr or p.stdout).strip().splitlines()[-1] if (p.stderr or p.stdout).strip() else f'exit {p.returncode}')
+        return p
+    try:
+        r=dw.record(name,customer)
+        def docker_ok():
+            p=subprocess.run(['docker','info','--format','{{.ServerVersion}}'],text=True,capture_output=True)
+            if p.returncode!=0: raise RuntimeError('Docker daemon is unavailable to the portal account')
+            return f'Docker {p.stdout.strip()}'
+        step('docker',docker_ok)
+        step('runtime',lambda: str(dw.ensure_dirs(r)))
+        def image():
+            if dw.image_exists(): return f'{dw.IMAGE} already present'
+            dockerfile=dw.SOURCE_ROOT/'Dockerfile'
+            if not dockerfile.exists(): raise RuntimeError(f'{dw.IMAGE} missing and no Dockerfile at {dockerfile}')
+            log(f'$ docker build -t {dw.IMAGE} {dw.SOURCE_ROOT}')
+            p=subprocess.Popen(['docker','build','-t',dw.IMAGE,str(dw.SOURCE_ROOT)],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+            for ln in p.stdout: log(ln)
+            if p.wait()!=0: raise RuntimeError('docker build failed; see installer log')
+            return f'Built {dw.IMAGE}'
+        step('image',image)
+        def container():
+            exists=subprocess.run(['docker','inspect',r['container']],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+            if exists:
+                old=get_record(name)
+                if customer and old.get('customer')!=customer:
+                    sh(['docker','rm','-f',r['container']]); sh(dw.docker_args(r)); return f"Recreated {r['container']} for new customer label"
+                sh(['docker','start',r['container']],check=False); r['customer']=old.get('customer') or customer
+                return f"Reusing existing {r['container']}"
+            sh(dw.docker_args(r)); return f"Started {r['container']} on 127.0.0.1:{r['port']}"
+        step('container',container)
+        dw.save_registry(r)
+        step('health',lambda: f"Healthy · identity {dw.wait_health(r).get('se_identity','?')}")
+        step('setup',lambda: (sh(['docker','exec',r['container'],'demo','setup']) and 'Workspace and config.yaml ready'))
+        r['status']='running'; job['record']=r
+    except Exception as e:
+        job.setdefault('error',str(e))
+    finally:
+        job['done']=True; job['finished']=time.time()
+
+def start_install(name, customer):
+    name=sanitize(name); customer=customer.strip()
+    if not customer: raise ValueError('Customer / demo name is required')
+    if len(customer)>80: raise ValueError('Customer / demo name is too long')
+    with _install_lock:
+        cur=_installs.get(name)
+        if cur and not cur.get('done'): return cur
+        job={'workspace':name,'customer':customer,'started':time.time(),'done':False,'error':None,'record':None,'log':[],
+             'steps':[{'key':k,'label':l,'command':c,'status':'pending','detail':'','elapsed':None} for k,l,c in INSTALL_STEPS]}
+        _installs[name]=job
+        t=threading.Thread(target=_run_install,args=(job,),daemon=True); job['thread']=t; t.start()
+        return job
+
+# --------------------------------------------------------------------------- per-workspace proxy
+PROXY_GET={'/state','/config','/health'}
+PROXY_POST={'/readiness','/credentials','/config','/job/stop'}
+RUN_RE=re.compile(r'^/run/[a-z]+$')
 
 def _target(name):
     r=get_record(name); return r, f"http://127.0.0.1:{r['port']}"
@@ -19,6 +111,10 @@ def _proxy(name, method, path, body=None, timeout=30):
     except Exception: payload={'error':q.text[:1000]}
     return q.status_code,payload
 
+def _split(p):
+    parts=p.split('/')
+    return sanitize(parts[3]), '/'+'/'.join(parts[4:])
+
 class H(BaseHTTPRequestHandler):
     def _json(self,obj,status=200):
         b=json.dumps(obj,default=str).encode(); self.send_response(status); self.send_header('Content-Type','application/json'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
@@ -26,22 +122,34 @@ class H(BaseHTTPRequestHandler):
         n=int(self.headers.get('Content-Length','0') or 0); return json.loads(self.rfile.read(n) or b'{}')
     def do_GET(self):
         p=urlparse(self.path).path
-        if p=='/api/health': return self._json({'ok':True,'product':PRODUCT,'mode':'workspace-manager','bind':'localhost'})
-        if p=='/api/workspaces': return self._json({'workspaces':list_records()})
-        if p.startswith('/api/workspaces/') and p.endswith('/state'):
-            name=sanitize(p.split('/')[3])
-            try: code,data=_proxy(name,'GET','/api/state'); return self._json(data,code)
+        if p=='/api/health': return self._json({'ok':True,'product':PRODUCT,'mode':'workspace-manager','bind':'localhost','install_steps':[{'key':k,'label':l,'command':c} for k,l,c in INSTALL_STEPS]})
+        if p=='/api/workspaces':
+            rows=list_records()
+            for r in rows:
+                try: r['status']=container_status(r)
+                except Exception: r['status']='unknown'
+            return self._json({'workspaces':rows})
+        if p.startswith('/api/workspaces/') and p.count('/')>=4:
+            try: name,tail=_split(p)
+            except ValueError as e: return self._json({'error':str(e)},400)
+            if tail=='/install': return self._json(_install_view(_installs.get(name)) or {'error':'No installer run for this workspace in this portal session'},200 if name in _installs else 404)
+            if tail not in PROXY_GET: return self._json({'error':'Unsupported workspace resource'},404)
+            try: code,data=_proxy(name,'GET','/api'+tail); return self._json(data,code)
             except Exception as e: return self._json({'error':str(e)},503)
         if p=='/': p='/index.html'
         f=(STATIC/p.lstrip('/')).resolve()
-        if STATIC not in f.parents or not f.exists(): self.send_error(404); return
-        ct='text/html' if f.suffix=='.html' else 'text/css' if f.suffix=='.css' else 'application/javascript'
+        if STATIC.resolve() not in f.parents or not f.is_file(): self.send_error(404); return
+        ct={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'application/javascript; charset=utf-8','.svg':'image/svg+xml'}.get(f.suffix,'application/octet-stream')
         b=f.read_bytes(); self.send_response(200); self.send_header('Content-Type',ct); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_POST(self):
         p=urlparse(self.path).path
         try: body=self._body()
         except Exception as e: return self._json({'error':f'Invalid JSON: {e}'},400)
+        if p=='/api/workspaces/install':
+            try: return self._json(_install_view(start_install(body.get('workspace',''),str(body.get('customer','')))),202)
+            except ValueError as e: return self._json({'error':str(e)},400)
         if p=='/api/workspaces/open':
+            # Legacy one-shot flow kept for scripted callers.
             try:
                 name=sanitize(body.get('workspace','')); customer=str(body.get('customer','')).strip(); key=str(body.get('infoblox_api_key','')).strip()
                 if not customer: return self._json({'error':'Customer / demo name is required'},400)
@@ -49,17 +157,18 @@ class H(BaseHTTPRequestHandler):
                 r=create(name,customer)
                 code,data=_proxy(name,'POST','/api/credentials',{'infoblox_api_key':key})
                 if code>=400: return self._json(data,code)
-                code,ready=_proxy(name,'POST','/api/readiness',{},timeout=90)
+                code,ready=_proxy(name,'POST','/api/readiness',{},timeout=120)
                 if code>=400: return self._json(ready,code)
                 _,state=_proxy(name,'GET','/api/state')
                 return self._json({'workspace':r,'readiness':ready,'state':state})
             except Exception as e: return self._json({'error':str(e)},500)
-        if p.startswith('/api/workspaces/'):
-            parts=p.split('/'); name=sanitize(parts[3]); tail='/'+'/'.join(parts[4:])
-            allowed={'/readiness','/run/deploy','/run/traffic','/run/cleanup','/job/stop','/credentials'}
-            if tail not in allowed: return self._json({'error':'Unsupported workspace action'},404)
+        if p.startswith('/api/workspaces/') and p.count('/')>=4:
+            try: name,tail=_split(p)
+            except ValueError as e: return self._json({'error':str(e)},400)
+            if tail not in PROXY_POST and not RUN_RE.match(tail): return self._json({'error':'Unsupported workspace action'},404)
             try:
-                code,data=_proxy(name,'POST','/api'+tail,body,timeout=90 if tail=='/readiness' else 30); return self._json(data,code)
+                long_call=tail in ('/readiness','/run/deploy')
+                code,data=_proxy(name,'POST','/api'+tail,body,timeout=120 if long_call else 30); return self._json(data,code)
             except Exception as e: return self._json({'error':str(e)},503)
         return self._json({'error':'Not found'},404)
     def log_message(self,*_): pass
