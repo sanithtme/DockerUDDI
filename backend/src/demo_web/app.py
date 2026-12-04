@@ -17,17 +17,36 @@ _current = None
 _session_api_key = None
 _readiness = None
 
-def _active_state():
+INACTIVE_PHASES={"cleaned","aws-cleaned"}  # mirrors demo_tool.INACTIVE_PHASES
+EXIT_ATTENTION=3                            # mirrors demo_tool.EXIT_ATTENTION
+
+def _states():
     d=WORKSPACE/"deployment"/"deployment-state"
     states=[]
     if d.exists():
         for p in d.glob("*.json"):
             try:
-                x=json.loads(p.read_text()); x["_mtime"]=p.stat().st_mtime
-                if x.get("phase") != "cleaned": states.append(x)
+                x=json.loads(p.read_text()); x["_mtime"]=p.stat().st_mtime; states.append(x)
             except Exception: pass
     states.sort(key=lambda x:x.get("_mtime",0), reverse=True)
-    return states[0] if states else None
+    return states
+
+def _active_state():
+    xs=[x for x in _states() if x.get("phase") not in INACTIVE_PHASES]
+    return xs[0] if xs else None
+
+def _cleanup_pending_state():
+    """Most recent deployment whose AWS side is cleaned but whose CSP service is not verified gone."""
+    xs=[x for x in _states() if x.get("phase")=="aws-cleaned"]
+    if not xs: return None
+    x=xs[0]
+    return {k:x.get(k) for k in ("deployment_id","phase","csp_cleanup","csp_cleanup_detail","csp_endpoint_name","aws_cleaned_at","service_network","last_updated_at")}
+
+def _pending_plan():
+    p=WORKSPACE/"deployment"/".pending-plan.json"
+    try: x=json.loads(p.read_text())
+    except Exception: return None
+    return {k:x.get(k) for k in ("deployment_id","service_network","tunnel_inside_cidrs","region","created_at")} if x.get("deployment_id") else None
 
 def _job_dict(job):
     if not job: return None
@@ -60,9 +79,12 @@ def _probe(method, base, path, key, *, json_body=None, params=None, timeout=12):
     headers={"Authorization":f"Token {key}","Accept":"application/json","Content-Type":"application/json"}
     try:
         r=requests.request(method,url,headers=headers,json=json_body,params=params,timeout=timeout)
-        if r.status_code in (401,403): return False, f"HTTP {r.status_code}: authentication/entitlement denied"
-        if r.status_code==404: return False, "API capability not found for this tenant"
-        if not r.ok: return False, f"HTTP {r.status_code}: {r.text[:180]}"
+        # 403 means access denied (role, tenant scope or entitlement) - it is not proof that a licence is missing.
+        if r.status_code==401: return False, "HTTP 401: API key rejected (authentication failed)"
+        if r.status_code==403: return False, "HTTP 403: access denied - the key's role, tenant access or entitlement does not allow this API"
+        if r.status_code==404: return False, "HTTP 404: API not available for this tenant/path"
+        if r.status_code>=500: return False, f"HTTP {r.status_code}: service unavailable - retry later"
+        if not r.ok: return False, f"HTTP {r.status_code}: unexpected response"
         return True, "Available"
     except requests.RequestException as e:
         return False, f"Connectivity/API error: {e}"
@@ -90,11 +112,15 @@ def _reconcile_state(st, cfg, key):
     try:
         r=requests.get(base.rstrip("/")+"/api/universalinfra/v1/endpoints/",headers={"Authorization":f"{inf.get('auth_scheme','Token')} {key}","Accept":"application/json"},timeout=12)
         if r.ok:
-            ep=(r.json() or {}).get("result") or {}
+            body=r.json() or {}
+            raw=body.get("results") if isinstance(body.get("results"),list) else body.get("result")
+            eps=raw if isinstance(raw,list) else ([raw] if isinstance(raw,dict) and raw else [])
             expected=f"Infoblox-Sales-{''.join(c if c.isalnum() or c in '._-' else '-' for c in depid)[:48]}-Endpoint"
-            tags=ep.get("tags") or {}
-            csp_ok=ep.get("name")==expected or str(tags.get("deployment-id") or tags.get("DeploymentId") or "")==depid
-            csp_detail="Owned CSP endpoint found" if csp_ok else "CSP endpoint is absent or belongs to another deployment"
+            def owned(ep):
+                tagsets=[ep.get("tags") or {}, (ep.get("universal_service") or {}).get("tags") or {}]
+                return ep.get("name")==expected or any(str(t.get("deployment-id") or t.get("DeploymentId") or "")==depid for t in tagsets)
+            csp_ok=any(owned(e) for e in eps if isinstance(e,dict))
+            csp_detail="Owned CSP endpoint found" if csp_ok else "Owned CSP endpoint not found (absent, or not listed by the API)"
         else: csp_detail=f"CSP verification HTTP {r.status_code}"
     except requests.RequestException as e:
         csp_detail=f"CSP verification failed: {e}"
@@ -374,7 +400,7 @@ class H(BaseHTTPRequestHandler):
             # even before the next readiness run re-reconciles it against AWS/CSP.
             fresh=bool(local and _current and _current.get("action") in {"deploy","cleanup"} and local.get("_mtime",0)>=_current["started"]-1)
             visible=local if authed and ((verified and rec.get("state") in {"verified","partial"}) or fresh) else None
-            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"shared_identity":identity()=="ssm-user","deployment":visible,"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"data":_data_inventory() if visible else None})
+            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"shared_identity":identity()=="ssm-user","deployment":visible,"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"pending_plan":_pending_plan() if authed else None,"cleanup_pending":_cleanup_pending_state() if authed else None,"data":_data_inventory() if visible else None})
         if path in ("/","/index.html"): path="/index.html"
         f=(STATIC/path.lstrip("/")).resolve()
         if STATIC.resolve() not in f.parents or not f.is_file(): self.send_error(404); return
@@ -428,10 +454,11 @@ class H(BaseHTTPRequestHandler):
                     if body.get("new"): args.append("--new")
                     if body.get("dry_run"): args.append("--dry-run")
                 if action=="cleanup":
-                    st=_active_state(); expected=(st or {}).get("deployment_id")
+                    st=_active_state() or _cleanup_pending_state(); expected=(st or {}).get("deployment_id")
                     if not expected or body.get("confirm_deployment_id") != expected: return self._json({"error":"cleanup confirmation must exactly match active deployment ID"},400)
                     args += ["--deployment-id", expected]
-                labels={"deploy":("Deploy new NIOS-XaaS" if body.get("new") else "Resume / reconcile deployment")+(" · dry-run plan" if body.get("dry_run") else ""),
+                plain="Deploy saved plan" if (not _active_state() and _pending_plan()) else "Resume / reconcile deployment"
+                labels={"deploy":("Plan new NIOS-XaaS · dry run" if body.get("new") and body.get("dry_run") else "Deploy new NIOS-XaaS" if body.get("new") else plain+(" · dry run" if body.get("dry_run") else "")),
                         "cleanup":"Cleanup deployment","status":"Deployment status check","setup":"Initialize workspace"}
                 return self._json(start_job(action,args,label=labels.get(action),kind="plan" if body.get("dry_run") else action),202)
             self.send_error(404)

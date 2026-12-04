@@ -42,7 +42,7 @@ def deployment_states() -> list[dict]:
     for p in state_dir.glob("*.json"):
         try:
             x = json.loads(p.read_text(encoding="utf-8"))
-            if x.get("phase") != "cleaned":
+            if x.get("phase") not in ("cleaned", "aws-cleaned"):  # inactive phases (see demo_tool.INACTIVE_PHASES)
                 out.append(x)
         except Exception:
             pass

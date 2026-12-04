@@ -57,7 +57,7 @@ const hydrateIcons = (root = document) => $$('[data-ico]', root).forEach(el => {
 /* ------------------------------------------------------------------ static data */
 const STEPS = [
   { id: 'install', title: 'Install workspace', sub: 'Demo installer' },
-  { id: 'access', title: 'API key & licenses', sub: 'Validate entitlements' },
+  { id: 'access', title: 'API key & access', sub: 'Validate API access' },
   { id: 'params', title: 'Deployment parameters', sub: 'Region · VPN · services' },
   { id: 'provision', title: 'Provision NIOS-XaaS', sub: 'Live progress' },
   { id: 'status', title: 'Deployment status', sub: 'Tunnels · BGP · resources' },
@@ -135,6 +135,7 @@ const SCENARIOS = [
 ];
 const QTYPES = ['A', 'AAAA', 'PTR', 'TXT', 'MX', 'CNAME', 'SRV', 'NS'];
 const MAX_QPS = 200;
+const EXIT_ATTENTION = 3; // backend: stopped in a resumable attention state (BGP not up, CSP cleanup pending)
 
 /* ------------------------------------------------------------------ state + API */
 const S = {
@@ -244,7 +245,7 @@ function stepStates(x) {
   st.access = x.depReady ? 'done' : x.r ? 'blocked' : '';
   st.params = x.cfgExists ? 'done' : '';
   st.provision = x.ready ? 'done' : x.deploying ? 'running' : x.d ? 'attention' : '';
-  st.status = x.ready ? 'done' : x.attention ? 'attention' : x.deploying ? 'running' : x.d ? 'attention' : '';
+  st.status = x.ready ? 'done' : x.attention ? 'attention' : x.deploying ? 'running' : (x.d || x.s.cleanup_pending) ? 'attention' : '';
   st.services = x.ready && x.s.data?.assets != null ? 'done' : '';
   st.traffic = x.running && x.j.kind === 'traffic' ? 'running' : '';
   return st;
@@ -356,7 +357,7 @@ function renderAccess(x) {
   gate($('#validateBtn'), !base(), 'Install or open a workspace first');
   const r = x.r, sum = $('#accessSummary'), pill = $('#readyPill');
   if (!base()) { sum.innerHTML = banner('warn', 'box', 'No workspace selected', 'Install or open a workspace in step 1 first.', '<button class="btn sm" data-goto="install">Go to step 1</button>'); }
-  else if (!r) { sum.innerHTML = banner('', 'info', 'Not validated yet', 'Paste the API key and select <b>Validate key &amp; check licenses</b>. The AWS probe can take up to a minute.'); }
+  else if (!r) { sum.innerHTML = banner('', 'info', 'Not validated yet', 'Paste the API key and select <b>Validate key &amp; check access</b>. The AWS probe can take up to a minute.'); }
   else {
     const checks = r.checks || [];
     const auth = checks.find(c => c.name === 'Infoblox authentication');
@@ -365,8 +366,8 @@ function renderAccess(x) {
     const t = new Date((r.checked_at || 0) * 1000);
     sum.innerHTML = `<div class="grid g4">
       <div class="stat ${auth?.ok ? 'ok' : 'bad'}"><div class="k">API key</div><div class="v">${auth?.ok ? 'Valid' : 'Rejected'}</div></div>
-      <div class="stat ${r.deployment_ready ? 'ok' : 'bad'}"><div class="k">Deploy entitlements</div><div class="v">${okc(dep)}<small> / ${dep.length}</small></div></div>
-      <div class="stat ${r.traffic_verified ? 'ok' : 'warn'}"><div class="k">Traffic entitlements</div><div class="v">${okc(trf)}<small> / ${trf.length}</small></div></div>
+      <div class="stat ${r.deployment_ready ? 'ok' : 'bad'}"><div class="k">Deploy prerequisites</div><div class="v">${okc(dep)}<small> / ${dep.length}</small></div></div>
+      <div class="stat ${r.traffic_verified ? 'ok' : 'warn'}"><div class="k">Traffic APIs</div><div class="v">${okc(trf)}<small> / ${trf.length}</small></div></div>
       <div class="stat"><div class="k">Checked</div><div class="v" style="font-size:17px">${t.toLocaleTimeString()}</div></div></div>`;
   }
   if (!r) { pill.className = 'pill'; pill.textContent = 'Not checked'; setHTML($('#entGrid'), Object.entries(ENT_META).map(([n, m]) => entCard({ name: n, ok: null, detail: m.desc, scope: ['Asset Insights', 'TIDE'].includes(n) ? 'traffic' : 'deployment' })).join('')); }
@@ -397,7 +398,7 @@ async function validate() {
       if (key) { await wsApi('/credentials', { method: 'POST', body: { infoblox_api_key: key } }); $('#apiKey').value = ''; }
       const r = await wsApi('/readiness', { method: 'POST', body: {} });
       await refresh();
-      toast(r.deployment_ready ? 'API key valid. All deployment entitlements passed.' : 'Some entitlements failed. See the cards below.', r.deployment_ready ? '' : 'warn');
+      toast(r.deployment_ready ? 'API key valid. All deployment prerequisites passed.' : 'Some access checks failed. See the cards below.', r.deployment_ready ? '' : 'warn');
     } catch (e) { reportError(e, 'Validation: '); }
   });
 }
@@ -482,18 +483,23 @@ function provDecision(x) {
   const goto = (step, label, cls = '') => `<button class="btn sm ${cls}" data-goto="${step}">${label}</button>`;
   if (!base()) return banner('warn', 'box', 'Install a workspace first', 'Provisioning runs inside an isolated workspace container.', goto('install', 'Go to step 1', 'primary'));
   if (!x.connected) return banner('bad', 'alert', 'Workspace unreachable', esc(S.stateErr || 'Connecting…'));
-  if (!x.authed) return banner('warn', 'key', 'API key required', 'Validate the Infoblox API key and license entitlements first.', goto('access', 'Go to step 2', 'primary'));
-  if (!x.r) return banner('warn', 'shield', 'Entitlements not checked', 'Run validation so the backend can confirm deployment prerequisites.', goto('access', 'Validate now', 'primary'));
+  if (!x.authed) return banner('warn', 'key', 'API key required', 'Validate the Infoblox API key and API access first.', goto('access', 'Go to step 2', 'primary'));
+  if (!x.r) return banner('warn', 'shield', 'API access not checked', 'Run validation so the backend can confirm deployment prerequisites.', goto('access', 'Validate now', 'primary'));
   if (!x.depReady) {
     const failed = (x.r.checks || []).filter(c => c.scope === 'deployment' && c.ok !== true).map(c => c.name);
-    return banner('bad', 'alert', 'Deployment blocked', `These prerequisites did not pass: <b>${esc(failed.join(', '))}</b>.`, goto('access', 'Review entitlements'));
+    return banner('bad', 'alert', 'Deployment blocked', `These prerequisites did not pass: <b>${esc(failed.join(', '))}</b>.`, goto('access', 'Review access checks'));
   }
   if (x.rec === 'partial') return banner('bad', 'alert', 'Review required', 'Only part of the saved deployment could be verified. No deployment changes are allowed until the ownership/state issue is resolved.');
   if (x.running) return banner('run', 'sync', `Running: ${esc(x.j.label)}`, 'Follow progress here and in the live console. Closing the browser does not stop the job.', '<button class="btn sm" id="dStop">Interrupt</button>');
   if (!x.cfgExists) return banner('warn', 'list', 'Save deployment parameters', 'This workspace has no config.yaml yet.', goto('params', 'Go to step 3', 'primary'));
   if (!x.d) {
     const stale = x.rec === 'stale' ? ' A stale local record was found and will be ignored.' : '';
-    return banner('ok', 'rocket', 'Ready to deploy', `All deployment prerequisites passed and no active deployment exists.${stale} Preview the plan first: it changes nothing.`,
+    const cp = x.s.cleanup_pending ? `<br><small>Previous deployment <b class="mono">${esc(x.s.cleanup_pending.deployment_id)}</b> still has a NIOS-XaaS service to remove (see step 5); its service network stays reserved.</small>` : '';
+    const plan = x.s.pending_plan;
+    if (plan) return banner('ok', 'list', `Saved plan ${esc(plan.deployment_id)}`,
+      `Previewed ${esc(plan.created_at || '')}: service network <b class="mono">${esc(plan.service_network?.cidr)}</b>, tunnels <b class="mono">${esc((plan.tunnel_inside_cidrs || []).join(', '))}</b>. Deploying executes exactly this plan.${stale}${cp}`,
+      '<button class="btn" id="dPlan">Discard &amp; plan again</button><button class="btn primary" id="dSaved">Deploy this plan</button>');
+    return banner('ok', 'rocket', 'Ready to deploy', `All deployment prerequisites passed and no active deployment exists.${stale} Preview the plan first: it changes nothing.${cp}`,
       '<button class="btn" id="dPlan">Preview plan (dry run)</button><button class="btn primary" id="dNew">Deploy new NIOS-XaaS</button>');
   }
   if (x.ready) return banner('ok', 'check', `DEMO READY · ${esc(x.d.deployment_id)}`, `NIOS-XaaS is serving on <b class="mono">${esc(x.d.service_ip || x.d.service_network?.dns)}</b> with BGP up and routes learned.`,
@@ -558,6 +564,12 @@ function renderProvision(x) {
     if (ok) deploy({ new: true }, $('#dNew'));
   });
   bind('#dResume', () => deploy({}, $('#dResume')));
+  bind('#dSaved', async () => {
+    const plan = x.s.pending_plan || {};
+    const ok = await modal({ title: `Deploy saved plan ${plan.deployment_id || ''}?`, icon: 'rocket', ok: 'Deploy now',
+      body: `<p>Executes the previewed plan: service network <b class="mono">${esc(plan.service_network?.cidr)}</b>, tunnels <b class="mono">${esc((plan.tunnel_inside_cidrs || []).join(', '))}</b>.</p><p>This creates <b>billable resources</b> in the Infoblox Portal and AWS. It takes about 15–25 minutes; progress is checkpointed.</p>` });
+    if (ok) deploy({}, $('#dSaved'));
+  });
   bind('#dStop', stopJob);
 }
 async function deploy(body, btn) {
@@ -570,6 +582,14 @@ async function deploy(body, btn) {
 function renderStatus(x) {
   const d = x.d, ban = $('#statusBanner');
   if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
+  else if (!d && x.s.cleanup_pending) {
+    const cp = x.s.cleanup_pending;
+    ban.innerHTML = banner('warn', 'alert', `Cleanup not finished: ${esc(cp.deployment_id)}`,
+      `AWS resources were removed and verified. ${esc(cp.csp_cleanup_detail || 'The NIOS-XaaS service was not verified as removed')}. Delete it in the Infoblox Portal, then select <b>Verify &amp; finish cleanup</b>. The deployment record, PSKs and its service network are kept until then.`,
+      `<button class="btn sm primary" id="finishCleanup">Verify &amp; finish cleanup</button>`);
+    const b = $('#finishCleanup');
+    if (b) { gate(b, x.running, 'An operation is running'); b.onclick = () => busy(b, 'Checking…', () => runAction('cleanup', { confirm_deployment_id: cp.deployment_id }).catch(e => reportError(e, 'Cleanup: '))); }
+  }
   else if (!d) ban.innerHTML = x.s.local_record_detected && !x.authed
     ? banner('warn', 'key', 'Local record found, not yet verified', 'Validate the API key so the record can be reconciled with AWS and Infoblox.', '<button class="btn sm" data-goto="access">Go to step 2</button>')
     : banner('', 'info', 'No active deployment', 'Provision NIOS-XaaS in step 4 to see live status here.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
@@ -607,7 +627,9 @@ function renderStatus(x) {
 async function cleanup() {
   const d = derive().d; if (!d) return;
   const ok = await modal({ title: 'Clean up this deployment?', tone: 'danger', ok: 'Clean up', icon: 'trash', confirmText: d.deployment_id,
-    body: `<p>Deletes this deployment's VPN connections, customer gateways, demo client and security groups, and removes its stored PSKs. The shared VPC/VGW stays.</p><p><b>A cleaned deployment cannot be resumed.</b></p>` });
+    body: `<p><b>Deleted (AWS):</b> this deployment's VPN connections, customer gateways, demo client and security groups. Each is checked for this deployment's tag before deletion and verified gone afterwards. The shared VPC/VGW stays.</p>
+      <p><b>Not deleted:</b> the NIOS-XaaS universal service, endpoint and access location in the Infoblox Portal, and any demo DNS zone or DHCP network created in step 6. Remove those in the Infoblox Portal; this page then verifies the endpoint is gone and finishes the cleanup.</p>
+      <p>If any AWS deletion fails, nothing is marked cleaned and the PSKs are kept so you can retry. A cleaned deployment cannot be resumed.</p>` });
   if (!ok) return;
   try { await runAction('cleanup', { confirm_deployment_id: d.deployment_id }); } catch (e) { reportError(e, 'Cleanup: '); }
 }
@@ -711,7 +733,7 @@ function renderTraffic(x) {
   if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
   else if (!x.ready) ban.innerHTML = banner('warn', 'rocket', 'Traffic needs a DEMO READY deployment', 'Queries go only to this deployment\'s NIOS-XaaS service IP. Finish provisioning first.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
   else if (data.assets == null) ban.innerHTML = banner('warn', 'db', 'Prepare demo data first', 'DNS and Threat Defense runs send queries on behalf of Asset Insights devices. Run <b>Prepare data</b> once. The Full demo tab does this automatically.', '<button class="btn sm" data-goto="services">Go to step 6</button>');
-  else if (!x.trafficReady) ban.innerHTML = banner('warn', 'info', 'Traffic entitlements not fully verified', 'Asset Insights or TIDE did not pass validation; some runs may fail.', '<button class="btn sm" data-goto="access">Review</button>');
+  else if (!x.trafficReady) ban.innerHTML = banner('warn', 'info', 'Traffic APIs not fully verified', 'Asset Insights or TIDE did not pass the access check; some runs may fail.', '<button class="btn sm" data-goto="access">Review</button>');
   else ban.innerHTML = banner('ok', 'target', `Target: NIOS-XaaS ${esc(x.d.service_ip)}`, `${esc(data.assets)} devices and ${esc(data.tide_domains ?? 0)} threat domains are available.`);
   const why = !x.ready ? 'Requires a DEMO READY deployment' : x.running ? 'Another operation is running' : '';
   ['dnsRun', 'tdRun', 'dhcpRun', 'fullRun'].forEach(id => gate($('#' + id), !!why, why));
@@ -769,9 +791,9 @@ function renderConsole(x) {
   const j = x.j, pill = $('#jobPill');
   if (!j) { pill.className = 'pill'; pill.textContent = 'Idle'; $('#jobLabel').textContent = 'No operation running'; $('#jobTime').textContent = ''; }
   else {
-    const ok = j.returncode === 0;
-    pill.className = `pill ${j.running ? 'run' : ok ? 'ok' : 'bad'}`;
-    pill.innerHTML = j.running ? '<span class="dot"></span>Running' : ok ? 'Completed' : `Exit ${esc(j.returncode)}`;
+    const ok = j.returncode === 0, attn = j.returncode === EXIT_ATTENTION;
+    pill.className = `pill ${j.running ? 'run' : ok ? 'ok' : attn ? 'warn' : 'bad'}`;
+    pill.innerHTML = j.running ? '<span class="dot"></span>Running' : ok ? 'Completed' : attn ? 'Attention' : `Exit ${esc(j.returncode)}`;
     $('#jobLabel').textContent = j.label || j.action;
     $('#jobTime').textContent = fmtDur(j.elapsed);
   }
@@ -795,8 +817,9 @@ function trackJob() {
   if (!j) return;
   const prev = S.lastJob;
   if (prev && prev.id === j.id && prev.running && !j.running) {
-    const ok = j.returncode === 0;
-    toast(`${esc(j.label || j.action)} ${ok ? 'completed' : `finished with exit code ${esc(j.returncode)}`}`, ok ? '' : 'bad');
+    const ok = j.returncode === 0, attn = j.returncode === EXIT_ATTENTION;
+    const attnMsg = j.action === 'cleanup' ? 'AWS cleaned; the NIOS-XaaS service still needs removing (see step 5)' : 'stopped in a resumable attention state; state preserved (see step 4)';
+    toast(`${esc(j.label || j.action)} ${ok ? 'completed' : attn ? attnMsg : `finished with exit code ${esc(j.returncode)}`}`, ok ? '' : attn ? 'warn' : 'bad');
     if ((j.action === 'deploy' || j.action === 'cleanup') && j.kind !== 'plan') { reverify(); loadConfig(); }
   } else if ((!prev || prev.id !== j.id) && j.running) openConsole(true);
   S.lastJob = { id: j.id, running: j.running };

@@ -1,0 +1,371 @@
+"""Regression tests for backend/deployment/demo_tool.py lifecycle safety (no AWS or CSP calls are made).
+
+Covers: deployment selection (saved plan vs active deployment, --new, explicit/cleaned IDs), exact CSP endpoint /
+access-location discovery, explicit security-policy selection, tunnel mapping by name, BGP telemetry matched by
+outside IP, verified AWS cleanup that never claims success on failure, and the deployment lock.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+try:
+    import fcntl  # noqa: F401  (demo_tool needs it; it is Linux-only like the runtime)
+    from botocore.exceptions import ClientError
+    HAVE_DEPS = True
+except ImportError:  # pragma: no cover - Windows dev machines
+    HAVE_DEPS = False
+
+TOOL = Path(__file__).resolve().parents[1] / "backend" / "deployment" / "demo_tool.py"
+
+
+def load_tool():
+    spec = importlib.util.spec_from_file_location("demo_tool_under_test", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def args(**kw):
+    base = dict(new=False, deployment_id=None, dry_run=False, config="config.yaml")
+    base.update(kw)
+    return types.SimpleNamespace(**base)
+
+
+def aws_error(code):
+    return ClientError({"Error": {"Code": code, "Message": code}}, "op")
+
+
+@unittest.skipUnless(HAVE_DEPS, "demo_tool requires fcntl/botocore (Linux runtime)")
+class ToolCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cwd = os.getcwd()
+        os.chdir(self.tmp.name)
+        os.environ["INFOBLOX_API_KEY"] = "test-key-not-real"
+        self.t = load_tool()
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        self.tmp.cleanup()
+
+    def state(self, depid, phase, **kw):
+        self.t.save(depid, {"deployment_id": depid, "phase": phase, **kw})
+
+    def plan(self, depid):
+        self.t.PLAN.write_text(json.dumps({"deployment_id": depid, "service_network": {"cidr": "10.20.9.0/24"},
+                                           "tunnel_inside_cidrs": ["169.254.40.0/30", "169.254.41.0/30"]}))
+
+
+class Selection(ToolCase):
+    def test_active_deployment_wins_over_stale_plan(self):
+        self.state("demo-active", "bgp-attention")
+        self.plan("demo-stale-plan")
+        depid, plan, is_new = self.t._select_deployment(args())
+        self.assertEqual((depid, plan, is_new), ("demo-active", None, False))
+
+    def test_plain_deploy_executes_saved_plan_as_new_when_nothing_active(self):
+        self.plan("demo-planned")
+        depid, plan, is_new = self.t._select_deployment(args())
+        self.assertEqual(depid, "demo-planned")
+        self.assertTrue(is_new)
+        self.assertEqual(plan["service_network"]["cidr"], "10.20.9.0/24")
+
+    def test_new_refused_while_a_deployment_is_active(self):
+        self.state("demo-active", "csp-ready")
+        with self.assertRaisesRegex(RuntimeError, "already active"):
+            self.t._select_deployment(args(new=True))
+        with self.assertRaisesRegex(RuntimeError, "already active"):
+            self.t._select_deployment(args(new=True, dry_run=True))
+
+    def test_new_ignores_saved_plan_and_allows_after_cleanup(self):
+        self.state("demo-old", "cleaned")
+        self.state("demo-csp-left", "aws-cleaned")
+        self.plan("demo-planned")
+        depid, plan, is_new = self.t._select_deployment(args(new=True))
+        self.assertNotIn(depid, ("demo-planned", "demo-old", "demo-csp-left"))
+        self.assertIsNone(plan)
+        self.assertTrue(is_new)
+
+    def test_explicit_ids_are_scoped_and_cleaned_ids_refused(self):
+        self.state("demo-done", "cleaned")
+        self.state("demo-half", "aws-cleaned")
+        for depid in ("demo-done", "demo-half"):
+            with self.assertRaisesRegex(RuntimeError, "cannot be resumed"):
+                self.t._select_deployment(args(deployment_id=depid))
+        with self.assertRaisesRegex(RuntimeError, "not recorded"):
+            self.t._select_deployment(args(deployment_id="demo-somebody-else"))
+
+    def test_multiple_active_requires_explicit_choice(self):
+        self.state("demo-a", "ready")
+        self.state("demo-b", "planned")
+        with self.assertRaisesRegex(RuntimeError, "Multiple active"):
+            self.t._select_deployment(args())
+        self.assertEqual(self.t._select_deployment(args(deployment_id="demo-b"))[0], "demo-b")
+
+    def test_unreadable_state_is_not_guessed(self):
+        self.t.STATE.mkdir()
+        self.t.spath("demo-broken").write_text("{not json")
+        with self.assertRaisesRegex(RuntimeError, "unreadable"):
+            self.t._select_deployment(args(deployment_id="demo-broken"))
+
+    def test_reserved_states_keep_networks_of_aws_cleaned(self):
+        self.state("demo-half", "aws-cleaned", service_network={"cidr": "10.20.5.0/24"})
+        self.state("demo-done", "cleaned", service_network={"cidr": "10.20.6.0/24"})
+        self.assertEqual([x["deployment_id"] for x in self.t.active_states()], [])
+        self.assertEqual([x["deployment_id"] for x in self.t.reserved_states()], ["demo-half"])
+
+    def test_checkpoint_writes_are_atomic_and_private(self):
+        self.t._checkpoint("demo-x", "planned", None, region="eu-north-1")
+        p = self.t.spath("demo-x")
+        self.assertEqual(json.loads(p.read_text())["phase"], "planned")
+        self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([x.name for x in self.t.STATE.iterdir() if x.name.endswith(".tmp")], [])
+
+
+class FakeCSP:
+    """Patch CSP.get with canned responses keyed by path prefix."""
+    def __init__(self, t, depid, responses):
+        self.csp = t.CSP({"base_url": "https://csp.example"}, depid)
+        self.posts = []
+        self.csp.get = lambda path: next(v for k, v in responses.items() if path.startswith(k))
+        self.csp.post = lambda path, body: self.posts.append((path, body)) or {}
+
+
+class Discovery(ToolCase):
+    DEP = "demo-20261204-101500-a1b2c3"
+
+    def ep(self, depid, **kw):
+        return {"id": f"universalinfra/endpoint/{depid}-id", "name": self.t.ownership_name(depid),
+                "cnames": ["3.3.3.3", "4.4.4.4"], **kw}
+
+    def test_owned_endpoint_selected_among_unrelated(self):
+        f = FakeCSP(self.t, self.DEP, {
+            "/api/universalinfra/v1/endpoints/": {"results": [self.ep("demo-other-1"), self.ep(self.DEP), self.ep("demo-other-2")]},
+            "/api/universalinfra/v1/accesslocations": {"results": [
+                {"id": "al-other", "name": "Infoblox-Sales-demo-other-1-SITE", "endpoint_id": "x"},
+                {"id": "al-mine", "name": "something", "endpoint_id": f"{self.DEP}-id"}]}})
+        ep, al, ips = f.csp.discover()
+        self.assertEqual(ep["name"], self.t.ownership_name(self.DEP))
+        self.assertEqual(al["id"], "al-mine")
+        self.assertEqual(ips, ["3.3.3.3", "4.4.4.4"])
+
+    def test_unrelated_endpoint_is_never_adopted(self):
+        f = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints/": {"result": self.ep("demo-20261118-142548-3a3e38")},
+                                       "/api/universalinfra/v1/accesslocations": {"results": []}})
+        with self.assertRaises(self.t.Missing):
+            f.csp.discover(allow_partial=True)
+        ep, complete = f.csp.owned_endpoint()
+        self.assertIsNone(ep)
+        self.assertFalse(complete, "a single-object response cannot prove absence")
+        f2 = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints/": {"results": [self.ep("demo-x")]}})
+        self.assertEqual(f2.csp.owned_endpoint(), (None, True))
+
+    def test_tag_ownership_and_ambiguity(self):
+        tagged = {"id": "e1", "name": "renamed", "tags": {"deployment-id": self.DEP}}
+        f = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints/": {"results": [tagged]}})
+        self.assertEqual(f.csp.owned_endpoint()[0]["id"], "e1")
+        f2 = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints/": {"results": [tagged, self.ep(self.DEP)]}})
+        with self.assertRaisesRegex(RuntimeError, "AMBIGUOUS"):
+            f2.csp.owned_endpoint()
+
+    def test_policy_never_silently_falls_back(self):
+        pols = {"results": [{"id": 1, "name": "Default Global Policy", "is_default": True}, {"id": 2, "name": "Strict"}]}
+        f = FakeCSP(self.t, self.DEP, {"/api/atcfw/": pols})
+        self.assertEqual(f.csp.policy("Strict"), "2")
+        self.assertEqual(f.csp.policy(None), "1")
+        with self.assertRaisesRegex(RuntimeError, "not found.*available"):
+            f.csp.policy("Typo Policy")
+        f2 = FakeCSP(self.t, self.DEP, {"/api/atcfw/": {"results": [{"id": 9, "name": "Only"}]}})
+        with self.assertRaisesRegex(RuntimeError, "No default"):
+            f2.csp.policy(None)
+
+    def test_tunnel_update_maps_primary_by_name_not_position(self):
+        f = FakeCSP(self.t, self.DEP, {"/api/atcfw/": {"results": [{"id": 1, "is_default": True}]}})
+        phys = lambda path, bid: [{"path": path, "credential_id": f"c-{path}", "bgp_configs": [{"id": bid, "asn": "64512"}]}]
+        al = {"id": "al/1", "name": "site", "cloud_type": "AWS", "cloud_region": "eu-north-1",
+              "tunnel_configs": [{"id": "t-sec", "name": "Sec", "physical_tunnels": phys("secondary", "b2")},
+                                 {"id": "t-pri", "name": "Pri", "physical_tunnels": phys("primary", "b1")}]}
+        ep = {"id": "ep/1", "universal_service_id": "us/1", "name": self.t.ownership_name(self.DEP)}
+        f.csp.update(ep, al, ["1.1.1.1", "2.2.2.2"], {"dns_enabled": True, "dhcp_enabled": False, "threat_defense_enabled": False},
+                     tunnel_cidrs=["169.254.21.0/30", "169.254.22.0/30"])
+        tcs = {t["id"]: t["physical_tunnels"][0] for t in f.posts[0][1]["access_locations"]["update"][0]["tunnel_configs"]}
+        self.assertEqual(tcs["t-pri"]["access_ip"], "1.1.1.1")
+        self.assertEqual(tcs["t-sec"]["access_ip"], "2.2.2.2")
+        self.assertEqual(tcs["t-pri"]["bgp_configs"][0]["cloud_cidr"], "169.254.21.0/30")
+        al["tunnel_configs"].append({"id": "t-dup", "name": "Pri", "physical_tunnels": phys("primary", "b3")})
+        with self.assertRaisesRegex(RuntimeError, "exactly"):
+            f.csp.update(ep, al, ["1.1.1.1", "2.2.2.2"], {}, tunnel_cidrs=["a", "b"])
+
+
+class FakeEC2:
+    def __init__(self, vpns=None, cgws=None, instances=None, sgs=None, fail=()):
+        self.vpns = {v["VpnConnectionId"]: v for v in (vpns or [])}
+        self.cgws = {g["CustomerGatewayId"]: g for g in (cgws or [])}
+        self.instances = {i["InstanceId"]: i for i in (instances or [])}
+        self.sgs = list(sgs or [])
+        self.fail = set(fail)
+        self.deleted = []
+
+    def describe_vpn_connections(self, VpnConnectionIds=None, Filters=None):
+        missing = [v for v in VpnConnectionIds or [] if v not in self.vpns]
+        if missing:
+            raise aws_error("InvalidVpnConnectionID.NotFound")
+        return {"VpnConnections": [self.vpns[v] for v in VpnConnectionIds]}
+
+    def delete_vpn_connection(self, VpnConnectionId):
+        if VpnConnectionId in self.fail:
+            raise aws_error("UnauthorizedOperation")
+        self.vpns[VpnConnectionId]["State"] = "deleted"
+        self.deleted.append(VpnConnectionId)
+
+    def describe_customer_gateways(self, CustomerGatewayIds):
+        return {"CustomerGateways": [self.cgws[g] for g in CustomerGatewayIds]}
+
+    def delete_customer_gateway(self, CustomerGatewayId):
+        self.cgws[CustomerGatewayId]["State"] = "deleted"
+        self.deleted.append(CustomerGatewayId)
+
+    def describe_instances(self, InstanceIds):
+        return {"Reservations": [{"Instances": [self.instances[i]]} for i in InstanceIds if i in self.instances]}
+
+    def terminate_instances(self, InstanceIds):
+        for i in InstanceIds:
+            self.instances[i]["State"] = {"Name": "terminated"}
+            self.deleted.append(i)
+
+    def get_waiter(self, name):
+        return types.SimpleNamespace(wait=lambda **kw: None)
+
+    def describe_security_groups(self, Filters):
+        return {"SecurityGroups": self.sgs}
+
+    def delete_security_group(self, GroupId):
+        self.deleted.append(GroupId)
+
+
+class Telemetry(ToolCase):
+    def test_telemetry_matches_selected_tunnel_by_outside_ip(self):
+        ec2 = FakeEC2(vpns=[{"VpnConnectionId": "vpn-1", "VgwTelemetry": [
+            {"OutsideIpAddress": "9.9.9.9", "Status": "DOWN", "AcceptedRouteCount": 0},      # unselected tunnel first
+            {"OutsideIpAddress": "1.1.1.1", "Status": "UP", "AcceptedRouteCount": 2, "StatusMessage": "2 BGP ROUTES"}]}])
+        aw = self.t.AWS(types.SimpleNamespace(ec2=ec2, region="eu-north-1"), {}, {})
+        tel = aw.telemetry(["vpn-1"], ["1.1.1.1"])
+        self.assertEqual((tel[0]["status"], tel[0]["routes"]), ("UP", 2))
+        self.assertTrue(aw.bgp_ready(tel))
+        self.assertEqual(aw.telemetry(["vpn-1"], ["5.5.5.5"])[0]["status"], "UNKNOWN")
+
+    def test_selected_tunnel_by_inside_cidr(self):
+        vpn = {"VpnConnectionId": "vpn-1", "Options": {"TunnelOptions": [
+            {"OutsideIpAddress": "9.9.9.9", "TunnelInsideCidr": "169.254.99.0/30"},
+            {"OutsideIpAddress": "1.1.1.1", "TunnelInsideCidr": "169.254.21.0/30"}]}}
+        self.assertEqual(self.t.AWS.selected_tunnel(vpn, "169.254.21.0/30")["OutsideIpAddress"], "1.1.1.1")
+        self.assertIsNone(self.t.AWS.selected_tunnel(vpn, "169.254.50.0/30"))
+
+    def test_wait_bgp_reports_timeout_and_persists_each_poll(self):
+        ec2 = FakeEC2(vpns=[{"VpnConnectionId": "vpn-1", "VgwTelemetry": [{"OutsideIpAddress": "1.1.1.1", "Status": "DOWN"}]}])
+        aw = self.t.AWS(types.SimpleNamespace(ec2=ec2, region="r"), {}, {})
+        polls = []
+        ok, tel = aw.wait_bgp(["vpn-1"], ["1.1.1.1"], timeout=0, on_poll=polls.append, interval=0)
+        self.assertFalse(ok)
+        self.assertEqual(len(polls), 1)
+        self.assertEqual(tel[0]["status"], "DOWN")
+
+
+class Cleanup(ToolCase):
+    DEP = "demo-clean-1"
+
+    def owned(self, extra=None):
+        return [{"Key": "DeploymentId", "Value": self.DEP}, {"Key": "ManagedBy", "Value": self.t.MANAGED}] + (extra or [])
+
+    def ec2(self, **kw):
+        return FakeEC2(
+            vpns=[{"VpnConnectionId": "vpn-1", "State": "available", "Tags": self.owned()}],
+            cgws=[{"CustomerGatewayId": "cgw-1", "State": "available", "Tags": self.owned()}],
+            instances=[{"InstanceId": "i-1", "State": {"Name": "running"}, "Tags": self.owned()}],
+            sgs=[{"GroupId": "sg-1"}], **kw)
+
+    def st(self):
+        return {"deployment_id": self.DEP, "phase": "ready", "vpn_connection_ids": ["vpn-1"],
+                "customer_gateway_ids": ["cgw-1"], "client_instance_id": "i-1"}
+
+    def test_owned_resources_deleted_and_verified(self):
+        ec2 = self.ec2()
+        self.assertEqual(self.t.cleanup_aws(ec2, self.st(), wait_timeout=0, interval=0), [])
+        self.assertEqual(ec2.deleted, ["vpn-1", "cgw-1", "i-1", "sg-1"])
+
+    def test_foreign_or_failed_resources_are_reported_not_hidden(self):
+        ec2 = self.ec2(fail={"vpn-1"})
+        ec2.cgws["cgw-1"]["Tags"] = [{"Key": "DeploymentId", "Value": "demo-someone-else"}]
+        errors = self.t.cleanup_aws(ec2, self.st(), wait_timeout=0, interval=0)
+        self.assertTrue(any("vpn-1" in e and "delete failed" in e for e in errors))
+        self.assertTrue(any("cgw-1" in e and "untouched" in e for e in errors))
+        self.assertNotIn("cgw-1", ec2.deleted)
+
+    def run_cleanup(self, ec2, csp_result):
+        self.t.save(self.DEP, self.st())
+        self.t.SECRETS.mkdir()
+        self.t.kpath(self.DEP).write_text('{"psks":["a","b"]}')
+        Path("config.yaml").write_text("platform: {aws_region: eu-north-1}\ninfoblox: {service_location: X}\nvpn: {}\nservices: {}\n")
+        self.t.Platform = lambda cfg, vpn: types.SimpleNamespace(ec2=ec2)
+        self.t.cleanup_aws.__defaults__ = (0, 0)
+        self.t.CSP.owned_endpoint = lambda self_: csp_result
+        return args(deployment_id=self.DEP)
+
+    def test_failed_cleanup_keeps_phase_and_psks(self):
+        a = self.run_cleanup(self.ec2(fail={"vpn-1"}), (None, True))
+        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+            self.t.cleanup(a)
+        st = json.loads(self.t.spath(self.DEP).read_text())
+        self.assertEqual(st["phase"], "ready")
+        self.assertTrue(st["cleanup_errors"])
+        self.assertTrue(self.t.kpath(self.DEP).exists())
+
+    def test_csp_still_present_means_aws_cleaned_not_cleaned(self):
+        a = self.run_cleanup(self.ec2(), ({"name": "mine"}, True))
+        with self.assertRaises(SystemExit) as cm:
+            self.t.cleanup(a)
+        self.assertEqual(cm.exception.code, self.t.EXIT_ATTENTION)
+        st = json.loads(self.t.spath(self.DEP).read_text())
+        self.assertEqual((st["phase"], st["csp_cleanup"]), ("aws-cleaned", "manual-required"))
+        self.assertTrue(self.t.kpath(self.DEP).exists())
+        # Operator removes the CSP service in the portal, then the GUI re-runs cleanup: AWS is not touched again.
+        self.t.CSP.owned_endpoint = lambda self_: (None, True)
+        self.t.Platform = lambda cfg, vpn: self.fail("AWS must not be re-cleaned")
+        self.t.cleanup(a)
+        st = json.loads(self.t.spath(self.DEP).read_text())
+        self.assertEqual((st["phase"], st["csp_cleanup"]), ("cleaned", "verified-absent"))
+        self.assertFalse(self.t.kpath(self.DEP).exists())
+
+    def test_unverifiable_csp_absence_is_not_treated_as_gone(self):
+        a = self.run_cleanup(self.ec2(), (None, False))
+        with self.assertRaises(SystemExit):
+            self.t.cleanup(a)
+        self.assertEqual(json.loads(self.t.spath(self.DEP).read_text())["csp_cleanup"], "unverified")
+
+
+class Locking(ToolCase):
+    def test_second_lock_refused_and_pid_preserved(self):
+        fp = self.t._lock_for("demo-l")
+        try:
+            with self.assertRaisesRegex(RuntimeError, "ALREADY RUNNING"):
+                self.t._lock_for("demo-l")
+            self.assertEqual((self.t.STATE / "demo-l.lock").read_text(), str(os.getpid()))
+            self.assertEqual(self.t._deployment_running("demo-l"), (True, str(os.getpid())))
+        finally:
+            fp.close()
+        self.assertEqual(self.t._deployment_running("demo-l"), (False, None))
+        fp = self.t._lock_for("demo-l")  # re-acquirable once released
+        try:
+            pass
+        finally:
+            fp.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -342,6 +342,7 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
 .console-head .pill.run{background:var(--ib-blue);border-color:var(--ib-blue);color:#fff}
 .console-head .pill.ok{background:var(--ib-green);border-color:var(--ib-green);color:var(--ib-black)}
 .console-head .pill.bad{background:#E05252;border-color:#E05252;color:#fff}
+.console-head .pill.warn{background:#F2B33D;border-color:#F2B33D;color:var(--ib-black)}
 .console-head .btn{height:28px;font-size:12px;padding:0 10px;background:#20262C;border-color:#323B44;color:#DDE3E8}
 .console-head .btn:hover:not(:disabled){background:#2B333B;border-color:#4A545E}
 .console-head .chev{transition:transform .2s;color:#8F9AA3}

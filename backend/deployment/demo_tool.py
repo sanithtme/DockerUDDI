@@ -6,6 +6,11 @@ from botocore.exceptions import ClientError
 
 STATE=Path('deployment-state'); SECRETS=Path('.demo-secrets'); PLAN=Path('.pending-plan.json')
 MANAGED='Infoblox-Sales-Demo'
+# Phase lifecycle: planned -> csp-ready -> aws-vpn-ready -> client-ready -> csp-tunnels-updated -> ready | bgp-attention
+# Cleanup: aws-cleaned (AWS resources verified deleted, CSP service still present) -> cleaned (everything verified gone).
+PHASE_ORDER=['planned','csp-ready','aws-vpn-ready','client-ready','csp-tunnels-updated','ready']
+INACTIVE_PHASES={'cleaned','aws-cleaned'}   # not resumable and do not block a new deployment
+EXIT_ATTENTION=3                             # deploy stopped in a resumable attention state (e.g. BGP not up)
 
 def cfgload(p):
     with open(p,encoding='utf-8') as f:return yaml.safe_load(f) or {}
@@ -54,9 +59,30 @@ def endpoint_owned_by(ep,depid):
 def ownership_block(ep,depid):
     got=(ep or {}).get('name') or (ep or {}).get('id') or '<unknown endpoint>'
     raise RuntimeError(f'OWNERSHIP BLOCK: CSP endpoint {got!r} is not owned by deployment {depid}. Expected {ownership_name(depid)!r}. No CSP modification was attempted.')
+def _atomic_write(p,text):
+    """Write text to p atomically with mode 0600 (no partially written checkpoints)."""
+    tmp=p.with_name(f'.{p.name}.{os.getpid()}.tmp')
+    fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as f:
+            f.write(text); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp,p)
+    finally:
+        if tmp.exists(): tmp.unlink()
+    os.chmod(p,0o600)
 def save(d,x):
     STATE.mkdir(mode=0o700,exist_ok=True)
-    p=spath(d); p.write_text(json.dumps(x,indent=2)); os.chmod(p,0o600)
+    _atomic_write(spath(d),json.dumps(x,indent=2))
+def load_plan():
+    if not PLAN.exists(): return None
+    try:
+        x=json.loads(PLAN.read_text())
+        return x if x.get('deployment_id') else None
+    except Exception:
+        print(f'WARNING: saved plan {PLAN} is unreadable and will be ignored.',file=sys.stderr); return None
+def _rid(x):
+    """Normalize a CSP id that may be a bare id or a 'resource/type/<id>' path."""
+    return str(x).rstrip('/').split('/')[-1] if x else ''
 def load_psks(d,vpn,dry=False):
     x=os.getenv(vpn.get('pre_shared_key_env','IPSEC_PSK'))
     if x:return [x,x]
@@ -80,19 +106,46 @@ class CSP:
         return r.json() if r.text else {}
     def get(self,p): return self.req('GET',p)
     def post(self,p,x): return self.req('POST',p,json=x)
+    @staticmethod
+    def items(resp):
+        """Return (items, complete). Handles list responses under 'results'/'result' and single-object
+        'result' responses. complete=False means the response may not list every object, so absence of
+        a match cannot be proven from it."""
+        for k in ('results','result'):
+            v=(resp or {}).get(k)
+            if isinstance(v,list): return [x for x in v if isinstance(x,dict)],True
+            if isinstance(v,dict): return ([v] if v else []),(not v)
+        return [],True
+    def owned_endpoint(self):
+        """Exactly the endpoint owned by this deployment (by name/tag), never 'the first one'."""
+        items,complete=self.items(self.get('/api/universalinfra/v1/endpoints/'))
+        owned=[e for e in items if endpoint_owned_by(e,self.depid)]
+        if len(owned)>1:
+            raise RuntimeError(f'AMBIGUOUS CSP STATE: {len(owned)} endpoints claim deployment {self.depid}. No CSP modification was attempted.')
+        return (owned[0] if owned else None),complete
+    def owned_access_location(self,ep):
+        items,_=self.items(self.get('/api/universalinfra/v1/accesslocations'))
+        site=f'Infoblox-Sales-{safe(self.depid)}-SITE'; epid=_rid((ep or {}).get('id'))
+        m=[a for a in items if a.get('name')==site or (epid and _rid(a.get('endpoint_id'))==epid)]
+        if len(m)>1:
+            raise RuntimeError(f'AMBIGUOUS CSP STATE: {len(m)} access locations match deployment {self.depid}. No CSP modification was attempted.')
+        return m[0] if m else None
     def discover(self,allow_partial=False):
-        ep=self.get('/api/universalinfra/v1/endpoints/').get('result',{})
-        al=self.get('/api/universalinfra/v1/accesslocations').get('results') or []
+        ep,_=self.owned_endpoint()
+        if not ep: raise Missing()
+        al=self.owned_access_location(ep)
         if not al and not allow_partial: raise RuntimeError('NIOS-XaaS endpoint exists but Cloud VPN access location is not ready')
-        return ep,(al[0] if al else None),(ep.get('cnames') or [])
+        return ep,al,(ep.get('cnames') or [])
     def policy(self,name):
         xs=self.get('/api/atcfw/v1/security_policies?_fields=id,name,is_default').get('results',[])
-        for x in xs:
-            if name and x.get('name')==name:return str(x['id'])
+        if name:
+            for x in xs:
+                if x.get('name')==name:return str(x['id'])
+            avail=', '.join(sorted(str(x.get('name')) for x in xs)) or 'none'
+            raise RuntimeError(f'Threat Defense security policy {name!r} was not found in this tenant (available: {avail}). Set services.security_policy to an existing policy.')
         for x in xs:
             if x.get('is_default'):return str(x['id'])
-        if xs:return str(xs[0]['id'])
-        raise RuntimeError('No Threat Defense security policy found')
+        raise RuntimeError('No default Threat Defense security policy found; set services.security_policy explicitly.')
     def payload(self,region,vpn,psks,svc):
         cidrs=vpn['tunnel_inside_cidrs']; neigh=[str(next(ipaddress.ip_network(c).hosts())) for c in cidrs]
         name=f'Infoblox-Sales-{safe(self.depid)}'; creds=[f'{name}-psk1',f'{name}-psk2']
@@ -125,13 +178,23 @@ class CSP:
             try:
                 ep,al,ips=self.discover()
                 if len(ips)>=2:return ep,al,ips[:2],True
-            except (Missing,RuntimeError):pass
+            except Missing: pass
+            except RuntimeError as e:
+                if 'AMBIGUOUS' in str(e): raise
             time.sleep(int(self.cfg.get('poll_interval_seconds',20)))
         raise RuntimeError('Timed out waiting for NIOS-XaaS/Cloud Service IPs')
     def update(self,ep,al,outside_ips,services,tunnel_cidrs=None):
         if not endpoint_owned_by(ep,self.depid): ownership_block(ep,self.depid)
         if not al: raise RuntimeError('CSP access location is missing; refusing tunnel update')
-        pri,sec=al['tunnel_configs'][:2]; pp=pri['physical_tunnels'][0]; sp=sec['physical_tunnels'][0]
+        tcs=al.get('tunnel_configs') or []
+        def pick(name,path):
+            # Match the tunnel config created by payload() ('Pri'/'Sec'), else by physical path. Never by position.
+            m=[t for t in tcs if t.get('name')==name] or [t for t in tcs if any(p.get('path')==path for p in t.get('physical_tunnels') or [])]
+            if len(m)!=1: raise RuntimeError(f'Cannot identify the {path} CSP tunnel configuration exactly ({len(m)} matches); refusing tunnel update')
+            phys=[p for p in m[0].get('physical_tunnels') or [] if p.get('path')==path] or (m[0].get('physical_tunnels') or [])[:1]
+            if len(phys)!=1: raise RuntimeError(f'Cannot identify the {path} physical tunnel exactly; refusing tunnel update')
+            return m[0],phys[0]
+        (pri,pp),(sec,sp)=pick('Pri','primary'),pick('Sec','secondary')
         alc={'endpoint_id':ep['id'].split('/')[-1],'id':al['id'].split('/')[-1],'routing_type':'dynamic','type':'Cloud VPN','name':al['name'],'cloud_type':al['cloud_type'],'cloud_region':al['cloud_region'],'lan_subnets':[],'tunnel_configs':[]}
         for idx,(t,p,ip) in enumerate(((pri,pp,outside_ips[0]),(sec,sp,outside_ips[1]))):
             b=p['bgp_configs'][0]
@@ -165,7 +228,7 @@ class Platform:
             for x in r.get('Instances',[]):
                 n=tags(x.get('Tags')).get('ServiceNetwork')
                 if n: used.add(n)
-        for st in active_states():
+        for st in reserved_states():
             n=(st.get('service_network') or {}).get('cidr')
             if n: used.add(n)
         return used
@@ -186,7 +249,7 @@ class Platform:
                 c=t.get('TunnelInsideCidr')
                 if c: used.add(str(ipaddress.ip_network(c,strict=False)))
         # Persisted state protects allocations while a deployment is being retried.
-        for st in active_states():
+        for st in reserved_states():
             for c in st.get('tunnel_inside_cidrs',[]) or []:
                 if c: used.add(str(ipaddress.ip_network(c,strict=False)))
         return used
@@ -273,11 +336,8 @@ class AWS:
         for x in candidates:
             opts=x.get('Options',{}).get('TunnelOptions',[])
             if any(z.get('TunnelInsideCidr')==cidr for z in opts): return x['VpnConnectionId']
-        # Older AWS responses may omit TunnelInsideCidr from Options; when exactly two
-        # deployment-owned VPNs exist, preserve deterministic vpn1/vpn2 ordering by Name
-        # where available and otherwise by VPN id.
-        if len(candidates)==2 and all(not tags(x.get('Tags')).get('Name') for x in candidates):
-            return sorted(candidates,key=lambda x:x['VpnConnectionId'])[i-1]['VpnConnectionId']
+        # (Removed: positional vpn1/vpn2 reuse by sorted VPN id. An untagged deployment VPN whose
+        # inside CIDR cannot be verified is never adopted; it falls through to the exact CGW/VGW check.)
         # Backward-compatible exact CGW/VGW lookup.
         for x in self.ec2.describe_vpn_connections(Filters=[{'Name':'customer-gateway-id','Values':[cgw]},{'Name':'vpn-gateway-id','Values':[vgw]}]).get('VpnConnections',[]):
             t=tags(x.get('Tags'))
@@ -296,25 +356,47 @@ class AWS:
                     raise RuntimeError(f'RECONCILIATION BLOCKED: tunnel CIDR {cidr} is already in use and no matching deployment-owned VPN could be verified. No duplicate VPN was created.') from None
                 if code!='InvalidVpnGatewayID.NotFound' or attempt==3:raise
                 time.sleep(15)
-    def outside(self,v):
+    @staticmethod
+    def selected_tunnel(vpn,cidr):
+        """The tunnel option this deployment configured (matched by inside CIDR), not TunnelOptions[0]."""
+        ts=(vpn.get('Options') or {}).get('TunnelOptions') or []
+        want=str(ipaddress.ip_network(cidr,strict=False)) if cidr else None
+        m=[t for t in ts if want and t.get('TunnelInsideCidr') and str(ipaddress.ip_network(t['TunnelInsideCidr'],strict=False))==want]
+        if len(m)==1: return m[0]
+        if not any(t.get('TunnelInsideCidr') for t in ts) and len(ts)>=1:
+            print(f"WARNING: AWS did not report tunnel inside CIDRs for {vpn.get('VpnConnectionId')}; using the first tunnel option.",flush=True)
+            return ts[0]
+        return None
+    def outside(self,v,cidr=None):
         for _ in range(36):
-            x=self.ec2.describe_vpn_connections(VpnConnectionIds=[v])['VpnConnections'][0];ts=x.get('Options',{}).get('TunnelOptions',[])
-            if ts and ts[0].get('OutsideIpAddress'):return ts[0]['OutsideIpAddress']
+            x=self.ec2.describe_vpn_connections(VpnConnectionIds=[v])['VpnConnections'][0]
+            t=self.selected_tunnel(x,cidr)
+            if t and t.get('OutsideIpAddress'):return t['OutsideIpAddress']
             time.sleep(5)
-        raise RuntimeError('VPN outside IP timeout')
-    def wait_bgp(self,vpns,timeout=600):
-        deadline=time.time()+timeout
-        while time.time()<deadline:
-            ready=True; telemetry=[]
-            for v in vpns:
-                x=self.ec2.describe_vpn_connections(VpnConnectionIds=[v])['VpnConnections'][0]
-                ts=x.get('VgwTelemetry',[])
-                first=ts[0] if ts else {}
-                telemetry.append({'vpn':v,'outside_ip':first.get('OutsideIpAddress'),'status':first.get('Status'),'routes':first.get('AcceptedRouteCount',0),'message':first.get('StatusMessage')})
-                if first.get('Status')!='UP' or int(first.get('AcceptedRouteCount',0) or 0)<1: ready=False
-            if ready:return telemetry
-            time.sleep(15)
-        raise RuntimeError('BGP readiness timeout: selected AWS tunnels did not reach UP with learned routes. Last telemetry: '+json.dumps(telemetry))
+        raise RuntimeError(f'VPN outside IP timeout for {v} (selected inside CIDR {cidr})')
+    def telemetry(self,vpns,outside_ips):
+        """Telemetry for the selected tunnel of each VPN, matched by outside IP (never VgwTelemetry[0])."""
+        out=[]
+        for v,ip in zip(vpns,outside_ips):
+            x=self.ec2.describe_vpn_connections(VpnConnectionIds=[v])['VpnConnections'][0]
+            m=[t for t in x.get('VgwTelemetry') or [] if t.get('OutsideIpAddress')==ip]
+            t=m[0] if len(m)==1 else {}
+            out.append({'vpn':v,'outside_ip':ip,'status':t.get('Status') or 'UNKNOWN','routes':int(t.get('AcceptedRouteCount',0) or 0),
+                        'message':t.get('StatusMessage') or ('selected tunnel not reported by AWS' if not m else ''),
+                        'observed_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())})
+        return out
+    @staticmethod
+    def bgp_ready(telemetry):
+        return bool(telemetry) and all(t.get('status')=='UP' and int(t.get('routes') or 0)>=1 for t in telemetry)
+    def wait_bgp(self,vpns,outside_ips,timeout=600,on_poll=None,interval=15):
+        """Poll until every selected tunnel is UP with >=1 accepted route. Returns (ready, last_telemetry)."""
+        deadline=time.time()+timeout; tel=[]
+        while True:
+            tel=self.telemetry(vpns,outside_ips)
+            if on_poll: on_poll(tel)
+            if self.bgp_ready(tel): return True,tel
+            if time.time()>=deadline: return False,tel
+            time.sleep(interval)
     def propagate(self,vgw,dry=False):
         for rt in self.env['route_table_ids']:
             if dry:print('PLAN route propagation:',rt);continue
@@ -337,15 +419,21 @@ def validate(c):
     if not c['platform'].get('aws_region'):raise RuntimeError('platform.aws_region required')
     if not c['infoblox'].get('service_location'):raise RuntimeError('infoblox.service_location required')
 
-def active_states():
+def _all_states():
     if not STATE.exists():return []
     out=[]
     for p in STATE.glob('*.json'):
-        try:
-            x=json.loads(p.read_text())
-            if x.get('phase')!='cleaned':out.append(x)
-        except:pass
+        try: out.append(json.loads(p.read_text()))
+        except Exception: print(f'WARNING: deployment state {p} is unreadable and was skipped. Inspect it before deploying.',file=sys.stderr)
     return out
+
+def active_states():
+    """Resumable deployments: everything except cleaned / aws-cleaned."""
+    return [x for x in _all_states() if x.get('phase') not in INACTIVE_PHASES]
+
+def reserved_states():
+    """Deployments whose networks must stay reserved: anything not fully cleaned (a CSP service may still exist)."""
+    return [x for x in _all_states() if x.get('phase')!='cleaned']
 
 def doctor(a):
     c=cfgload(a.config);validate(c);p=Platform(c['platform'],c['vpn']);ident=p.sts.get_caller_identity();env=p.shared(dry=True);CSP(c['infoblox'],'doctor').policy(c['services'].get('security_policy')) if c['services'].get('threat_defense_enabled',True) else None
@@ -354,39 +442,58 @@ def doctor(a):
 def _load_state(depid):
     if not depid or not spath(depid).exists(): return None
     try: return json.loads(spath(depid).read_text())
-    except Exception: return None
+    except Exception as e: raise RuntimeError(f'Deployment state for {depid} is unreadable ({e}); refusing to guess. Inspect {spath(depid)}.')
 
 def _select_deployment(a):
-    pending=None
-    if PLAN.exists():
-        try: pending=json.loads(PLAN.read_text())
-        except Exception: pending=None
+    """Return (deployment_id, plan_or_None, is_new).
+
+    Contract (one active deployment per runtime):
+      deploy --new [--dry-run]  fresh ID; refused while another deployment is active. A real --new discards
+                                any saved plan; a dry run replaces it.
+      deploy [--dry-run]        resume the single active deployment; if none is active, execute the saved plan.
+      deploy --deployment-id X  only X recorded in this workspace (active or saved plan); cleaned IDs refused.
+    A saved plan never overrides an active deployment.
+    """
+    plan=load_plan(); active=active_states()
     if a.new and a.deployment_id:
         raise RuntimeError('Use either --new or --deployment-id, not both')
     if a.deployment_id:
-        return a.deployment_id,pending,False
+        st=_load_state(a.deployment_id)
+        if st and st.get('phase') in INACTIVE_PHASES:
+            raise RuntimeError(f"Deployment {a.deployment_id} is {st.get('phase')} and cannot be resumed. Use deploy --new.")
+        if st: return a.deployment_id,(plan if plan and plan['deployment_id']==a.deployment_id else None),False
+        if plan and plan['deployment_id']==a.deployment_id: return a.deployment_id,plan,True
+        raise RuntimeError(f'Deployment {a.deployment_id} is not recorded in this workspace. No changes made.')
     if a.new:
+        if active:
+            ids=', '.join(x['deployment_id'] for x in active)
+            raise RuntimeError(f'Deployment {ids} is already active in this workspace. Resume it with: demo deploy  (or clean it up first). '
+                               'Only one active deployment per runtime is allowed.')
+        if plan: print(f"NOTE: {'replacing' if a.dry_run else 'discarding'} saved plan {plan['deployment_id']} because --new was requested.",flush=True)
         return new_id(),None,True
-    if pending and pending.get('deployment_id'):
-        return pending['deployment_id'],pending,False
-    active=active_states()
-    if len(active)==1:
-        return active[0]['deployment_id'],None,False
     if len(active)>1:
-        raise RuntimeError('Multiple active deployments exist. Use --deployment-id to choose one, or --new to intentionally create another deployment.')
+        raise RuntimeError('Multiple active deployments exist in this workspace: '+', '.join(x['deployment_id'] for x in active)+'. Use --deployment-id to choose one.')
+    if len(active)==1:
+        depid=active[0]['deployment_id']
+        if plan and plan['deployment_id']!=depid:
+            print(f"WARNING: ignoring stale saved plan {plan['deployment_id']}; resuming active deployment {depid}. "
+                  f"Remove {PLAN.resolve()} once you have confirmed it is not needed.",flush=True)
+        return depid,(plan if plan and plan['deployment_id']==depid else None),False
+    if plan: return plan['deployment_id'],plan,True
     raise RuntimeError('No resumable deployment found. Use deploy --new (or deploy --dry-run --new) to intentionally create a new deployment.')
 
 def _checkpoint(depid,phase,base=None,**updates):
     st=dict(base or _load_state(depid) or {})
-    st.update(updates); st['deployment_id']=depid; st['phase']=phase; save(depid,st); return st
+    st.update(updates); st['deployment_id']=depid; st['phase']=phase
+    st['last_updated_at']=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()); save(depid,st); return st
 
 def _lock_for(depid):
-    STATE.mkdir(exist_ok=True)
-    fp=(STATE/f'{depid}.lock').open('w')
+    STATE.mkdir(mode=0o700,exist_ok=True)
+    fp=(STATE/f'{depid}.lock').open('a+')   # 'a+' so a failed attempt never truncates the holder's PID
     try: fcntl.flock(fp.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:
         fp.close(); raise RuntimeError(f'DEPLOYMENT ALREADY RUNNING: {depid}. No changes made.')
-    fp.write(str(os.getpid())); fp.flush(); return fp
+    fp.seek(0); fp.truncate(); fp.write(str(os.getpid())); fp.flush(); return fp
 
 def _deployment_running(depid):
     lp=STATE/f'{depid}.lock'
@@ -400,76 +507,81 @@ def _deployment_running(depid):
         except Exception: pid='unknown'
         fp.close(); return True,pid
 
+def _phase_index(phase):
+    if phase=='bgp-attention': return PHASE_ORDER.index('csp-tunnels-updated')
+    return PHASE_ORDER.index(phase) if phase in PHASE_ORDER else -1
+
 def deploy(a):
-    c=cfgload(a.config); validate(c); p=Platform(c['platform'],c['vpn']); env=p.shared(dry=a.dry_run)
-    depid,pending,is_new=_select_deployment(a)
-    lockfp=_lock_for(depid) if not a.dry_run else None
+    c=cfgload(a.config); validate(c)
+    depid,plan,is_new=_select_deployment(a)
+    # Lock before touching any shared infrastructure.
+    lockfp=_lock_for(depid) if not a.dry_run else None  # noqa: F841 - holds the flock for the whole run
+    p=Platform(c['platform'],c['vpn']); env=p.shared(dry=a.dry_run)
     existing_state=_load_state(depid)
     existing_svc=(existing_state or {}).get('service_network')
-    planned_svc=existing_svc or ((pending or {}).get('service_network') if (pending or {}).get('deployment_id')==depid else None)
+    planned_svc=existing_svc or (plan or {}).get('service_network')
     svc=p.reserve_service(depid,dry=a.dry_run,planned=planned_svc)
     existing_tunnels=(existing_state or {}).get('tunnel_inside_cidrs')
-    planned_tunnels=existing_tunnels or ((pending or {}).get('tunnel_inside_cidrs') if (pending or {}).get('deployment_id')==depid else None)
+    planned_tunnels=existing_tunnels or (plan or {}).get('tunnel_inside_cidrs')
     tunnel_cidrs=p.reserve_tunnel_cidrs(depid,planned=planned_tunnels)
     vpn_cfg=dict(c['vpn']); vpn_cfg['tunnel_inside_cidrs']=tunnel_cidrs
     env['service_network']=svc['cidr']
     cc=dict(c['infoblox']); cc.update({'universal_service_name':f'Infoblox-NIOS-XaaS-{safe(depid)}','service_ip':svc['dns'],'service_neighbour_ips':svc['neighbours']}); cs=CSP(cc,depid,new_mode=is_new)
-    # Resume is strict; --new intentionally ignores unrelated existing CSP deployments.
     if not is_new:
         try:
             old_ep,_,_=cs.discover(allow_partial=True)
-            if old_ep:
-                if not endpoint_owned_by(old_ep,depid): ownership_block(old_ep,depid)
-                if not kpath(depid).exists() and not os.getenv(c['vpn'].get('pre_shared_key_env','IPSEC_PSK')) and not a.dry_run:
-                    raise RuntimeError('Matching CSP deployment exists but its persisted PSKs are unavailable. Refusing to generate replacements. Restore .demo-secrets for this deployment or provide the known IPSEC_PSK.')
+            if not kpath(depid).exists() and not os.getenv(c['vpn'].get('pre_shared_key_env','IPSEC_PSK')) and not a.dry_run:
+                raise RuntimeError('Matching CSP deployment exists but its persisted PSKs are unavailable. Refusing to generate replacements. Restore .demo-secrets for this deployment or provide the known IPSEC_PSK.')
         except Missing:
-            pass
+            if _phase_index((existing_state or {}).get('phase'))>=PHASE_ORDER.index('csp-ready'):
+                raise RuntimeError(f"Deployment {depid} recorded its NIOS-XaaS endpoint {ownership_name(depid)!r} as created, but it is no longer found. "
+                                   'Refusing to recreate it automatically; investigate in the Infoblox Portal.')
     if a.dry_run:
-        PLAN.write_text(json.dumps({'deployment_id':depid,'service_network':svc,'tunnel_inside_cidrs':tunnel_cidrs,'region':p.region,'vpc_id':env['vpc_id']},indent=2))
+        _atomic_write(PLAN,json.dumps({'deployment_id':depid,'service_network':svc,'tunnel_inside_cidrs':tunnel_cidrs,'region':p.region,'vpc_id':env['vpc_id'],
+                                      'created_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())},indent=2))
     keys=load_psks(depid,c['vpn'],a.dry_run)
     print('Deployment ID:',depid); print('Mode:','NEW' if is_new else 'RECONCILE/RESUME'); print('Shared VPC:',env['vpc_id']); print('Shared subnet:',env['subnet_id']); print('Route table(s):',', '.join(env['route_table_ids'])); print('Allocated service network:',svc['cidr'],'DNS:',svc['dns']); print('Tunnel inside CIDRs:',', '.join(tunnel_cidrs))
     if a.dry_run:
         ep,al,pops,created=cs.ensure(p.region,vpn_cfg,keys,svc,True); aw=AWS(p,vpn_cfg,env); vgw=aw.vgw(True); aw.propagate(vgw,True); aw.client(depid,(ep or {}).get('service_ip',svc['dns']),True)
-        print('PLAN: NIOS-XaaS + DNS/DHCP/TD + CGWs/VPNs/BGP + dedicated client; no changes made'); print('PLAN SAVED: real deploy will reuse this deployment ID, service network, and tunnel CIDRs'); return
-    st=_checkpoint(depid,'planned',existing_state,region=p.region,vpc_id=env['vpc_id'],subnet_id=env['subnet_id'],route_table_ids=env['route_table_ids'],service_network=svc,tunnel_inside_cidrs=tunnel_cidrs)
+        print('PLAN: NIOS-XaaS + DNS/DHCP/TD + CGWs/VPNs/BGP + dedicated client; no changes made'); print('PLAN SAVED: deploy it with "Deploy this plan" in the GUI (CLI: demo deploy). It reuses this deployment ID, service network and tunnel CIDRs.'); return
+    st=_checkpoint(depid,'planned' if _phase_index((existing_state or {}).get('phase'))<0 else existing_state['phase'],existing_state,
+                   region=p.region,vpc_id=env['vpc_id'],subnet_id=env['subnet_id'],route_table_ids=env['route_table_ids'],service_network=svc,tunnel_inside_cidrs=tunnel_cidrs,
+                   created_at=(existing_state or {}).get('created_at') or time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
+    # The deployment is now recorded; a saved plan for it (or a stale one discarded by --new) must not be replayed.
+    if PLAN.exists() and (is_new or (plan and plan['deployment_id']==depid)): PLAN.unlink()
     with Progress('Provisioning/reconciling NIOS-XaaS service and waiting for service IPs'):
         ep,al,pops,created=cs.ensure(p.region,vpn_cfg,keys,svc,False)
-    st=_checkpoint(depid,'csp-ready',st,service_ip=ep.get('service_ip'),pop_ips=pops,csp_created=created)
+    st=_checkpoint(depid,'csp-ready' if _phase_index(st['phase'])<1 else st['phase'],st,service_ip=ep.get('service_ip'),pop_ips=pops,csp_created=created,
+                   csp_endpoint_id=ep.get('id'),csp_universal_service_id=ep.get('universal_service_id'),csp_access_location_id=(al or {}).get('id'),csp_endpoint_name=ep.get('name'))
     aw=AWS(p,vpn_cfg,env); vgw=aw.vgw(False); cg=[]; vp=[]; outs=[]
     for i,ip in enumerate(pops):
-        g=aw.cgw(ip,depid,False); v=aw.vpn(g,vgw,tunnel_cidrs[i],keys[i],depid,i+1,False); cg.append(g); vp.append(v); outs.append(aw.outside(v))
-    st=_checkpoint(depid,'aws-vpn-ready',st,vgw_id=vgw,customer_gateway_ids=cg,vpn_connection_ids=vp,aws_outside_ips=outs)
+        g=aw.cgw(ip,depid,False); cg.append(g); st=_checkpoint(depid,st['phase'],st,vgw_id=vgw,customer_gateway_ids=list(cg))
+        v=aw.vpn(g,vgw,tunnel_cidrs[i],keys[i],depid,i+1,False); vp.append(v); st=_checkpoint(depid,st['phase'],st,vpn_connection_ids=list(vp))
+        outs.append(aw.outside(v,tunnel_cidrs[i]))
+    st=_checkpoint(depid,'aws-vpn-ready' if _phase_index(st['phase'])<2 else st['phase'],st,vgw_id=vgw,customer_gateway_ids=cg,vpn_connection_ids=vp,aws_outside_ips=outs)
     aw.propagate(vgw,False); client=aw.client(depid,ep.get('service_ip',svc['dns']),False)
-    st=_checkpoint(depid,'client-ready',st,client_instance_id=client)
+    st=_checkpoint(depid,'client-ready' if _phase_index(st['phase'])<3 else st['phase'],st,client_instance_id=client)
     with Progress('Updating CSP tunnel endpoints with AWS outside IPs'):
         cs.update(ep,al,outs,c['services'],tunnel_cidrs=tunnel_cidrs)
     print('  OK CSP primary and secondary AWS outside tunnel IPs updated.')
     st=_checkpoint(depid,'csp-tunnels-updated',st)
-    try:
-        with Progress('Waiting for selected IPsec/BGP tunnels to reach UP and learn routes'):
-            telemetry=aw.wait_bgp(vp,timeout=int(c['infoblox'].get('provision_timeout_seconds',900)))
-    except RuntimeError as e:
-        if 'BGP readiness timeout' in str(e):
-            telemetry=[]
-            for v in vp:
-                x=aw.ec2.describe_vpn_connections(VpnConnectionIds=[v])['VpnConnections'][0]
-                first=(x.get('VgwTelemetry') or [{}])[0]
-                telemetry.append({'vpn':v,'outside_ip':first.get('OutsideIpAddress'),'status':first.get('Status'),'routes':first.get('AcceptedRouteCount',0),'message':first.get('StatusMessage')})
-            _checkpoint(depid,'bgp-attention',st,vpn_telemetry=telemetry,last_error='BGP readiness timeout',last_updated_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
-            print('\n⚠ BGP ATTENTION REQUIRED', flush=True)
-            for i,t in enumerate(telemetry,1): print(f"  Tunnel {i}: IPsec={t.get('message')} BGP={t.get('status')} routes={t.get('routes',0)}", flush=True)
-            print('Deployment state preserved. Correct connectivity/BGP and resume with: demo deploy', flush=True)
-            return
-        raise
-    st=_checkpoint(depid,'ready',st,vpn_telemetry=telemetry,last_updated_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
-    if PLAN.exists(): PLAN.unlink()
+    def on_poll(tel):
+        _checkpoint(depid,'csp-tunnels-updated',st,vpn_telemetry=tel)
+    with Progress('Waiting for selected IPsec/BGP tunnels to reach UP and learn routes'):
+        ok,telemetry=aw.wait_bgp(vp,outs,timeout=int(c['infoblox'].get('provision_timeout_seconds',900)),on_poll=on_poll)
+    if not ok:
+        _checkpoint(depid,'bgp-attention',st,vpn_telemetry=telemetry,last_error='BGP readiness timeout')
+        print('\n⚠ BGP ATTENTION REQUIRED', flush=True)
+        for i,t in enumerate(telemetry,1): print(f"  Tunnel {i}: outside={t.get('outside_ip')} status={t.get('status')} routes={t.get('routes',0)} {t.get('message') or ''}", flush=True)
+        print('Deployment state preserved. Correct connectivity/BGP, then resume (GUI: Resume deployment · CLI: demo deploy).', flush=True)
+        raise SystemExit(EXIT_ATTENTION)
+    st=_checkpoint(depid,'ready',st,vpn_telemetry=telemetry,last_error=None)
     print('DEMO READY deployment=',depid,'client=',client,'dns=',st['service_ip'])
 
 def status(a):
-    xs=active_states()
+    xs=reserved_states()
     if a.deployment_id:xs=[x for x in xs if x.get('deployment_id')==a.deployment_id]
     if not xs: print('No active deployments'); return
-    order=['planned','csp-ready','aws-vpn-ready','client-ready','csp-tunnels-updated','ready']
     labels=[('Plan','planned'),('NIOS-XaaS','csp-ready'),('AWS VPN','aws-vpn-ready'),('Demo client','client-ready'),('Tunnel endpoints','csp-tunnels-updated'),('BGP / routes','ready')]
     for x in xs:
         phase=x.get('phase','unknown'); running,pid=_deployment_running(x.get('deployment_id'))
@@ -477,47 +589,125 @@ def status(a):
         print('Deployment :',x.get('deployment_id')); print('Owner      :',os.environ.get('INFOBLOX_DEMO_OWNER','workspace'))
         print('Service IP :',x.get('service_ip') or (x.get('service_network') or {}).get('dns','pending'))
         print('Process    :',('RUNNING (PID '+str(pid)+')') if running else 'NOT RUNNING / resumable')
-        try: idx=order.index(phase)
-        except ValueError: idx=-1
+        print('Updated    :',x.get('last_updated_at') or 'unknown','(checkpoint, not a live cloud check)')
+        if phase=='aws-cleaned':
+            print('Result     : ⚠ AWS resources removed; NIOS-XaaS service still present —',x.get('csp_cleanup_detail') or 'remove it in the Infoblox Portal, then run demo cleanup again'); print(); continue
+        idx=_phase_index(phase)
         for label,key in labels:
+            k=PHASE_ORDER.index(key)
             if phase=='bgp-attention' and key=='ready': mark='⚠'
-            elif key in order and order.index(key)<=idx: mark='✓'
-            elif running and key in order and order.index(key)==idx+1: mark='⠋'
+            elif k<=idx and not (phase=='bgp-attention' and key=='ready'): mark='✓'
+            elif running and k==idx+1: mark='⠋'
             else: mark='○'
             print(f'{mark} {label}')
         tel=x.get('vpn_telemetry') or []
-        for i,t in enumerate(tel,1): print(f"  Tunnel {i}: status={t.get('status')} routes={t.get('routes',0)} {t.get('message','')}")
+        for i,t in enumerate(tel,1): print(f"  Tunnel {i}: outside={t.get('outside_ip')} status={t.get('status')} routes={t.get('routes',0)} {t.get('message') or ''} @ {t.get('observed_at','?')}")
         if phase=='ready': print('Result     : ✓ DEMO READY')
         elif phase=='bgp-attention': print('Result     : ⚠ BGP ATTENTION REQUIRED — state preserved; resume with demo deploy')
         else: print('Result     : deployment/reconciliation in progress')
+        if x.get('cleanup_errors'): print('Cleanup    : ✗ last cleanup attempt failed:', '; '.join(x['cleanup_errors']))
         if x.get('last_error'): print('Last error :',x.get('last_error'))
         print()
 
-def cleanup(a):
-    c=cfgload(a.config);validate(c);xs=active_states()
-    if a.deployment_id:xs=[x for x in xs if x.get('deployment_id')==a.deployment_id]
-    if len(xs)!=1:
-        print('Specify --deployment-id. Active:',', '.join(x['deployment_id'] for x in xs));return
-    st=xs[0];p=Platform(c['platform'],c['vpn']);ec2=p.ec2
-    for v in st.get('vpn_connection_ids',[]):
-        try:ec2.delete_vpn_connection(VpnConnectionId=v)
-        except ClientError:pass
-    time.sleep(10)
-    for g in st.get('customer_gateway_ids',[]):
-        try:ec2.delete_customer_gateway(CustomerGatewayId=g)
-        except ClientError:pass
+def _aws_code(e): return (getattr(e,'response',None) or {}).get('Error',{}).get('Code','')
+
+def _wait_until(fn,timeout,interval=10):
+    deadline=time.time()+timeout
+    while True:
+        if fn(): return True
+        if time.time()>=deadline: return False
+        time.sleep(interval)
+
+def cleanup_aws(ec2,st,wait_timeout=900,interval=10):
+    """Delete only this deployment's AWS resources, verifying ownership first and absence afterwards.
+    Returns a list of error strings (empty = every recorded resource verified gone). Shared VPC/VGW untouched."""
+    depid=st['deployment_id']; errors=[]
+    def owned(t): return tags(t).get('DeploymentId')==depid and tags(t).get('ManagedBy')==MANAGED
+    # VPN connections
+    vpns=[]
+    for v in st.get('vpn_connection_ids') or []:
+        try: x=ec2.describe_vpn_connections(VpnConnectionIds=[v])['VpnConnections'][0]
+        except ClientError as e:
+            if 'NotFound' in _aws_code(e): continue
+            errors.append(f'{v}: describe failed ({_aws_code(e)})'); continue
+        if x.get('State')=='deleted': continue
+        if not owned(x.get('Tags')): errors.append(f'{v}: not tagged DeploymentId={depid}; left untouched'); continue
+        try: ec2.delete_vpn_connection(VpnConnectionId=v); vpns.append(v)
+        except ClientError as e: errors.append(f'{v}: delete failed ({_aws_code(e)})')
+    def vpns_gone():
+        try: return all(x.get('State')=='deleted' for x in ec2.describe_vpn_connections(VpnConnectionIds=vpns)['VpnConnections']) if vpns else True
+        except ClientError as e: return 'NotFound' in _aws_code(e)
+    if vpns and not _wait_until(vpns_gone,wait_timeout,interval): errors.append('VPN connections did not reach state=deleted in time')
+    # Customer gateways (only after their VPNs are gone)
+    for g in st.get('customer_gateway_ids') or []:
+        try: x=ec2.describe_customer_gateways(CustomerGatewayIds=[g])['CustomerGateways'][0]
+        except ClientError as e:
+            if 'NotFound' in _aws_code(e): continue
+            errors.append(f'{g}: describe failed ({_aws_code(e)})'); continue
+        if x.get('State')=='deleted': continue
+        if not owned(x.get('Tags')): errors.append(f'{g}: not tagged DeploymentId={depid}; left untouched'); continue
+        try: ec2.delete_customer_gateway(CustomerGatewayId=g)
+        except ClientError as e: errors.append(f'{g}: delete failed ({_aws_code(e)})')
+    # Demo client instance
     iid=st.get('client_instance_id')
     if iid:
         try:
-            ec2.terminate_instances(InstanceIds=[iid]); ec2.get_waiter('instance_terminated').wait(InstanceIds=[iid])
-        except ClientError:pass
-    for sg in ec2.describe_security_groups(Filters=[{'Name':'tag:DeploymentId','Values':[st['deployment_id']]}]).get('SecurityGroups',[]):
-        try:ec2.delete_security_group(GroupId=sg['GroupId'])
-        except ClientError:pass
-    st['phase']='cleaned'; st['cleaned_at']=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
-    save(st['deployment_id'],st)
-    if kpath(st['deployment_id']).exists(): kpath(st['deployment_id']).unlink()
-    print('Cleaned tenant-specific AWS/client allocation. Shared VPC/VGW retained.')
+            rs=ec2.describe_instances(InstanceIds=[iid]).get('Reservations',[]); inst=rs[0]['Instances'][0] if rs else None
+            if inst and inst.get('State',{}).get('Name')!='terminated':
+                if not owned(inst.get('Tags')): errors.append(f'{iid}: not tagged DeploymentId={depid}; left untouched')
+                else:
+                    ec2.terminate_instances(InstanceIds=[iid])
+                    ec2.get_waiter('instance_terminated').wait(InstanceIds=[iid],WaiterConfig={'Delay':15,'MaxAttempts':max(1,wait_timeout//15)})
+        except ClientError as e:
+            if 'NotFound' not in _aws_code(e): errors.append(f'{iid}: terminate failed ({_aws_code(e)})')
+        except Exception as e: errors.append(f'{iid}: did not terminate ({e})')
+    # Security groups tagged for this deployment
+    try:
+        for sg in ec2.describe_security_groups(Filters=[{'Name':'tag:DeploymentId','Values':[depid]},{'Name':'tag:ManagedBy','Values':[MANAGED]}]).get('SecurityGroups',[]):
+            try: ec2.delete_security_group(GroupId=sg['GroupId'])
+            except ClientError as e: errors.append(f"{sg['GroupId']}: delete failed ({_aws_code(e)})")
+    except ClientError as e: errors.append(f'security group lookup failed ({_aws_code(e)})')
+    return errors
+
+def cleanup(a):
+    c=cfgload(a.config);validate(c)
+    xs=[x for x in reserved_states() if not a.deployment_id or x.get('deployment_id')==a.deployment_id]
+    if len(xs)!=1:
+        raise RuntimeError('Specify --deployment-id. Cleanable deployments: '+(', '.join(x['deployment_id'] for x in xs) or 'none'))
+    st=xs[0]; depid=st['deployment_id']; lockfp=_lock_for(depid)
+    try: _cleanup_locked(c,st,depid)
+    finally: lockfp.close()
+
+def _cleanup_locked(c,st,depid):
+    if st.get('phase')!='aws-cleaned':
+        p=Platform(c['platform'],c['vpn'])
+        print(f'Cleaning AWS resources owned by {depid} (shared VPC/VGW retained)...',flush=True)
+        errors=cleanup_aws(p.ec2,st)
+        if errors:
+            # Keep phase and PSKs so the cleanup can be retried; never claim success.
+            _checkpoint(depid,st['phase'],st,cleanup_errors=errors,cleanup_attempted_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
+            for e in errors: print('  ✗',e,flush=True)
+            raise RuntimeError('Cleanup incomplete; state and PSKs retained. Fix the errors above and run cleanup again.')
+        print('  ✓ AWS VPNs, customer gateways, demo client and security groups verified removed.',flush=True)
+        st=_checkpoint(depid,'aws-cleaned',st,cleanup_errors=None,aws_cleaned_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
+    # This tool does not delete CSP objects. Only mark the deployment fully cleaned once the owned endpoint is verifiably gone.
+    detail=f"NIOS-XaaS endpoint {st.get('csp_endpoint_name') or ownership_name(depid)!r} and its universal service/access location are not deleted by this tool"
+    try:
+        ep,complete=CSP(c['infoblox'],depid).owned_endpoint()
+        if ep: verdict='present'
+        elif complete: verdict='absent'
+        else: verdict='unverifiable'
+    except Exception as e:
+        verdict='unverifiable'; detail+=f' (CSP check failed: {e})'
+    if verdict=='absent':
+        _checkpoint(depid,'cleaned',st,csp_cleanup='verified-absent',cleaned_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
+        if kpath(depid).exists(): kpath(depid).unlink()
+        print(f'✓ Deployment {depid} fully cleaned (CSP endpoint verified absent). Shared VPC/VGW retained.'); return
+    _checkpoint(depid,'aws-cleaned',st,csp_cleanup='manual-required' if verdict=='present' else 'unverified',csp_cleanup_detail=detail)
+    print(f'⚠ {detail}.')
+    print(f'  Remove it in the Infoblox Portal, then select "Verify & finish cleanup" (CLI: demo cleanup --deployment-id {depid}).')
+    print('  PSKs and the deployment record are retained until then; its service network stays reserved.')
+    raise SystemExit(EXIT_ATTENTION)
 
 def main():
     ap=argparse.ArgumentParser();ap.add_argument('--config',default='config.yaml');sp=ap.add_subparsers(dest='cmd',required=True)

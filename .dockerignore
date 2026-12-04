@@ -1,0 +1,29 @@
+# Keep the image to what the runtime needs; never bake local state, secrets or tooling caches into it.
+.git
+.github
+.claude
+.venv
+venv
+.scannerwork
+.ruff_cache
+.pytest_cache
+**/__pycache__
+**/*.pyc
+**/*.egg-info
+sonar-project.properties
+
+# Local runtime state and secrets (workspaces live in the bind-mounted /workspace, not the image)
+state/
+reports/
+logs/
+**/.demo-secrets
+**/deployment-state
+**/.pending-plan.json
+**/web-jobs
+.env
+*.env
+*.pem
+*.key
+config/config.yaml
+config/*.local.yaml
+telemetry.config.yaml

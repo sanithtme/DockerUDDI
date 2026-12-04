@@ -42,20 +42,83 @@ def image_exists()->bool:
     return subprocess.run(['docker','image','inspect',IMAGE],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
 
 
+SOURCE_LABEL='infoblox.demo.source'
+SOURCE_PARTS=('backend','config','Dockerfile','pyproject.toml','.dockerignore')
+
+
+def source_fingerprint()->str:
+    """Content hash of everything that goes into the image, so a git pull triggers a rebuild."""
+    h=hashlib.sha256()
+    for part in SOURCE_PARTS:
+        p=SOURCE_ROOT/part
+        if p.is_file(): files=[p]
+        elif p.is_dir(): files=sorted(x for x in p.rglob('*') if x.is_file() and '__pycache__' not in x.parts and not any(y.endswith('.egg-info') for y in x.parts))
+        else: continue
+        for f in files:
+            h.update(f.relative_to(SOURCE_ROOT).as_posix().encode()); h.update(bytes(1)); h.update(f.read_bytes())
+    return h.hexdigest()[:16]
+
+
+def image_fingerprint()->str:
+    x=subprocess.run(['docker','image','inspect','-f','{{index .Config.Labels "%s"}}'%SOURCE_LABEL,IMAGE],text=True,capture_output=True)
+    return x.stdout.strip() if x.returncode==0 else ''
+
+
+def image_current()->bool:
+    return image_exists() and image_fingerprint()==source_fingerprint()
+
+
+def build_command()->list:
+    return ['docker','build','--label',f'{SOURCE_LABEL}={source_fingerprint()}','-t',IMAGE,str(SOURCE_ROOT)]
+
+
 def ensure_image():
-    if image_exists(): return
+    if image_current(): return
     dockerfile=SOURCE_ROOT/'Dockerfile'
     if not dockerfile.exists(): raise RuntimeError(f'Docker image {IMAGE} is missing and Dockerfile was not found at {dockerfile}')
-    subprocess.run(['docker','build','-t',IMAGE,str(SOURCE_ROOT)],check=True)
+    subprocess.run(build_command(),check=True)
+
+
+def runtime_user():
+    """Numeric uid:gid of the portal account. Containers run as this identity so they can write the
+    0700 workspace directory without DAC capabilities (same model as install-demo.sh)."""
+    return f"{os.getuid()}:{os.getgid()}"
 
 
 def docker_args(r):
-    return ['docker','run','-d','--name',r['container'],'--restart','unless-stopped',
+    # Mirrors install-demo.sh: host networking (instance-role/IMDS access and the DHCP relay path),
+    # numeric UID/GID with HOME=/workspace, all capabilities dropped except NET_RAW, never privileged.
+    # The per-workspace web UI binds to 127.0.0.1:<port> on the host itself.
+    return ['docker','run','-d','--name',r['container'],'--restart','unless-stopped','--network','host',
+            '--user',runtime_user(),'-e','HOME=/workspace',
             '--cap-drop','ALL','--cap-add','NET_RAW',
-            '-p',f"127.0.0.1:{r['port']}:8787",'-v',f"{r['path']}:/workspace",
+            '-v',f"{r['path']}:/workspace",'-e','PYTHONUNBUFFERED=1',
             '-e','INFOBLOX_DEMO_WORKSPACE=/workspace','-e',f"INFOBLOX_DEMO_OWNER={r['workspace']}",
-            '-e',f"INFOBLOX_DEMO_CUSTOMER={r['customer']}",'-e',f"INFOBLOX_DEMO_DHCP_MAC_PREFIX={r['mac_prefix']}",
-            IMAGE,'demo','web','foreground','--host','0.0.0.0','--port','8787']
+            '-e',f"INFOBLOX_DEMO_CUSTOMER={r['customer']}",'-e',f"INFOBLOX_DEMO_RUNTIME_ID={r['workspace']}",
+            '-e',f"INFOBLOX_DEMO_DHCP_MAC_PREFIX={r['mac_prefix']}",
+            IMAGE,'demo','web','foreground','--host','127.0.0.1','--port',str(r['port'])]
+
+
+def container_drift(r):
+    """Reasons an existing container no longer matches docker_args() (empty list = up to date)."""
+    x=subprocess.run(['docker','inspect','-f','{{.HostConfig.NetworkMode}}|{{.Config.User}}|{{.Image}}',r['container']],text=True,capture_output=True)
+    if x.returncode!=0: return []
+    net,user,img=(x.stdout.strip().split('|')+['','',''])[:3]
+    want=subprocess.run(['docker','image','inspect','-f','{{.Id}}',IMAGE],text=True,capture_output=True).stdout.strip()
+    out=[]
+    if net!='host': out.append(f'network mode {net or "default"} (expected host)')
+    if user!=runtime_user(): out.append(f'user {user or "root"} (expected {runtime_user()})')
+    if want and img and img!=want: out.append('built from an older image')
+    return out
+
+
+def job_running(r):
+    """True if the workspace backend reports a running job (never recreate a container mid-operation)."""
+    try:
+        q=requests.get(f"http://127.0.0.1:{r['port']}/api/state",timeout=3)
+        return bool(((q.json() or {}).get('job') or {}).get('running'))
+    except Exception:
+        return False
 
 
 def _registry_data():
@@ -98,7 +161,12 @@ def create(name,customer='', build_if_missing=True):
     if inspect.returncode==0:
         # Existing container keeps its original env/customer. Recreate only when customer label changed.
         old=get_record(name)
-        if customer and old.get('customer') != customer:
+        drift=container_drift(r)
+        if drift and not job_running(old):
+            subprocess.run(['docker','rm','-f',r['container']],check=True,stdout=subprocess.DEVNULL)
+            r['customer']=customer or old.get('customer','')
+            subprocess.run(docker_args(r),check=True,stdout=subprocess.DEVNULL)
+        elif customer and old.get('customer') != customer:
             subprocess.run(['docker','rm','-f',r['container']],check=True,stdout=subprocess.DEVNULL)
             subprocess.run(docker_args(r),check=True,stdout=subprocess.DEVNULL)
         else:

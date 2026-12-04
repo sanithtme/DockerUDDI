@@ -15,8 +15,8 @@ PRODUCT='Infoblox NIOS-XaaS Demo'
 INSTALL_STEPS=[
     ('docker','Docker daemon accessible','docker info'),
     ('runtime','Isolated runtime directory ready','mkdir -m 700 <users-root>/<workspace>'),
-    ('image','Demo image available','docker image inspect / docker build'),
-    ('container','Isolated container started','docker run --cap-drop ALL --cap-add NET_RAW'),
+    ('image','Demo image current','docker build (only when missing or the source changed)'),
+    ('container','Isolated container started','docker run --network host --user <uid:gid> --cap-drop ALL --cap-add NET_RAW'),
     ('health','Backend API healthy','GET /api/health inside the container'),
     ('setup','Demo workspace initialized','demo setup (creates config.yaml from template)'),
 ]
@@ -54,19 +54,27 @@ def _run_install(job):
         step('docker',docker_ok)
         step('runtime',lambda: str(dw.ensure_dirs(r)))
         def image():
-            if dw.image_exists(): return f'{dw.IMAGE} already present'
+            if dw.image_current(): return f'{dw.IMAGE} is current (source {dw.source_fingerprint()})'
             dockerfile=dw.SOURCE_ROOT/'Dockerfile'
             if not dockerfile.exists(): raise RuntimeError(f'{dw.IMAGE} missing and no Dockerfile at {dockerfile}')
-            log(f'$ docker build -t {dw.IMAGE} {dw.SOURCE_ROOT}')
-            p=subprocess.Popen(['docker','build','-t',dw.IMAGE,str(dw.SOURCE_ROOT)],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+            why='missing' if not dw.image_exists() else 'out of date with the source'
+            cmd=dw.build_command(); log(f'# image {why}; rebuilding'); log('$ '+' '.join(cmd))
+            p=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
             for ln in p.stdout: log(ln)
             if p.wait()!=0: raise RuntimeError('docker build failed; see installer log')
-            return f'Built {dw.IMAGE}'
+            return f'Built {dw.IMAGE} ({why})'
         step('image',image)
         def container():
             exists=subprocess.run(['docker','inspect',r['container']],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
             if exists:
                 old=get_record(name)
+                drift=dw.container_drift(r)
+                if drift:
+                    if dw.job_running(old):
+                        sh(['docker','start',r['container']],check=False); r['customer']=old.get('customer') or customer
+                        return f"Update pending ({'; '.join(drift)}): an operation is running, so the container was not recreated"
+                    r['customer']=customer or old.get('customer','')
+                    sh(['docker','rm','-f',r['container']]); sh(dw.docker_args(r)); return f"Recreated {r['container']}: {'; '.join(drift)}"
                 if customer and old.get('customer')!=customer:
                     sh(['docker','rm','-f',r['container']]); sh(dw.docker_args(r)); return f"Recreated {r['container']} for new customer label"
                 sh(['docker','start',r['container']],check=False); r['customer']=old.get('customer') or customer

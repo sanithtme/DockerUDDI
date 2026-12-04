@@ -82,9 +82,9 @@
     <section class="panel" id="p-access">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 2 · API key &amp; licenses</div>
-          <h1>Validate the API key and license entitlements</h1>
-          <p class="lead">Confirms the Infoblox API key authenticates. Then probes, read-only, every API the demo needs: if a license or role is missing, you find out now instead of halfway through a deployment.</p>
+          <div class="eyebrow">Step 2 · API key &amp; access</div>
+          <h1>Validate the API key and API access</h1>
+          <p class="lead">Confirms the Infoblox API key authenticates. Then makes one read-only call to each API the demo needs, so a missing role, tenant permission or entitlement shows up now instead of halfway through a deployment.</p>
         </div>
       </div>
 
@@ -93,13 +93,13 @@
           <label class="field" style="flex:1;min-width:260px"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M17 6l3 3M14 9l2 2"/></svg>Infoblox API key</span>
             <div class="input-wrap"><input type="password" id="apiKey" autocomplete="off" spellcheck="false" placeholder="Paste a Universal DDI / CSP API key"><button class="eye" id="eyeBtn" type="button" aria-label="Show key"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
           </label>
-          <button class="btn primary lg" id="validateBtn">Validate key &amp; check licenses</button>
+          <button class="btn primary lg" id="validateBtn">Validate key &amp; check access</button>
         </div>
         <p class="small faint" style="margin-top:10px" id="credState">The key is kept in backend memory for this session only. It is never written to config, state, logs or browser storage.</p>
       </div>
 
       <div id="accessSummary" style="margin-top:16px"></div>
-      <div class="section-title"><h2>Entitlements</h2><span class="line"></span><span class="pill" id="readyPill">Not checked</span></div>
+      <div class="section-title"><h2>API access</h2><span class="line"></span><span class="pill" id="readyPill">Not checked</span></div>
       <div class="grid g2" id="entGrid"></div>
       <div id="reconBox" style="margin-top:16px"></div>
 
@@ -107,8 +107,9 @@
       <div class="explain">
         <div class="explain-grid">
           <div class="ex"><div class="ex-ico" data-ico="eye"></div><div><b>Read-only probes</b><span>Each check makes a single GET (or a 1-row search). Nothing is created or changed.</span></div></div>
-          <div class="ex"><div class="ex-ico" data-ico="server"></div><div><b>Deploy entitlements</b><span>NIOS-XaaS, DNS, DHCP/IPAM, Threat Defense and AWS access must all pass before a deployment can start.</span></div></div>
-          <div class="ex"><div class="ex-ico" data-ico="wave"></div><div><b>Traffic entitlements</b><span>Asset Insights (device inventory) and TIDE (threat intelligence) feed realistic DNS and Threat Defense traffic.</span></div></div>
+          <div class="ex"><div class="ex-ico" data-ico="server"></div><div><b>Deploy prerequisites</b><span>NIOS-XaaS, DNS, DHCP/IPAM, Threat Defense and AWS access must all pass before a deployment can start. The backend re-checks them when Deploy is clicked.</span></div></div>
+          <div class="ex"><div class="ex-ico" data-ico="wave"></div><div><b>Traffic APIs</b><span>Asset Insights (device inventory) and TIDE (threat intelligence) feed realistic DNS and Threat Defense traffic.</span></div></div>
+          <div class="ex"><div class="ex-ico" data-ico="info"></div><div><b>Reading a failure</b><span>401 = key rejected. 403 = the key's role or tenant access does not allow that API; on its own this does not prove a licence is missing. 404 = API not available on this tenant.</span></div></div>
           <div class="ex"><div class="ex-ico" data-ico="sync"></div><div><b>State reconciliation</b><span>A saved deployment is checked against AWS and Infoblox before it is resumed or shown as active.</span></div></div>
         </div>
       </div>
@@ -184,7 +185,7 @@
       <div class="section-title"><h2>Danger zone</h2><span class="line"></span></div>
       <div class="card" style="border-color:var(--bad-line)">
         <div class="row">
-          <div class="spacer"><b>Clean up this deployment</b><p class="small muted">Deletes this deployment's VPN connections, customer gateways, demo client and security groups. The shared VPC/VGW stays. A cleaned deployment cannot be resumed.</p></div>
+          <div class="spacer"><b>Clean up this deployment</b><p class="small muted">Deletes and verifies this deployment's AWS VPN connections, customer gateways, demo client and security groups; the shared VPC/VGW stays. The NIOS-XaaS service in the Infoblox Portal is <b>not</b> deleted automatically, and cleanup finishes once it is verified gone. A cleaned deployment cannot be resumed.</p></div>
           <button class="btn danger" id="cleanupBtn">Clean up…</button>
         </div>
       </div>
