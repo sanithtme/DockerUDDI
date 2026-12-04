@@ -93,7 +93,10 @@ class Generator(TmpCase):
 
     def test_config_validation(self):
         with self.assertRaisesRegex(ConfigError, "source_mode"):
-            make_cfg(self.tmp, dns={"source_mode": "spoof"})
+            make_cfg(self.tmp, dns={"source_mode": "teleport"})
+        # 'spoof' is a supported (authorized-lab-only) mode and the unified demo default.
+        for mode in ("direct", "bind", "edns", "spoof"):
+            self.assertEqual(make_cfg(self.tmp, dns={"source_mode": mode}).dns.source_mode, mode)
         with self.assertRaisesRegex(ConfigError, "ip_option"):
             make_cfg(self.tmp, dns={"edns": {"ip_option": 8}})  # 8 = ECS, not allowed here
 
