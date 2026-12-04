@@ -32,3 +32,11 @@ Edit files in `frontend/static/`, then copy them into both Python packages:
 There is no build step and no external CDN, so the page works on controllers without internet access. Brand colours are CSS tokens (`--ib-*`) at the top of `style.css`; replace them with the approved values from the Infoblox brand guidelines if they differ.
 
 The servers bind to `127.0.0.1:8787` by default and are reached through AWS SSM port forwarding. Do not expose them directly through the EC2 security group.
+
+## Offline preview
+
+`frontend/preview/demo-center-preview.html` is a single-file preview of the UI for sharing and design review. It inlines `frontend/static` with a fake in-browser backend (`frontend/preview/preview_mock.js`) holding sample data, so it opens from disk with no server and never contacts AWS or the Infoblox Portal. A switcher in the sidebar selects scenarios (demo ready, deploy from scratch, saved plan, cleanup pending, portal install). Regenerate it after UI changes:
+
+```bash
+python scripts/build_preview.py
+```
