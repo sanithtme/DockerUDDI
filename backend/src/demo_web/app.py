@@ -1,15 +1,17 @@
 from __future__ import annotations
-import json, os, signal, subprocess, sys, threading, time, uuid, requests
+import copy, ipaddress, json, os, re, signal, subprocess, sys, threading, time, uuid, requests
 import yaml
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from demo_identity import identity, secure_workspace
+from demo_identity import identity, secure_workspace, secure_file
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
+TEMPLATE = Path(__file__).resolve().parents[3] / "config" / "unified.example.yaml"
 WORKSPACE = Path(os.environ.get("INFOBLOX_DEMO_WORKSPACE", str(Path.home()/".infoblox-demo"))).expanduser().resolve()
 STATIC = Path(__file__).resolve().parent / "static"
 JOBS = WORKSPACE / "web-jobs"
+LOG_TAIL_LINES = 400
 _lock = threading.Lock()
 _current = None
 _session_api_key = None
@@ -33,8 +35,11 @@ def _job_dict(job):
     running=p is not None and p.poll() is None
     log=Path(job["log"])
     tail=[]
-    if log.exists(): tail=log.read_text(errors="replace").splitlines()[-80:]
-    return {"id":job["id"],"action":job["action"],"running":running,"returncode":None if running else (p.poll() if p else job.get("returncode")),"started":job["started"],"elapsed":int(time.time()-job["started"]),"log_tail":tail}
+    if log.exists(): tail=log.read_text(errors="replace").splitlines()[-LOG_TAIL_LINES:]
+    if running: job["ended"]=None
+    elif not job.get("ended"): job["ended"]=time.time()
+    elapsed=int((job.get("ended") or time.time())-job["started"])
+    return {"id":job["id"],"action":job["action"],"label":job.get("label") or job["action"],"kind":job.get("kind") or job["action"],"running":running,"returncode":None if running else (p.poll() if p else job.get("returncode")),"started":job["started"],"elapsed":elapsed,"log_tail":tail}
 
 def _env():
     env=os.environ.copy(); env["INFOBLOX_DEMO_WORKSPACE"]=str(WORKSPACE); env["INFOBLOX_DEMO_OWNER"]=identity(); env["PYTHONUNBUFFERED"]="1"
@@ -138,7 +143,7 @@ def run_readiness():
     _readiness={"checked_at":time.time(),"deployment_ready":dep_ok,"traffic_ready":dep_ok and traffic_verified,"traffic_verified":traffic_verified,"checks":checks,"reconciliation":rec}
     return _readiness
 
-def start_job(action, args=None):
+def start_job(action, args=None, *, label=None, kind=None):
     global _current
     args=args or []
     with _lock:
@@ -150,8 +155,202 @@ def start_job(action, args=None):
         env=_env()
         f=log.open("w",buffering=1)
         p=subprocess.Popen(cmd,cwd=str(WORKSPACE),env=env,stdout=f,stderr=subprocess.STDOUT,text=True,start_new_session=True)
-        _current={"id":jid,"action":action,"proc":p,"started":time.time(),"log":str(log),"file":f}
+        _current={"id":jid,"action":action,"label":label or action,"kind":kind or action,"proc":p,"started":time.time(),"log":str(log),"file":f}
         return _job_dict(_current)
+
+# ---------------------------------------------------------------- deployment parameters (config.yaml)
+# Only these non-secret keys are exposed to / accepted from the browser. "locked" keys define the
+# deployment footprint and cannot change while a non-cleaned deployment exists in this workspace.
+AWS_REGION_RE=re.compile(r"^[a-z]{2}(-gov)?-[a-z]+-\d$")
+CONFIG_FIELDS={
+    "infoblox.base_url":{"type":"url","locked":True},
+    "infoblox.service_location":{"type":"str","locked":True,"max":80},
+    "infoblox.endpoint_size":{"type":"choice","choices":["S","M","L"],"locked":True},
+    "infoblox.provision_timeout_seconds":{"type":"int","min":300,"max":3600},
+    "infoblox.poll_interval_seconds":{"type":"int","min":5,"max":120},
+    "platform.aws_region":{"type":"region","locked":True},
+    "platform.client_instance_type":{"type":"str","locked":True,"pattern":r"^[a-z0-9]+\.[a-z0-9]+$"},
+    "platform.shared_vpc.cidr":{"type":"cidr","locked":True},
+    "platform.shared_vpc.client_subnet_cidr":{"type":"cidr","locked":True},
+    "platform.service_network_pool.cidr":{"type":"cidr","locked":True},
+    "platform.service_network_pool.prefix":{"type":"int","min":16,"max":28,"locked":True},
+    "vpn.customer_gateway_asn":{"type":"int","min":1,"max":4294967294,"locked":True},
+    "vpn.aws_bgp_asn":{"type":"int","min":1,"max":4294967294,"locked":True},
+    "services.dns_enabled":{"type":"bool"},
+    "services.dhcp_enabled":{"type":"bool"},
+    "services.threat_defense_enabled":{"type":"bool"},
+    "services.security_policy":{"type":"str","max":120},
+    "telemetry_integration.dns_source_mode":{"type":"choice","choices":["spoof","edns","direct","bind"]},
+    "telemetry_integration.tide_limit":{"type":"int","min":1,"max":1000},
+    "telemetry_integration.max_assets":{"type":"int","min":0,"max":5000},
+    "telemetry_integration.dhcp.subnet":{"type":"ip"},
+    "telemetry_integration.dhcp.cidr":{"type":"int","min":8,"max":30},
+    "telemetry_integration.dhcp.range_start":{"type":"ip"},
+    "telemetry_integration.dhcp.range_end":{"type":"ip"},
+    "telemetry_integration.dhcp.ip_space":{"type":"str","max":64,"pattern":r"^[A-Za-z0-9._-]+$"},
+    "telemetry_integration.dhcp.relay_agent_ip":{"type":"ip","optional":True},
+}
+
+def _dig(d, dotted):
+    for k in dotted.split("."):
+        if not isinstance(d, dict) or k not in d: return None
+        d=d[k]
+    return d
+
+def _put(d, dotted, value):
+    ks=dotted.split(".")
+    for k in ks[:-1]:
+        if not isinstance(d.get(k), dict): d[k]={}
+        d=d[k]
+    if value is None: d.pop(ks[-1], None)
+    else: d[ks[-1]]=value
+
+def _template():
+    try: return yaml.safe_load(TEMPLATE.read_text()) or {}
+    except Exception: return {}
+
+def _coerce(key, spec, raw):
+    t=spec["type"]
+    if raw is None or (isinstance(raw,str) and not raw.strip()):
+        if spec.get("optional"): return None
+        raise ValueError(f"{key} is required")
+    if t=="bool":
+        if isinstance(raw,bool): return raw
+        raise ValueError(f"{key} must be true or false")
+    if t=="int":
+        try: v=int(raw)
+        except (TypeError,ValueError): raise ValueError(f"{key} must be a whole number")
+        if not spec.get("min",v)<=v<=spec.get("max",v): raise ValueError(f"{key} must be between {spec['min']} and {spec['max']}")
+        return v
+    v=str(raw).strip()
+    if t=="choice":
+        if v not in spec["choices"]: raise ValueError(f"{key} must be one of {', '.join(spec['choices'])}")
+        return v
+    if t=="region":
+        if not AWS_REGION_RE.match(v): raise ValueError(f"{key} must be an AWS region such as eu-north-1")
+        return v
+    if t=="url":
+        u=urlparse(v)
+        if u.scheme!="https" or not (u.hostname or "").endswith(".infoblox.com"): raise ValueError(f"{key} must be an https://*.infoblox.com portal URL")
+        return f"https://{u.hostname}"
+    if t=="ip":
+        try: return str(ipaddress.IPv4Address(v))
+        except ValueError: raise ValueError(f"{key} must be an IPv4 address")
+    if t=="cidr":
+        try: return str(ipaddress.IPv4Network(v,strict=True))
+        except ValueError: raise ValueError(f"{key} must be an IPv4 network such as 10.10.0.0/16")
+    if len(v)>spec.get("max",200): raise ValueError(f"{key} is too long")
+    if spec.get("pattern") and not re.match(spec["pattern"],v): raise ValueError(f"{key} has an invalid format")
+    return v
+
+def get_config_view():
+    p=WORKSPACE/"config.yaml"; exists=p.exists(); cfg=_config() if exists else _template()
+    active=_active_state()
+    return {"exists":exists,"values":{k:_dig(cfg,k) for k in CONFIG_FIELDS},
+            "fields":{k:{x:y for x,y in s.items()} for k,s in CONFIG_FIELDS.items()},
+            "locked":bool(active),"locked_reason":(f"Deployment {active.get('deployment_id')} is active. Footprint parameters are locked until it is cleaned up." if active else "")}
+
+def save_config(values):
+    if not isinstance(values,dict): raise ValueError("values must be an object")
+    p=WORKSPACE/"config.yaml"
+    cfg=_config() if p.exists() else _template()
+    if not cfg: raise ValueError("No configuration template available")
+    original=copy.deepcopy(cfg); active=_active_state(); errors=[]
+    for key,raw in values.items():
+        spec=CONFIG_FIELDS.get(key)
+        if not spec: errors.append(f"{key} is not an editable parameter"); continue
+        try: v=_coerce(key,spec,raw)
+        except ValueError as e: errors.append(str(e)); continue
+        if spec.get("locked") and active and v!=_dig(original,key):
+            errors.append(f"{key} is locked while deployment {active.get('deployment_id')} is active"); continue
+        _put(cfg,key,v)
+    d=(cfg.get("telemetry_integration") or {}).get("dhcp") or {}
+    if d.get("subnet") and d.get("cidr"):
+        try:
+            net=ipaddress.IPv4Network(f"{d['subnet']}/{d['cidr']}",strict=True)
+            for k in ("range_start","range_end"):
+                if d.get(k) and ipaddress.IPv4Address(d[k]) not in net: errors.append(f"DHCP {k.replace('_',' ')} {d[k]} is outside {net}")
+            if d.get("range_start") and d.get("range_end") and ipaddress.IPv4Address(d["range_start"])>ipaddress.IPv4Address(d["range_end"]):
+                errors.append("DHCP range start must not be after range end")
+        except ValueError: errors.append("DHCP subnet/cidr is not a valid network boundary")
+    if errors: raise ValueError("; ".join(errors))
+    secure_workspace(create=True)
+    p.write_text(yaml.safe_dump(cfg,sort_keys=False),encoding="utf-8"); secure_file(p)
+    return get_config_view()
+
+# ---------------------------------------------------------------- post-deployment operations
+TD_SCENARIOS={"normal-dns","blocked-domain","suspicious-domain","high-volume-dns","mixed-workload"}
+QTYPES={"A","AAAA","PTR","TXT","CNAME","MX","SRV","NS","SOA","CAA"}
+DOMAIN_RE=re.compile(r"^(?=.{1,253}$)([A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}\.?$")
+
+def _num(body,key,lo,hi,cast=float):
+    v=body.get(key)
+    if v in (None,""): return None
+    try: v=cast(v)
+    except (TypeError,ValueError): raise ValueError(f"{key} must be a number")
+    if not lo<=v<=hi: raise ValueError(f"{key} must be between {lo} and {hi}")
+    return v
+
+def _traffic_args(body):
+    out=["--all"]
+    for key,flag,lo,hi,cast in (("limit","--limit",1,500,int),("duration","--duration",1,900,float),("rate","--rate",0.1,20,float)):
+        v=_num(body,key,lo,hi,cast)
+        if v is not None: out+=[flag,str(v)]
+    if body.get("dry_run"): out.append("--dry-run")
+    return out
+
+def telemetry_plan(action, body):
+    """Translate a validated browser request into (label, kind, demo-telemetry argv)."""
+    if action=="prepare": return "Prepare Asset Insights inventory + TIDE domains","service",["prepare"]
+    if action=="tide": return "Fetch TIDE threat domains","service",["td","fetch"]
+    if action=="zones":
+        op=body.get("operation","apply")
+        if op not in {"apply","verify","status"}: raise ValueError("zones operation must be apply, verify or status")
+        return f"DNS zones · {op}","service",["zones",op]
+    if action=="ipam":
+        op=body.get("operation","apply")
+        if op not in {"apply","status"}: raise ValueError("ipam operation must be apply or status")
+        return f"DHCP network (IPAM) · {op}","service",["ipam",op]
+    if action=="dns":
+        profile=body.get("profile","normal")
+        if profile not in {"normal","security-demo"}: raise ValueError("profile must be normal or security-demo")
+        args=["dns","run","--profile",profile]
+        qt=[str(q).upper() for q in (body.get("query_types") or [])]
+        if qt:
+            bad=[q for q in qt if q not in QTYPES]
+            if bad: raise ValueError(f"unsupported query types: {', '.join(bad)}")
+            args+=["--query-types",",".join(qt)]
+        doms=[str(x).strip() for x in (body.get("domains") or []) if str(x).strip()]
+        if doms:
+            bad=[x for x in doms if not DOMAIN_RE.match(x)]
+            if bad or len(doms)>50: raise ValueError("domains must be up to 50 valid DNS names")
+            args+=["--domains",",".join(doms)]
+        return "DNS queries","traffic",args+_traffic_args(body)
+    if action=="td":
+        sc=body.get("scenario")
+        if sc not in TD_SCENARIOS: raise ValueError("unknown Threat Defense scenario")
+        return f"Threat Defense · {sc}","traffic",["td","run","--scenario",sc]+_traffic_args(body)
+    if action=="dhcp":
+        count=_num(body,"count",1,200,int) or 5
+        op=body.get("operation","request")
+        if op not in {"discover","request"}: raise ValueError("operation must be discover or request")
+        args=["dhcp","synthetic","--count",str(count),"--operation",op]
+        mp=os.environ.get("INFOBLOX_DEMO_DHCP_MAC_PREFIX","")
+        if re.fullmatch(r"[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}",mp): args+=["--mac-prefix",mp]
+        if body.get("dry_run"): args.append("--dry-run")
+        return f"DHCP · {count} synthetic clients ({op})","traffic",args
+    raise ValueError("unsupported action")
+
+TELEMETRY_ACTIONS={"prepare","tide","zones","ipam","dns","td","dhcp"}
+
+def _data_inventory():
+    def load(p):
+        try: return json.loads(p.read_text())
+        except Exception: return None
+    a=load(WORKSPACE/"state"/"assets.json"); t=load(WORKSPACE/"state"/"tide_domains.json")
+    return {"assets":len((a or {}).get("assets") or {}) if a else None,
+            "tide_domains":len((t or {}).get("domains") or []) if t else None,
+            "tide_fetched_at":(t or {}).get("fetched_at")}
 
 def stop_job():
     global _current
@@ -166,18 +365,22 @@ class H(BaseHTTPRequestHandler):
         n=int(self.headers.get("Content-Length","0") or 0); return json.loads(self.rfile.read(n) or b"{}")
     def do_GET(self):
         path=urlparse(self.path).path
-        if path=="/api/health": return self._json({"ok":True,"bind":"localhost","product":"Infoblox NIOS-XaaS Demo","se_identity":identity()})
+        if path=="/api/health": return self._json({"ok":True,"bind":"localhost","mode":"workspace","product":"Infoblox NIOS-XaaS Demo","se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"workspace":str(WORKSPACE)})
+        if path=="/api/config": return self._json(get_config_view())
         if path=="/api/state":
             local=_active_state(); authed=bool(_session_api_key or os.environ.get("INFOBLOX_API_KEY")); verified=bool(_readiness and (_readiness.get("reconciliation") or {}).get("verified"))
             rec=(_readiness or {}).get("reconciliation") or {"state":"unverified","verified":False,"detail":"Credential/readiness required"}
-            visible=local if authed and verified and rec.get("state") in {"verified","partial"} else None
-            return self._json({"se_identity":identity(),"shared_identity":identity()=="ssm-user","deployment":visible,"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed}})
-        if path=="/" or path=="/index.html": f=STATIC/"index.html"
-        elif path=="/app.js": f=STATIC/"app.js"
-        elif path=="/style.css": f=STATIC/"style.css"
-        else: self.send_error(404); return
-        b=f.read_bytes(); c="text/html" if f.suffix==".html" else "text/javascript" if f.suffix==".js" else "text/css"
-        self.send_response(200); self.send_header("Content-Type",c); self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
+            # A record written by this session's own deploy/cleanup job is trusted for live progress,
+            # even before the next readiness run re-reconciles it against AWS/CSP.
+            fresh=bool(local and _current and _current.get("action") in {"deploy","cleanup"} and local.get("_mtime",0)>=_current["started"]-1)
+            visible=local if authed and ((verified and rec.get("state") in {"verified","partial"}) or fresh) else None
+            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"shared_identity":identity()=="ssm-user","deployment":visible,"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"data":_data_inventory() if visible else None})
+        if path in ("/","/index.html"): path="/index.html"
+        f=(STATIC/path.lstrip("/")).resolve()
+        if STATIC.resolve() not in f.parents or not f.is_file(): self.send_error(404); return
+        types={".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8",".svg":"image/svg+xml"}
+        b=f.read_bytes(); c=types.get(f.suffix,"application/octet-stream")
+        self.send_response(200); self.send_header("Content-Type",c); self.send_header("Cache-Control","no-store"); self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_POST(self):
         path=urlparse(self.path).path
         try:
@@ -189,11 +392,28 @@ class H(BaseHTTPRequestHandler):
                 _session_api_key=key
                 return self._json({"configured":True,"persisted":False})
             if path=="/api/readiness": return self._json(run_readiness())
+            if path=="/api/config":
+                try: return self._json(save_config((self._body() or {}).get("values")))
+                except ValueError as e: return self._json({"error":str(e)},400)
             if path.startswith("/api/run/"):
                 action=path.rsplit("/",1)[1]; body=self._body(); args=[]
-                allowed={"setup","readiness","deploy","status","traffic","cleanup"}
+                allowed={"setup","readiness","deploy","status","traffic","cleanup"}|TELEMETRY_ACTIONS
                 if action not in allowed: return self._json({"error":"unsupported action"},400)
                 if action=="readiness": return self._json(run_readiness(),200)
+                if action in TELEMETRY_ACTIONS or action=="traffic":
+                    st=_active_state()
+                    if not st or st.get("phase")!="ready":
+                        return self._json({"error":"Services and traffic need a DEMO READY deployment. Finish provisioning first."},409)
+                    if not (_session_api_key or os.environ.get("INFOBLOX_API_KEY")):
+                        return self._json({"error":"Enter and validate the Infoblox API key first"},412)
+                if action in TELEMETRY_ACTIONS:
+                    try: label,kind,targs=telemetry_plan(action,body)
+                    except ValueError as e: return self._json({"error":str(e)},400)
+                    return self._json(start_job("telemetry",["--",*targs],label=label,kind=kind),202)
+                if action=="traffic":
+                    if body.get("dry_run"): args.append("--dry-run")
+                    if body.get("skip_dhcp"): args.append("--skip-dhcp")
+                    return self._json(start_job("traffic",args,label="Full customer demo"+(" (dry run)" if body.get("dry_run") else ""),kind="traffic"),202)
                 if action=="deploy":
                     # Backend-authoritative gate: never trust a previous browser readiness result.
                     gate=run_readiness()
@@ -211,7 +431,9 @@ class H(BaseHTTPRequestHandler):
                     st=_active_state(); expected=(st or {}).get("deployment_id")
                     if not expected or body.get("confirm_deployment_id") != expected: return self._json({"error":"cleanup confirmation must exactly match active deployment ID"},400)
                     args += ["--deployment-id", expected]
-                return self._json(start_job(action,args),202)
+                labels={"deploy":("Deploy new NIOS-XaaS" if body.get("new") else "Resume / reconcile deployment")+(" · dry-run plan" if body.get("dry_run") else ""),
+                        "cleanup":"Cleanup deployment","status":"Deployment status check","setup":"Initialize workspace"}
+                return self._json(start_job(action,args,label=labels.get(action),kind="plan" if body.get("dry_run") else action),202)
             self.send_error(404)
         except RuntimeError as e: self._json({"error":str(e)},409)
         except Exception as e: self._json({"error":str(e)},500)
