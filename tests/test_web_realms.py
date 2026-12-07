@@ -105,6 +105,11 @@ class WebBackend(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "locked while deployment demo-1"):
             self.app.save_config({"infoblox.realm": "stage"})
 
+    def test_pinned_runtime_reports_its_portal_before_setup(self):
+        os.environ["INFOBLOX_DEMO_REALM"] = "stage"   # no config.yaml yet (portal container just started)
+        view = self.app._portal_view()
+        self.assertEqual((view["url"], view["pinned"], view["error"]), ("https://stage.csp.infoblox.com", "stage", None))
+
     def test_mismatched_runtime_shows_portal_error(self):
         os.environ["INFOBLOX_DEMO_REALM"] = "stage"
         self.write_cfg(realm="us", base_url="https://csp.infoblox.com")
@@ -154,6 +159,17 @@ class LauncherSetup(unittest.TestCase):
         self.assertEqual(self.launcher()._init_workspace(), 0)
         inf = yaml.safe_load((self.ws / "config.yaml").read_text())["infoblox"]
         self.assertEqual((inf["realm"], inf["base_url"]), ("stage", "https://stage.csp.infoblox.com"))
+
+    def test_web_command_reaches_the_web_cli(self):
+        # Regression: "demo web ..." used to fall through to the telemetry CLI ("invalid choice: 'web'"),
+        # so neither "demo web start" nor portal containers ("demo web foreground") could start the UI.
+        m = self.launcher()
+        seen = []
+        m._web_cli = lambda args: seen.append(args) or 0
+        saved, sys.argv = sys.argv, ["demo", "web", "start", "--port", "18787"]
+        try: self.assertEqual(m.main(), 0)
+        finally: sys.argv = saved
+        self.assertEqual(seen, [["start", "--port", "18787"]])
 
     def test_existing_config_for_another_portal_is_refused_not_rewritten(self):
         os.environ.pop("INFOBLOX_DEMO_REALM", None)

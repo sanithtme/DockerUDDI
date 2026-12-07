@@ -127,8 +127,11 @@ def main() -> int:
     argv = sys.argv[1:]
     if argv and argv[0] in {"setup", "init"}: return _init_workspace()
     if argv and argv[0] == "workspace": print(WORKSPACE); return 0
+    # Browser UI (in-container): demo web start|stop|status|restart|foreground. Portal containers run
+    # "demo web foreground" as their command. The web server performs its own workspace checks.
+    if argv and argv[0] == "web": return _web_cli(argv[1:])
     if not argv or argv == ["--help"] or argv == ["-h"]:
-        print(f"""usage: demo COMMAND [options]\n\nInfoblox NIOS-XaaS Demo Backend MVP\n\nRuntime workspace: {WORKSPACE}\n\nFirst use:\n  demo setup\n  demo workspace\n\nDeployment:\n  demo readiness\n  demo deploy --dry-run --new\n  demo deploy --new\n  demo deploy\n  demo status\n  demo cleanup\n\nTraffic:\n  demo traffic\n"""); return 0
+        print(f"""usage: demo COMMAND [options]\n\nInfoblox NIOS-XaaS Demo Backend MVP\n\nRuntime workspace: {WORKSPACE}\n\nFirst use:\n  demo setup\n  demo workspace\n\nDeployment:\n  demo readiness\n  demo deploy --dry-run --new\n  demo deploy --new\n  demo deploy\n  demo status\n  demo cleanup          (disabled in this release)\n\nTraffic:\n  demo traffic\n\nBrowser UI (reach through SSM port forwarding):\n  demo web start | stop | status | restart\n"""); return 0
     try: secure_workspace(create=False)
     except RuntimeError as e: print(f"ERROR: {e}", file=sys.stderr); return 2
     if not WORKSPACE.exists(): print("ERROR: User workspace does not exist. Run: demo setup", file=sys.stderr); return 2

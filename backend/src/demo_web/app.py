@@ -30,7 +30,9 @@ def _portal_view(cfg=None):
     cfg=_config() if cfg is None else cfg
     try: pinned=pinned_realm()
     except RuntimeError as e: return {"realm":None,"label":"Invalid","url":None,"pinned":None,"error":str(e)}
-    try: view=describe(check_runtime(cfg.get("infoblox") or {})); view["error"]=None
+    try:
+        # Before "demo setup" writes config.yaml, a pinned runtime is already bound to its realm.
+        view=describe(REALMS[pinned] if pinned and not cfg.get("infoblox") else check_runtime(cfg.get("infoblox") or {})); view["error"]=None
     except RuntimeError as e: view={"realm":None,"label":"Invalid","url":None,"error":str(e)}
     view["pinned"]=pinned
     return view
