@@ -18,7 +18,7 @@ INSTALL_STEPS=[
     ('docker','Docker daemon accessible','docker info'),
     ('runtime','Isolated runtime directory ready','mkdir -m 700 <users-root>/<workspace>'),
     ('image','Demo image current','docker build (only when missing or the source changed)'),
-    ('container','Isolated container started','docker run --network host --user <uid:gid> --cap-drop ALL --cap-add NET_RAW -e INFOBLOX_DEMO_REALM=<realm>'),
+    ('container','Isolated container started','docker run --network host --user <uid:gid> --cap-drop ALL --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e INFOBLOX_DEMO_REALM=<realm>'),
     ('health','Backend API healthy','GET /api/health inside the container'),
     ('setup','Demo workspace initialized','demo setup (creates config.yaml for the selected Infoblox realm)'),
 ]

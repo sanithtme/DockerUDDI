@@ -86,6 +86,7 @@ const ENT_META = {
   'DHCP / IPAM': { ico: 'plug', api: 'GET /api/ddi/v1/ipam/ip_space', desc: 'IP spaces, subnets and ranges' },
   'Asset Insights': { ico: 'users', api: 'POST /api/v1/assets/search', desc: 'Discovered device inventory' },
   'TIDE': { ico: 'bug', api: 'GET /tide/api/data/threats/state', desc: 'Active threat intelligence indicators' },
+  'Traffic helpers': { ico: 'plug', api: 'dras (UDP 67) · ibdemo-dnssend (raw socket) — no packets sent', desc: 'Capability-scoped DHCP and spoof-DNS senders' },
   'AWS deployment access': { ico: 'server', api: 'demo readiness → IAM role, shared VPC, security policy', desc: 'Controller IAM role and AWS APIs' },
 };
 const PHASES = [
@@ -402,7 +403,7 @@ function renderAccess(x) {
       <div class="stat ${r.traffic_verified ? 'ok' : 'warn'}"><div class="k">Traffic APIs</div><div class="v">${okc(trf)}<small> / ${trf.length}</small></div></div>
       <div class="stat"><div class="k">Checked</div><div class="v" style="font-size:17px">${t.toLocaleTimeString()}</div></div></div>`;
   }
-  if (!r) { pill.className = 'pill'; pill.textContent = 'Not checked'; setHTML($('#entGrid'), Object.entries(ENT_META).map(([n, m]) => entCard({ name: n, ok: null, detail: m.desc, scope: ['Asset Insights', 'TIDE'].includes(n) ? 'traffic' : 'deployment' })).join('')); }
+  if (!r) { pill.className = 'pill'; pill.textContent = 'Not checked'; setHTML($('#entGrid'), Object.entries(ENT_META).map(([n, m]) => entCard({ name: n, ok: null, detail: m.desc, scope: ['Asset Insights', 'TIDE', 'Traffic helpers'].includes(n) ? 'traffic' : 'deployment' })).join('')); }
   else {
     pill.className = `pill ${r.deployment_ready ? 'ok' : 'bad'}`;
     pill.textContent = r.deployment_ready ? (r.traffic_ready ? 'Deploy + traffic ready' : 'Deploy ready') : 'Deployment blocked';

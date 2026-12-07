@@ -21,7 +21,7 @@ demo-workspace create alice --customer "Contoso"
 
 Each SE gets a deterministic container name, persistent directory under `/var/lib/infoblox-nios-xaas-demo/users/<name>`, and unique localhost port. The launcher publishes only on `127.0.0.1`.
 
-The default container drops all Linux capabilities and adds only `NET_RAW`. It does not use `--privileged`. If native synthetic DHCP proves to require `NET_ADMIN` in your environment, add it only after validation; do not grant unrestricted privileged mode.
+The container drops all Linux capabilities and adds only `NET_RAW` and `NET_BIND_SERVICE`. It does not use `--privileged`. The backend runs as a non-root uid, so it gets no effective capabilities itself. Only two binaries with file capabilities can use them: `dras` (DHCP, binds UDP 67) and `ibdemo-dnssend` (spoof-mode DNS; drops its capability after opening one raw socket). Do not grant `NET_ADMIN` or privileged mode.
 
 ## Isolation
 

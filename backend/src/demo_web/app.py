@@ -181,6 +181,14 @@ def run_readiness():
             checks.append(_check(name,scope,ok,detail,f"Verify {name} entitlement/API access for this tenant"))
     else:
         for name,scope,*_ in probes: checks.append(_check(name,scope,None,"Not checked because authentication failed","Validate Infoblox authentication first"))
+    # Raw-socket / UDP 67 helpers (no packets sent). Traffic scope: a gap here does not block deployment.
+    try:
+        import traffic_helpers
+        h_ok,h_detail=traffic_helpers.check()
+    except Exception as e:
+        h_ok,h_detail=False,f"helper check failed: {e}"
+    checks.append(_check("Traffic helpers","traffic",h_ok,"Available: "+h_detail if h_ok else h_detail,
+                         "Rebuild the demo image and recreate the runtime with --cap-add NET_RAW --cap-add NET_BIND_SERVICE"))
     # AWS/control-plane probe remains read-only/validation oriented through the existing doctor path.
     control_ok=False; detail="Not tested"
     try:

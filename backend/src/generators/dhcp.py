@@ -269,12 +269,14 @@ class DRADHCPProvider(DHCPProvider):
         base.output_excerpt = out.strip()[-600:]
         low = out.lower()
         acks = _ACKS.search(out)
-        if proc.returncode != 0:
+        if "no replies received" in low:   # dras also exits 1 here; the reason is more useful than the code
+            base.message = "no replies received from DHCP server"
+        elif "must be run as root" in low:
+            base.message = f"exit code {proc.returncode} (dras lacks privileges: {out.strip().splitlines()[-1].strip()})"
+        elif proc.returncode != 0:
             base.message = f"exit code {proc.returncode}"
             if "password is required" in low or "a terminal is required" in low:
                 base.message += " (sudo needs a password: configure passwordless sudo for dras)"
-        elif "no replies received" in low:
-            base.message = "no replies received from DHCP server"
         elif acks and int(acks.group(1)) == 0 and op != "discover":
             base.message = "server sent no ACK"
         else:
@@ -327,7 +329,7 @@ class DRADHCPProvider(DHCPProvider):
         if not self.dry_run:
             self.lease_dir.mkdir(parents=True, exist_ok=True)
             lease_file.write_text(f"{asset.mac} {ip}\n")  # documented '<MAC> <IP>' format
-        cmd = self._argv(self.cfg.renew_binary) + ["-f", str(lease_file), "-w", "renew"] + self.cfg.extra_args
+        cmd = self._argv(self.cfg.renew_binary) + ["-f", str(lease_file), "-w"] + self.cfg.extra_args  # -w takes no value
         if self.cfg.verbose:
             cmd.append("-v")
         res, _ = self._exec(asset, "renew", cmd)

@@ -136,10 +136,12 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
     range_end = dhcp.get("range_end")
     if server:
         relay = dhcp.get("relay_agent_ip") or local_ipv4()
+        # "auto" uses the image's capability-scoped dras (binds UDP 67 without root) and falls back to the
+        # built-in relay client, which needs root, when dras is not installed.
         cfg["dhcp"] = {
-            "provider": "native", "server": server, "port": int(dhcp.get("port", 67)),
+            "provider": dhcp.get("provider", "auto"), "server": server, "port": int(dhcp.get("port", 67)),
             "delay_between": float(dhcp.get("delay_between", 0.5)),
-            "dra": {"relay_agent_ip": relay, "lease_dir": "state/dhcp", "send_hostname": True,
+            "dra": {"relay_agent_ip": relay, "lease_dir": "state/dhcp", "send_hostname": True, "use_sudo": False,
                     "timeout": int(dhcp.get("timeout", 30)), "verbose": bool(dhcp.get("verbose", True))},
         }
         if subnet and range_start and range_end:

@@ -65,12 +65,12 @@ New in 1.3.0:
 
 ## Validation performed
 
-- Full offline suite on Linux (WSL Ubuntu, Python 3.12): **329 passed, 0 failed**. That includes 49 lifecycle/realm/edns tests and 14 new web-layer tests (`tests/test_web_realms.py`).
+- Full offline suite on Linux (WSL Ubuntu, Python 3.12): **340 passed, 0 failed**. That includes 49 lifecycle/realm/edns tests, 14 new web-layer tests (`tests/test_web_realms.py`) and 11 helper tests (`tests/test_traffic_helpers.py`). The helper tests compile the real `ibdemo-dnssend` and verify its packets and checksums with scapy.
 - Python compile of all changed modules, `bash -n` on the installer and sync script, `node --check` on the UI and preview script.
 - Wheel build from a clean copy, with contents verified.
 - **Docker image built and run in WSL** (Docker Engine 29.1.3, Ubuntu 24.04), with no API key and no AWS or Infoblox calls:
   - **Image:** 331 MB. Contains only `backend/`, `config/`, `data/`, `vendor/` and `requirements.txt`: no `.git`, state, secrets, keys or local config.
-  - **Installer:** the real `./install-demo.sh`, run as a non-root user with realm EU, passed every preflight. The container runs as uid 1000, host network, `--cap-drop ALL --cap-add NET_RAW`, not privileged. The workspace is 0700, `config.yaml` is 0600 and contains `realm: eu` with `https://csp.eu.infoblox.com`.
+  - **Installer:** the real `./install-demo.sh`, run as a non-root user with realm EU, passed every preflight. The container runs as uid 1000, host network, `--cap-drop ALL` plus only the helper capabilities (see below), not privileged. The workspace is 0700, `config.yaml` is 0600 and contains `realm: eu` with `https://csp.eu.infoblox.com`.
   - **CLI:** `demo status` works. `demo readiness` without a key gives a clean error (exit 2). A config switched to another realm is refused. `demo cleanup` refuses and leaves the checkpoint byte-for-byte unchanged. `demo deploy` against a checkpoint from another realm is refused before any AWS call.
   - **Browser UI:** `demo web start` binds `127.0.0.1` only. It reports the pinned realm, answers 409 to cleanup and 400 to a realm change, and serves the realm selector.
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
@@ -81,19 +81,39 @@ New in 1.3.0:
 - **`demo web` never reached the web server.** The launcher defined the browser-UI commands but never routed `web` to them; this dates back to the first MVP commit. `demo web start` therefore failed with "invalid choice: 'web'", and portal-created containers (command `demo web foreground`) could not start. It is now routed, the help text lists it, and a regression test covers it.
 - **Portal containers briefly reported an invalid portal.** Before `demo setup` writes `config.yaml`, `/api/health` compared the pinned realm with the template's US default. A pinned runtime now reports its own portal from the start.
 
-## Known issue: traffic needs capabilities the container does not have
+## Raw-socket and DHCP traffic in containers: capability-scoped helpers
 
-Docker's `--cap-add NET_RAW` only adds the capability to the bounding set. A non-root process (`--user uid:gid`) gets **no effective capabilities** (`CapEff=0`, measured in the container). Inside a runtime, as uid 1000:
+**The problem, found in the Docker test:** Docker's `--cap-add NET_RAW` only adds the capability to the bounding set. A non-root process (`--user uid:gid`) gets **no effective capabilities** (`CapEff=0`). Inside a runtime, raw sockets (DNS `spoof` mode, the default) and binding UDP 67 (DHCP relay) therefore failed.
 
-| Operation | Result | Affects |
-|---|---|---|
-| Raw socket (`AF_PACKET`, `AF_INET`/`SOCK_RAW`) | Operation not permitted | DNS `spoof` source mode (the default), which sends through scapy |
-| Bind UDP 67 | Permission denied (`ip_unprivileged_port_start=1024`; `NET_BIND_SERVICE` dropped) | Native DHCP relay |
+**The fix:** the backend stays a non-root process with no capabilities. Two small binaries in the image carry file capabilities, and the container's bounding set now allows them (`--cap-drop ALL --cap-add NET_RAW --cap-add NET_BIND_SERVICE`, in both the installer and portal containers):
 
-Expect DNS spoof mode and native DHCP traffic to fail in containers on the controller until this is resolved. The controller uses the same container settings, but this has not been confirmed there. The options under consideration are:
-- **File capabilities on the image's Python interpreter.** This also needs `--cap-add NET_BIND_SERVICE`, and every Python process in the container would get the capabilities.
-- **A small dedicated helper with only those capabilities,** for example the vendored `dras` tool.
-- **Defaulting to `edns` or `direct` source mode** and treating native DHCP as unsupported in containers for now.
+| Helper | File capability | Used for | Restrictions |
+|---|---|---|---|
+| `dras` (vendored Infoblox DHCP Relay Agent Simulator) | `cap_net_bind_service,cap_net_raw` | DHCP DORA, binding UDP 67 | Patched to run as non-root only when it holds the capability its mode needs |
+| `ibdemo-dnssend` (new, `helpers/ibdemo-dnssend/`) | `cap_net_raw` | DNS `spoof` mode | See below |
+
+`ibdemo-dnssend` is deliberately narrow:
+- It opens one raw socket, then **drops all capabilities and sets no-new-privileges** before reading any input.
+- It builds each query itself from (source IP, query type, name). Callers cannot supply raw bytes, ports or protocols.
+- It sends only to UDP 53, and only between private IPv4 addresses (10/8, 172.16/12, 192.168/16, 100.64/10).
+- It has a hard ceiling of 1,000 packets/s, above Python's 200 qps safety limit.
+
+**Python wiring:**
+- `SpoofResolver` uses the helper, keeping one process per run, and falls back to scapy only when the helper is not installed (for example, on a host run as root).
+- DHCP uses `dras` when installed: the unified config now sets `provider: auto` with `use_sudo: false`, and `demo dhcp synthetic` prefers `dras`. The built-in relay client remains the fallback.
+- The Python `dras` provider's renew command is fixed (`-w` takes no value in the vendored source), and a "no replies" result is now reported as such rather than as exit code 1.
+
+**Readiness:** step 2 gains a **Traffic helpers** check (traffic scope). It decodes `dras`'s file capability, checks the container's bounding set, and starts the DNS helper until READY. No packets are sent.
+
+**Build:** a build stage compiles both helpers, so the runtime image has no compiler. `dras` also needed an include fix to build against Linux 5.2+ headers (`SIOCGSTAMP`). The image is 332 MB.
+
+**Tested end to end in WSL**, on a throwaway dummy interface (no packet left the VM), inside a real non-root runtime:
+- The backend process had `CapEff=0`.
+- Spoofed queries were captured on the wire with `tcpdump` (`10.40.0.150 > 10.99.99.53.53: A? www.example.com`, plus TXT and AAAA via the Python resolver). A public source address was refused.
+- After READY the helper showed `CapPrm=0 CapEff=0 NoNewPrivs=1`.
+- `dras` completed a full DORA against a fake DHCP server on UDP 67, and the Python `dras` provider obtained 2/2 leases.
+
+**Not tested:** these helpers on the Amazon Linux controller, or against a real NIOS-XaaS DHCP/DNS service.
 
 ## Outstanding (unchanged)
 

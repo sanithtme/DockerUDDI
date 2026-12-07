@@ -67,7 +67,7 @@ def image_exists()->bool:
 
 
 SOURCE_LABEL='infoblox.demo.source'
-SOURCE_PARTS=('backend','config','data','vendor','requirements.txt','Dockerfile','pyproject.toml','.dockerignore')
+SOURCE_PARTS=('backend','config','data','vendor','helpers','requirements.txt','Dockerfile','pyproject.toml','.dockerignore')
 
 
 def source_fingerprint()->str:
@@ -103,6 +103,9 @@ def ensure_image():
     subprocess.run(build_command(),check=True)
 
 
+CAPS=('NET_RAW','NET_BIND_SERVICE')   # bounding set for the capability-scoped traffic helpers
+
+
 def runtime_user():
     """Numeric uid:gid of the portal account. Containers run as this identity so they can write the
     0700 workspace directory without DAC capabilities (same model as install-demo.sh)."""
@@ -111,11 +114,13 @@ def runtime_user():
 
 def docker_args(r):
     # Mirrors install-demo.sh: host networking (instance-role/IMDS access and the DHCP relay path),
-    # numeric UID/GID with HOME=/workspace, all capabilities dropped except NET_RAW, never privileged.
+    # numeric UID/GID with HOME=/workspace, all capabilities dropped except NET_RAW and NET_BIND_SERVICE,
+    # never privileged. The non-root process itself gets no effective capabilities; the bounding set only
+    # lets the image's file-capability helpers (dras, ibdemo-dnssend) use them.
     # The per-workspace web UI binds to 127.0.0.1:<port> on the host itself.
     return ['docker','run','-d','--name',r['container'],'--restart','unless-stopped','--network','host',
             '--user',runtime_user(),'-e','HOME=/workspace',
-            '--cap-drop','ALL','--cap-add','NET_RAW',
+            '--cap-drop','ALL',*[x for c in CAPS for x in ('--cap-add',c)],
             '-v',f"{r['path']}:/workspace",'-e','PYTHONUNBUFFERED=1',
             '-e','INFOBLOX_DEMO_WORKSPACE=/workspace','-e',f"INFOBLOX_DEMO_OWNER={r['workspace']}",
             '-e',f"INFOBLOX_DEMO_CUSTOMER={r['customer']}",'-e',f"INFOBLOX_DEMO_RUNTIME_ID={r['workspace']}",
@@ -126,14 +131,17 @@ def docker_args(r):
 
 def container_drift(r):
     """Reasons an existing container no longer matches docker_args() (empty list = up to date)."""
-    x=subprocess.run(['docker','inspect','-f','{{.HostConfig.NetworkMode}}|{{.Config.User}}|{{.Image}}|{{range .Config.Env}}{{println .}}{{end}}',r['container']],text=True,capture_output=True)
+    x=subprocess.run(['docker','inspect','-f','{{.HostConfig.NetworkMode}}|{{.Config.User}}|{{.Image}}|{{join .HostConfig.CapAdd ","}}|{{range .Config.Env}}{{println .}}{{end}}',r['container']],text=True,capture_output=True)
     if x.returncode!=0: return []
-    net,user,img,env=(x.stdout.strip().split('|',3)+['','','',''])[:4]
+    net,user,img,caps,env=(x.stdout.strip().split('|',4)+['','','','',''])[:5]
+    have={c.strip().upper().removeprefix('CAP_') for c in caps.split(',') if c.strip()}
     want=subprocess.run(['docker','image','inspect','-f','{{.Id}}',IMAGE],text=True,capture_output=True).stdout.strip()
     out=[]
     if net!='host': out.append(f'network mode {net or "default"} (expected host)')
     if user!=runtime_user(): out.append(f'user {user or "root"} (expected {runtime_user()})')
     if want and img and img!=want: out.append('built from an older image')
+    missing=[c for c in CAPS if c not in have]
+    if missing: out.append(f"missing capability {', '.join(missing)} for the traffic helpers")
     if r.get('realm') and f"{REALM_ENV}={r['realm']}" not in env.splitlines(): out.append(f"realm not pinned to {LABELS[r['realm']]}")
     return out
 

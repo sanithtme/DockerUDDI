@@ -45,6 +45,7 @@
     ['NIOS-XaaS', 'deployment', true, 'Available'], ['Threat Defense', 'deployment', true, 'Available'], ['DNS', 'deployment', true, 'Available'],
     ['DHCP / IPAM', 'deployment', true, 'Available'], ['Asset Insights', 'traffic', true, 'Available'],
     ['TIDE', 'traffic', false, "HTTP 403: access denied - the key's role, tenant access or entitlement does not allow this API"],
+    ['Traffic helpers', 'traffic', true, 'Available: dras (DHCP) ok; ibdemo-dnssend (DNS spoof) ok'],
     ['AWS deployment access', 'deployment', true, 'Available'],
   ].map(([name, scope, ok, detail]) => ({ name, scope, ok, detail, action: `Verify ${name} entitlement/API access for this tenant` }));
   const readiness = () => ({ checked_at: now(), deployment_ready: true, traffic_ready: false, traffic_verified: false, checks: checks(),
@@ -152,7 +153,7 @@
   function portalInstall(body) {
     const steps = [['docker', 'Docker daemon accessible', 'docker info', 'Docker 25.0.14'], ['runtime', 'Isolated runtime directory ready', 'mkdir -m 700 <users-root>/<workspace>', '/var/lib/infoblox-nios-xaas-demo/users/' + body.workspace],
       ['image', 'Demo image current', 'docker build (only when missing or the source changed)', 'infoblox-nios-xaas-demo:2.2.0 is current'],
-      ['container', 'Isolated container started', 'docker run --network host --user <uid:gid> --cap-drop ALL --cap-add NET_RAW -e INFOBLOX_DEMO_REALM=<realm>', 'Started infoblox-demo-' + body.workspace + ' on 127.0.0.1:18412'],
+      ['container', 'Isolated container started', 'docker run --network host --user <uid:gid> --cap-drop ALL --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e INFOBLOX_DEMO_REALM=<realm>', 'Started infoblox-demo-' + body.workspace + ' on 127.0.0.1:18412'],
       ['health', 'Backend API healthy', 'GET /api/health inside the container', 'Healthy · identity ' + body.workspace], ['setup', 'Demo workspace initialized', 'demo setup (creates config.yaml for the selected Infoblox realm)', 'Workspace and config.yaml ready · ' + ((REALMS.find(r => r.realm === body.realm) || {}).label || 'US') + ' portal']];
     M.install = { workspace: body.workspace, customer: body.customer, realm: body.realm, started: now(), steps, done: false };
     return installView();
@@ -174,7 +175,7 @@
       ? { ok: true, mode: 'workspace-manager', product: 'Infoblox NIOS-XaaS Demo', realms: REALMS, install_steps: [
           { key: 'docker', label: 'Docker daemon accessible', command: 'docker info' }, { key: 'runtime', label: 'Isolated runtime directory ready', command: 'mkdir -m 700 <users-root>/<workspace>' },
           { key: 'image', label: 'Demo image current', command: 'docker build (only when missing or the source changed)' },
-          { key: 'container', label: 'Isolated container started', command: 'docker run --network host --user <uid:gid> --cap-drop ALL --cap-add NET_RAW -e INFOBLOX_DEMO_REALM=<realm>' },
+          { key: 'container', label: 'Isolated container started', command: 'docker run --network host --user <uid:gid> --cap-drop ALL --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e INFOBLOX_DEMO_REALM=<realm>' },
           { key: 'health', label: 'Backend API healthy', command: 'GET /api/health inside the container' }, { key: 'setup', label: 'Demo workspace initialized', command: 'demo setup (creates config.yaml for the selected Infoblox realm)' }] }
       : { ok: true, mode: 'workspace', product: 'Infoblox NIOS-XaaS Demo', se_identity: 'sanith', customer: 'ACME Bank', workspace: '/workspace', portal: PORTAL, realms: REALMS };
     if (M.portal) {

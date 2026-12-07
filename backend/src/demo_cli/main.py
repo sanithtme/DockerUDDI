@@ -6,6 +6,7 @@ import os, hashlib
 import ipaddress
 import json
 import logging
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -15,7 +16,7 @@ from asset_discovery import AssetInsightsClient, IPPolicy, dedupe_assets, normal
 from demo_core.config import Config, load_config
 from demo_core.errors import ConfigError, DemoError
 from demo_core.models import Asset
-from generators.dhcp import OPERATIONS, NativeDHCPProvider, build_dhcp_provider, run_dhcp_operation
+from generators.dhcp import OPERATIONS, DRADHCPProvider, NativeDHCPProvider, build_dhcp_provider, run_dhcp_operation
 from generators.dns import DNSTrafficGenerator, RunSummary, edns_options_for, expand_ip_streams
 from generators.domains import StaticDomainSelector, parse_domain_entries
 from ddi_zones import DdiApiError, IpamManager, ZoneManager
@@ -424,9 +425,11 @@ def cmd_dhcp_synthetic(cfg: Config, args: argparse.Namespace) -> int:
         "clients": [{"asset_id": a.asset_id, "hostname": a.hostname, "mac": a.mac} for a in clients]
     }, indent=2) + "\n")
 
-    # Force the built-in implementation: synthetic mode must not depend on dras being installed.
-    provider = NativeDHCPProvider(cfg.dhcp.server, cfg.dhcp.dra, cfg.dhcp.native,
-                                  cfg.dhcp.port, dry_run=args.dry_run)
+    # Prefer the image's capability-scoped dras (binds UDP 67 without root); synthetic mode still works
+    # without it through the built-in relay client (which needs root to bind UDP 67).
+    use_dras = cfg.dhcp.provider in ("auto", "dra") and shutil.which(cfg.dhcp.dra.binary) is not None
+    provider = (DRADHCPProvider(cfg.dhcp.server, cfg.dhcp.dra, cfg.dhcp.port, dry_run=args.dry_run) if use_dras else
+                NativeDHCPProvider(cfg.dhcp.server, cfg.dhcp.dra, cfg.dhcp.native, cfg.dhcp.port, dry_run=args.dry_run))
     results = run_dhcp_operation(provider, args.dhcp_operation, clients,
                                  0.0 if args.dry_run else cfg.dhcp.delay_between)
     ledger = ledger_for(cfg)
@@ -439,7 +442,8 @@ def cmd_dhcp_synthetic(cfg: Config, args: argparse.Namespace) -> int:
     if args.dry_run:
         text += "\nDRY RUN: no DHCP packets were sent."
     else:
-        text += "\nProvider: built-in native relay-style DHCP (no DRAS dependency)."
+        text += ("\nProvider: dras (capability-scoped DHCP relay simulator)." if use_dras else
+                 "\nProvider: built-in native relay-style DHCP (dras not installed).")
     _out([r.to_dict() for r in results], text)
     return 0 if all(r.ok for r in results) else 3
 

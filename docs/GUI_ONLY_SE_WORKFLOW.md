@@ -38,7 +38,7 @@ The typed workspace name is an isolation selector, not proof of identity. SSM co
 - independent in-memory Infoblox credential session
 - independent deployment state, locks, logs and reports
 
-Containers use `--cap-drop ALL --cap-add NET_RAW` by default and are not privileged.
+Containers use `--cap-drop ALL --cap-add NET_RAW --cap-add NET_BIND_SERVICE` and are not privileged. The backend process holds no capabilities; only the `dras` and `ibdemo-dnssend` helpers (file capabilities) can open UDP 67 or a raw socket.
 
 ## Backend API split
 

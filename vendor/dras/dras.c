@@ -1,4 +1,20 @@
 #include "dras.h"
+#ifdef __linux__
+#include <linux/capability.h>
+#include <sys/syscall.h>
+
+/* Infoblox demo patch: let a non-root runtime (container --user uid:gid) run dras when the binary
+ * carries file capabilities. UDP relay mode binds the DHCP server port (67) and needs
+ * CAP_NET_BIND_SERVICE; -I raw mode needs CAP_NET_RAW. Root keeps working as before. */
+static int have_effective_cap(int cap) {
+    struct __user_cap_header_struct hdr = { _LINUX_CAPABILITY_VERSION_3, 0 };
+    struct __user_cap_data_struct data[2];
+    memset(data, 0, sizeof(data));
+    if (syscall(SYS_capget, &hdr, data) != 0)
+        return 0;
+    return (data[cap / 32].effective >> (cap % 32)) & 1;
+}
+#endif
 
 
 int main(int argc, char **argv) {
@@ -10,10 +26,21 @@ int main(int argc, char **argv) {
     gettimeofday(&start_time, NULL);
     parse_args(argc, argv);
 #ifndef __CYGWIN__
+#ifdef __linux__
+    if (geteuid() != 0) {
+        int need = ifname ? CAP_NET_RAW : (server_port < 1024 ? CAP_NET_BIND_SERVICE : -1);
+        if (need >= 0 && !have_effective_cap(need)) {
+            fprintf(stderr, "\n\tThis program must be run as root or hold %s\n",
+                    need == CAP_NET_RAW ? "CAP_NET_RAW (-I raw mode)" : "CAP_NET_BIND_SERVICE (UDP relay mode)");
+            exit(1);
+        }
+    }
+#else
     if (getuid()) {
         fprintf(stderr, "\n\tThis program must be run as root\n");
         exit(1);
     }
+#endif
 #endif
     pid = getpid();
     srand(pid + time(NULL));

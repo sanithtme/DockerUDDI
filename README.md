@@ -89,6 +89,12 @@ After editing `frontend/static/`, run `./scripts/sync_frontend.sh` and `python s
 
 ## Security
 
+The runtime runs as a non-root user with no effective capabilities. Raw-socket and UDP 67 traffic goes only through two binaries with file capabilities:
+- `dras`: DHCP.
+- `ibdemo-dnssend`: spoof-mode DNS. It drops its capability after opening one socket, and sends only UDP 53 between private addresses.
+
+The container adds just `NET_RAW` and `NET_BIND_SERVICE` to its bounding set.
+
 Typed SE names are labels, not authentication. The shared SSM user, Docker access, host networking and the instance role do not give strong tenant isolation, so do not expose the controller to mutually untrusted users. Never put credentials in Git, the image build context, config or logs. CSP error messages omit response bodies.
 
 ## Repository layout
@@ -96,6 +102,8 @@ Typed SE names are labels, not authentication. The shared SSM user, Docker acces
 ```text
 backend/        deployment engine, traffic/telemetry, web backends
 frontend/       Demo Center UI (synced into backend/src/*/static) + offline preview
+helpers/        ibdemo-dnssend (capability-scoped spoof-DNS sender, built into the image)
+vendor/dras/    Infoblox DHCP Relay Agent Simulator (built into the image with file capabilities)
 config/         configuration templates
 tests/          offline tests with fake AWS/CSP/DHCP
 install-demo.sh, Dockerfile, requirements*.txt

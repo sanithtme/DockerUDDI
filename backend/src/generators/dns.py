@@ -4,8 +4,10 @@ Generates A / AAAA / PTR / TXT queries per discovered asset against the configur
 
 Source-address attribution (important for the demo story)
 ---------------------------------------------------------
-Infoblox attributes DNS activity to the *source IP of the query*. This tool never spoofs
-packets. Two honest modes exist:
+Infoblox attributes DNS activity to the *source IP of the query*. ``spoof`` mode (authorized lab
+only, the unified demo default) puts the asset IPv4 in the IP header via the ``ibdemo-dnssend``
+helper, or Scapy when run as root without it; ``edns`` carries the asset IP in an EDNS option.
+The other modes never alter the source address:
 
 * ``direct`` (default): queries leave from the generator host. Portal activity is attributed
   to the generator's IP; the asset context is carried in the demo report only.
@@ -15,9 +17,13 @@ packets. Two honest modes exist:
 """
 from __future__ import annotations
 
+import atexit
 import ipaddress
 import logging
+import os
 import random
+import shutil
+import subprocess
 import threading
 import time
 from collections import Counter
@@ -200,11 +206,82 @@ class NetworkResolver:
                                    edns_options=edns)
 
 
+DNSSEND_HELPER = "ibdemo-dnssend"
+
+
+def find_dnssend_helper() -> str | None:
+    """Path of the capability-scoped spoof helper (override with INFOBLOX_DEMO_DNSSEND), or None."""
+    return shutil.which(os.environ.get("INFOBLOX_DEMO_DNSSEND") or DNSSEND_HELPER)
+
+
 class SpoofResolver:
-    """Send-only Scapy resolver for an authorized lab. No EDNS/ECS and no reply is expected."""
+    """Send-only resolver that puts the asset IPv4 in the IP source field (authorized lab only).
+
+    Inside the demo container the runtime has no capabilities, so packets go through the
+    ``ibdemo-dnssend`` helper (file capability cap_net_raw, drops it after opening its socket, sends
+    only UDP/53 between private addresses). Without the helper (e.g. a host run as root) Scapy is used.
+    No EDNS/ECS and no reply is expected.
+    """
+
+    def __init__(self, helper: str | None = None, use_helper: bool = True):
+        self._helper = (helper or find_dnssend_helper()) if use_helper else None
+        self._procs: dict[str, subprocess.Popen] = {}
+        self._failed: dict[str, str] = {}
+        self._lock = threading.Lock()
+        atexit.register(self.close)
+
+    @property
+    def via(self) -> str:
+        return "helper" if self._helper else "scapy"
+
+    def close(self) -> None:
+        with self._lock:
+            for p in self._procs.values():
+                try:
+                    p.stdin.close()
+                    p.wait(timeout=2)
+                except Exception:
+                    p.kill()
+            self._procs.clear()
+
+    def _proc(self, server: str) -> subprocess.Popen:
+        p = self._procs.get(server)
+        if p and p.poll() is None:
+            return p
+        if server in self._failed:
+            raise RuntimeError(self._failed[server])
+        p = subprocess.Popen([self._helper, "--server", server], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        first = (p.stdout.readline() or "").strip()
+        if first != "READY":
+            p.kill()
+            self._failed[server] = f"{DNSSEND_HELPER}: {first.removeprefix('ERR ') or 'exited without READY'}"
+            raise RuntimeError(self._failed[server])
+        self._procs[server] = p
+        return p
+
+    def _via_helper(self, name: str, qtype: str, asset: Asset, s: DNSRunSettings) -> dnswire.QueryResult:
+        if s.port != 53:
+            return dnswire.QueryResult(name, qtype, ok=False, error=f"{DNSSEND_HELPER} only sends to UDP 53")
+        started = time.monotonic()
+        try:
+            with self._lock:
+                p = self._proc(s.server)
+                p.stdin.write(f"{asset.ip} {qtype} {name}\n")
+                p.stdin.flush()
+                reply = (p.stdout.readline() or "").strip()
+        except (OSError, RuntimeError) as exc:
+            return dnswire.QueryResult(name, qtype, ok=False, error=f"spoof send failed: {exc}")
+        if reply == "OK":
+            return dnswire.QueryResult(name, qtype, ok=True, rcode=0, latency_ms=(time.monotonic()-started)*1000)
+        return dnswire.QueryResult(name, qtype, ok=False,
+                                   error=f"spoof send failed: {reply.removeprefix('ERR ') or 'helper exited'}")
+
     def __call__(self, name: str, qtype: str, asset: Asset, s: DNSRunSettings) -> dnswire.QueryResult:
         if not asset.ip or ":" in asset.ip:
             return dnswire.QueryResult(name, qtype, ok=False, error="spoof mode currently requires IPv4")
+        if self._helper:
+            return self._via_helper(name, qtype, asset, s)
         try:
             from scapy.all import DNS, DNSQR, IP, UDP, RandShort, send
             started = time.monotonic()
@@ -266,7 +343,11 @@ class DNSTrafficGenerator:
         resolver = self._resolver or (DryRunResolver() if settings.dry_run else
                                       SpoofResolver() if settings.source_mode == "spoof" else
                                       NetworkResolver(random.Random(settings.seed)))
-        return resolver(name, qtype, asset, settings)
+        try:
+            return resolver(name, qtype, asset, settings)
+        finally:
+            if resolver is not self._resolver and isinstance(resolver, SpoofResolver):
+                resolver.close()
 
     # ------------------------------------------------------------------ run
     def run(
@@ -320,7 +401,8 @@ class DNSTrafficGenerator:
         if settings.source_mode == "direct":
             summary.notes.append("source_mode=direct: portal activity is attributed to the generator host IP, not the asset IPs")
         if settings.source_mode == "spoof":
-            summary.notes.append("source_mode=spoof: Scapy puts the asset IPv4 directly in the IP header; send-only, no EDNS/ECS, authorized lab only")
+            via = (f"the {DNSSEND_HELPER} helper" if find_dnssend_helper() else "Scapy") if not settings.dry_run else "the send helper"
+            summary.notes.append(f"source_mode=spoof: {via} puts the asset IPv4 directly in the IP header; send-only, no EDNS/ECS, authorized lab only")
 
         rng = random.Random(settings.seed)
         qtypes = [q for q in settings.query_types if q in dnswire.QTYPES]
@@ -360,6 +442,8 @@ class DNSTrafficGenerator:
                 inflight.acquire()
                 pool.submit(work, asset, name, qtype, category)
         elapsed = max(clock() - start, 1e-9)
+        if resolver is not self._resolver and isinstance(resolver, SpoofResolver):
+            resolver.close()   # release the helper's raw socket as soon as this run ends
 
         summary.finished = utcnow_iso()
         summary.duration_s = round(elapsed, 2)

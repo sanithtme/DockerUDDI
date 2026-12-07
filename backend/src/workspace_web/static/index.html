@@ -72,7 +72,7 @@
       <div class="section-title"><h2>What the installer does</h2><span class="line"></span></div>
       <div class="explain">
         <div class="explain-grid">
-          <div class="ex"><div class="ex-ico" data-ico="box"></div><div><b>Isolated container</b><span>One container per SE workspace. Runs with <code>--cap-drop ALL --cap-add NET_RAW</code>, never <code>--privileged</code>.</span></div></div>
+          <div class="ex"><div class="ex-ico" data-ico="box"></div><div><b>Isolated container</b><span>One container per SE workspace, never <code>--privileged</code>. The backend runs as a normal user with no capabilities; only two small helpers (<code>dras</code> for DHCP, <code>ibdemo-dnssend</code> for DNS) may open a raw socket or UDP 67.</span></div></div>
           <div class="ex"><div class="ex-ico" data-ico="globe"></div><div><b>One Infoblox realm</b><span>US, EU, Sydney or Stage. The container is pinned to that portal over HTTPS; redirects are refused, so the API key never reaches another host.</span></div></div>
           <div class="ex"><div class="ex-ico" data-ico="folder"></div><div><b>Persistent workspace</b><span>Deployment state, locks, logs and reports survive restarts in a 0700 directory owned by the workspace.</span></div></div>
           <div class="ex"><div class="ex-ico" data-ico="shield"></div><div><b>Localhost only</b><span>The backend binds to 127.0.0.1. SEs reach it through authenticated SSM port forwarding.</span></div></div>

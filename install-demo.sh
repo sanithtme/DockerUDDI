@@ -44,7 +44,7 @@ fi
 echo "Starting isolated runtime $RUNTIME ..."
 docker run -d --name "$CONTAINER" --restart unless-stopped --network host \
   --user "$(id -u):$(id -g)" -e HOME=/workspace -e INFOBLOX_DEMO_REALM="$REALM" \
-  --cap-drop ALL --cap-add NET_RAW \
+  --cap-drop ALL --cap-add NET_RAW --cap-add NET_BIND_SERVICE \
   -e PYTHONUNBUFFERED=1 -e INFOBLOX_DEMO_OWNER="$SAFE_SE" -e INFOBLOX_DEMO_CUSTOMER="$CUSTOMER" \
   -e INFOBLOX_DEMO_RUNTIME_ID="$RUNTIME" -e INFOBLOX_DEMO_WORKSPACE=/workspace \
   -v "$WORKSPACE:/workspace" "$IMAGE" >/dev/null

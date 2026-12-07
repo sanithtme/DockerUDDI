@@ -51,7 +51,7 @@ class DRA(TmpCase):
         res = p.renew(a)
         cmd = r.calls[-1]
         self.assertEqual(cmd[:3], ["dras", "-i", "10.0.0.54"])
-        self.assertEqual(cmd[cmd.index("-w") + 1], "renew")
+        self.assertNotIn("renew", cmd)   # dras getopt: -w takes no value (vendor/dras/dras.c)
         self.assertEqual(Path(cmd[cmd.index("-f") + 1]).read_text().strip(), "02:00:00:00:00:01 10.20.30.55")
         self.assertEqual((res.ok, res.ip), (True, "10.20.30.55"))
 

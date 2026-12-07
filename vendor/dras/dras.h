@@ -20,6 +20,9 @@
 #ifdef linux
 #include <sys/ioctl.h>
 #endif
+#ifdef __linux__
+#include <linux/sockios.h>   /* Infoblox demo patch: SIOCGSTAMP moved here in Linux 5.2+ headers */
+#endif
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/queue.h>
