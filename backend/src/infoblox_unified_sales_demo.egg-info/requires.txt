@@ -1,0 +1,8 @@
+scapy<3,>=2.5
+PyYAML>=6.0
+boto3>=1.34
+requests>=2.31
+
+[dev]
+pytest>=7
+ruff>=0.4

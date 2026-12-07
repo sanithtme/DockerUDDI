@@ -1,0 +1,11 @@
+asset_discovery
+asset_store
+ddi_zones
+demo_cli
+demo_core
+demo_web
+generators
+orchestrator
+providers
+verification
+workspace_web
