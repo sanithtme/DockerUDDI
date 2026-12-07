@@ -1,126 +1,102 @@
-# Infoblox NIOS-XaaS Demo — Backend MVP
+# Infoblox NIOS-XaaS Demo — Backend MVP 1.3.0 (candidate)
 
 **Author:** Sanith V Kumar, TME
 
-Backend-only MVP for validating NIOS-XaaS deployment, AWS VPN/BGP reconciliation, DNS/DHCP/Threat Defense traffic, status, resume, and cleanup before adding a frontend.
+Self-service demo automation for Sales Engineers. It provisions NIOS-XaaS (DNS, DHCP, Threat Defense) with AWS site-to-site VPN/BGP connectivity, generates demo traffic, and checkpoints every step so an interrupted run resumes. It runs on the shared Amazon Linux controller as one isolated Docker runtime per SE/demo. Drive it from the CLI or from the browser Demo Center (`frontend/`).
 
-## MVP operating model
+This is a **candidate release**. Read `RELEASE_NOTES_BACKEND_MVP_v1.3.0.md` and `CLAUDE.md` before live use. Do not use it for unattended deployments.
 
-A shared SSM controller may expose every human as Linux `ssm-user`. The MVP therefore isolates each test/demo run in its own Docker runtime. The SE supplies a name and customer label to `install-demo.sh`; the installer appends a UTC timestamp and creates a distinct container and persistent workspace.
+## Infoblox realms
 
-The supplied SE name is a workspace/ownership label, not cryptographic authentication. SSM remains the access gate to the controller.
+Each runtime is pinned to one Infoblox Portal realm when it is installed. Every unified API call (provisioning, readiness probes, Asset Insights, TIDE, DNS zones, IPAM) uses that one HTTPS portal. TLS is verified, redirects are refused, and no public Anycast address is needed. The private DNS/DHCP service IP comes from the deployment checkpoint.
 
-## One-time controller prerequisite
+| Choice | Realm | Portal |
+|---|---|---|
+| 1 | US | `https://csp.infoblox.com` |
+| 2 | EU | `https://csp.eu.infoblox.com` |
+| 3 | Sydney | `https://csp.au.infoblox.com` |
+| 4 | Stage | `https://stage.csp.infoblox.com` |
 
-Docker must be installed and running. The administrator should configure Docker access for the account/service that runs the installer. Do not give every production SE unrestricted Docker daemon access; for the MVP this is an admin/test workflow.
+A deployment or saved plan created against one portal is never resumed against another. Records from before realms existed are treated as US.
 
-## Create an isolated runtime
+## Create an isolated runtime (CLI)
+
+Docker must already be installed and reachable by the account running the installer (admin/test workflow; do not hand general SEs Docker access in production). From the repository root:
 
 ```bash
-./install-demo.sh
+git pull --ff-only
+bash install-demo.sh
 ```
-
-Example input:
 
 ```text
 SE name: sanith
 Customer/demo name: ACME Bank
+1. US      (https://csp.infoblox.com)
+2. EU      (https://csp.eu.infoblox.com)
+3. Sydney  (https://csp.au.infoblox.com)
+4. Stage   (https://stage.csp.infoblox.com)
+Portal realm [1-4]: 2
 ```
 
-Example runtime:
+The installer builds the versioned image if it is missing, creates `<se>-<UTC timestamp>-<random>` with its own container and 0700 workspace, and pins the realm (`INFOBLOX_DEMO_REALM`). Pulling new code does not refresh an existing image or container. Use a new image tag or rebuild, then create a new runtime, and keep the old workspace.
 
-```text
-sanith-20261125-185200
-```
-
-The same SE can run the installer again and receives another timestamped isolated runtime.
-
-## Enter the runtime and test the backend
-
-The installer prints the exact container name. Enter it with the printed `docker exec` command, then set the API key only inside that container session:
+Enter the container with the printed `docker exec` command, then load the key without shell history:
 
 ```bash
-export INFOBLOX_API_KEY='<key>'
-```
-
-Do not bake API keys into the image, Git, config examples, or installer arguments.
-
-### Backend commands
-
-```bash
-demo readiness
-
-demo deploy --dry-run --new   # plan a genuinely new deployment
-demo deploy --new             # intentionally create a new deployment
-demo deploy                   # resume/reconcile saved deployment only
-
+read -rsp 'Infoblox API key: ' INFOBLOX_API_KEY; echo
+export INFOBLOX_API_KEY
+demo readiness                 # config, realm, CSP auth, AWS identity, shared network, TD policy
+demo deploy --dry-run --new    # plan a new deployment; saves the plan, changes nothing
 demo status
-demo traffic
-demo cleanup
+demo deploy                    # after review: executes the saved plan, or resumes the active deployment
+demo traffic --dry-run         # after DEMO READY
 ```
 
-## Required lifecycle rules
+## Browser workflow (Demo Center)
 
-- `--new` creates a distinct deployment and ignores unrelated existing CSP services. It never adopts an older endpoint merely because region/provider/ASN values match.
-- Plain `demo deploy` resumes only the saved deployment. It reuses same-deployment CGWs, VPNs and tunnel `/30`s and never blindly recreates them.
-- Foreign CSP/AWS ownership causes an ownership block with no modification.
-- Deployment locking prevents concurrent mutation of the same deployment.
-- Cleanup persists `phase=cleaned`, removes the deployment PSK file after successful cleanup, and cleaned deployments are not resumable.
-- Shared VPC/VGW infrastructure is retained by normal cleanup.
-- IPsec UP is not enough for readiness: BGP must be UP and routes must be learned before `DEMO READY`.
+- **Per-runtime UI:** `demo web start` inside a runtime. It binds to `127.0.0.1:8787`; reach it through SSM port forwarding.
+- **Host portal:** `workspace_web`. It installs workspaces from the browser, and the SE picks the realm in step 1.
 
-## Live progress and status
+Either way, the backend stays authoritative for every gate. See `frontend/README.md`. Never open the port in a security group.
 
-The container sets `PYTHONUNBUFFERED=1`. Long waits emit progress even when output is captured by Docker/logging. Checkpoints are written during deployment so another shell can run `demo status`.
+## Lifecycle rules
 
-Status symbols are strict:
+- **One active deployment per runtime.** Plain `demo deploy` resumes the active deployment. With nothing active, it executes the saved plan. A saved plan never overrides an active deployment.
+- **`--new`** creates a fresh deployment ID, service network and tunnel /30s. It is refused while a deployment is active, and it never adopts an existing endpoint. Do not use `--new` to resume.
+- **Exact ownership.** CSP endpoints and access locations match only by this deployment's name or tag, and unrelated services are ignored. A retried plan waits for its own provisioning endpoint instead of creating a second one. A VPN is reused only if it matches the expected CGW, VGW and inside CIDR; anything else blocks with no change.
+- **Locks.** A runtime lock serializes deploy, plan and cleanup. A per-deployment lock prevents concurrent mutation.
+- **Atomic 0600 checkpoints.** Unreadable state is reported, never guessed.
+- **Readiness means BGP.** IPsec UP alone is not enough: BGP must be UP with learned routes on the selected tunnels. A timeout keeps state as `bgp-attention` and exits **3**.
+- **Cleanup is disabled in this release.** It stays off until the CSP deletion contract and AWS ownership checks are validated. Checkpoints and PSKs are preserved. Resources keep running (and billing) until an administrator performs a reviewed cleanup. There is no automatic ten-day expiry.
+
+## Status symbols
 
 ```text
-✓ confirmed successful
-⠋ currently running/waiting
-○ pending/not started
-⚠ attention required/resumable
-✗ confirmed failure
+✓ confirmed   ⠋ running   ○ pending   ⚠ attention/resumable   ✗ failed
 ```
 
-A stage is never marked ✓ merely because it was attempted.
+A stage is never marked ✓ just because it was attempted. `demo status` shows the saved checkpoint and lock state, not a live cloud check.
 
-Example BGP-attention state:
+## Development
 
-```text
-✓ Plan
-✓ NIOS-XaaS
-✓ AWS VPN
-✓ Demo client
-✓ Tunnel endpoints
-⚠ BGP / routes
-
-Tunnel 1: IPSEC IS UP, BGP DOWN, routes=0
-Tunnel 2: IPSEC IS UP, BGP DOWN, routes=0
-
-State preserved. Correct connectivity/BGP and run: demo deploy
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest            # Linux/WSL: the deployment engine needs fcntl
+python -m pip_audit -r requirements.txt
 ```
 
-## Multiple existing services
+After editing `frontend/static/`, run `./scripts/sync_frontend.sh` and `python scripts/build_preview.py`. The requirements files are constraints, not a lock file. Scan the image and OS packages separately.
 
-Existing unrelated NIOS-XaaS/CSP services are allowed to coexist. A new deployment uses a new deployment ID/service network/tunnel allocation. Resume is strict and reconciles only its own saved deployment.
+## Security
 
-## DHCP isolation
-
-Each timestamped runtime carries a unique owner/runtime identity and persistent workspace. DHCP configuration and synthetic-client state are deployment-scoped. Synthetic DHCP remains separate from Asset Insights inventory. Containers are not launched with `--privileged`; the MVP grants `NET_RAW` only. If a platform-specific DHCP path proves to require an additional capability, add only the minimum required capability after testing.
-
-## AWS credentials inside the container
-
-The MVP uses host networking so the container can use the controller's normal AWS instance-role/IMDS path and low-level traffic path without copying AWS credentials into the container. Verify with `aws sts get-caller-identity` if AWS CLI is installed, or `demo readiness` through boto3.
+Typed SE names are labels, not authentication. The shared SSM user, Docker access, host networking and the instance role do not give strong tenant isolation, so do not expose the controller to mutually untrusted users. Never put credentials in Git, the image build context, config or logs. CSP error messages omit response bodies.
 
 ## Repository layout
 
 ```text
-backend/       deployment + traffic implementation
-config/        configuration examples
-scripts/       supporting backend scripts
-tests/         backend tests
-install-demo.sh
-Dockerfile
-README.md
+backend/        deployment engine, traffic/telemetry, web backends
+frontend/       Demo Center UI (synced into backend/src/*/static) + offline preview
+config/         configuration templates
+tests/          offline tests with fake AWS/CSP/DHCP
+install-demo.sh, Dockerfile, requirements*.txt
 ```

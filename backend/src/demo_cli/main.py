@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os, hashlib
 import ipaddress
 import json
 import logging
@@ -791,7 +792,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--count", type=int, default=5, help="number of synthetic clients (default 5)")
     p.add_argument("--start", type=int, default=1, help="starting client number (default 1)")
     p.add_argument("--hostname-prefix", default="demo-dhcp", help="hostname prefix")
-    p.add_argument("--mac-prefix", default="02:dd:10", help="3-octet locally administered MAC prefix")
+    p.add_argument("--mac-prefix", default="02:" + ":".join(f"{b:02x}" for b in hashlib.sha256(os.getenv("INFOBLOX_DEMO_RUNTIME_ID", "default").encode()).digest()[:2]), help="3-octet locally administered MAC prefix")
     p.add_argument("--operation", dest="dhcp_operation", choices=["discover", "request"], default="request",
                    help="discover only, or full DORA request (default request)")
     p.add_argument("--state-dir", default="state/dhcp-synthetic", help="synthetic client state directory")

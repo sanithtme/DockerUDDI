@@ -131,7 +131,7 @@ class Selection(ToolCase):
 class FakeCSP:
     """Patch CSP.get with canned responses keyed by path prefix."""
     def __init__(self, t, depid, responses):
-        self.csp = t.CSP({"base_url": "https://csp.example"}, depid)
+        self.csp = t.CSP({"realm": "stage", "base_url": "https://stage.csp.infoblox.com"}, depid)
         self.posts = []
         self.csp.get = lambda path: next(v for k, v in responses.items() if path.startswith(k))
         self.csp.post = lambda path, body: self.posts.append((path, body)) or {}
@@ -201,6 +201,93 @@ class Discovery(ToolCase):
         al["tunnel_configs"].append({"id": "t-dup", "name": "Pri", "physical_tunnels": phys("primary", "b3")})
         with self.assertRaisesRegex(RuntimeError, "exactly"):
             f.csp.update(ep, al, ["1.1.1.1", "2.2.2.2"], {}, tunnel_cidrs=["a", "b"])
+
+    def test_site_name_attached_to_another_endpoint_is_not_adopted(self):
+        site = f"Infoblox-Sales-{self.DEP}-SITE"
+        f = FakeCSP(self.t, self.DEP, {
+            "/api/universalinfra/v1/endpoints/": {"results": [self.ep(self.DEP)]},
+            "/api/universalinfra/v1/accesslocations": {"results": [{"id": "al-foreign", "name": site, "endpoint_id": "someone-else"}]}})
+        ep, al, _ = f.csp.discover(allow_partial=True)
+        self.assertIsNone(al)
+        f2 = FakeCSP(self.t, self.DEP, {
+            "/api/universalinfra/v1/endpoints/": {"results": [self.ep(self.DEP)]},
+            "/api/universalinfra/v1/accesslocations": {"results": [{"id": "al-new", "name": site}]}})
+        self.assertEqual(f2.csp.discover()[1]["id"], "al-new")
+
+    def test_retry_waits_for_provisioning_owned_endpoint_instead_of_posting_again(self):
+        mine = self.ep(self.DEP, cnames=[])
+        calls = {"n": 0}
+        def endpoints():
+            calls["n"] += 1
+            return {"results": [mine if calls["n"] == 1 else self.ep(self.DEP)]}
+        f = FakeCSP(self.t, self.DEP, {})
+        locations = {"results": [{"id": "al", "endpoint_id": f"{self.DEP}-id"}]}
+        f.csp.get = lambda path: endpoints() if path.startswith("/api/universalinfra/v1/endpoints/") else locations
+        f.csp.cfg = {"service_location": "X", "poll_interval_seconds": 0, "provision_timeout_seconds": 5}
+        svc = {"dns": "10.20.1.3", "neighbours": ["10.20.1.4", "10.20.1.5"]}
+        ep, al, ips, created = f.csp.ensure("eu-north-1", {"tunnel_inside_cidrs": ["169.254.21.0/30", "169.254.22.0/30"]}, ["a", "b"], svc)
+        self.assertEqual(f.posts, [], "an owned endpoint that is still provisioning must never be created twice")
+        self.assertEqual(ips, ["3.3.3.3", "4.4.4.4"])
+        self.assertTrue(created)
+
+    def test_http_errors_never_include_the_response_body(self):
+        e = self.t.CSPHTTPError("POST", "/api/x", 400, '{"error":"duplicate key name","value":"IbDemo_secret"}')
+        self.assertNotIn("secret", str(e))
+        self.assertIn("HTTP 400", str(e))
+        self.assertIn("duplicate key name", e.body)
+
+
+class Realms(ToolCase):
+    CFG = "platform: {aws_region: eu-north-1}\ninfoblox: {realm: %s, service_location: X}\nvpn: {}\nservices: {}\n"
+
+    def tearDown(self):
+        os.environ.pop("INFOBLOX_DEMO_REALM", None)
+        super().tearDown()
+
+    def test_validate_rejects_config_that_differs_from_pinned_runtime_realm(self):
+        os.environ["INFOBLOX_DEMO_REALM"] = "eu"
+        self.t.validate(self.t.yaml.safe_load(self.CFG % "eu"))
+        with self.assertRaisesRegex(RuntimeError, "Runtime realm mismatch"):
+            self.t.validate(self.t.yaml.safe_load(self.CFG % "us"))
+
+    def test_deploy_refuses_deployment_created_against_another_portal(self):
+        Path("config.yaml").write_text(self.CFG % "stage")
+        self.state("demo-us-1", "bgp-attention", portal_url="https://csp.infoblox.com")
+        self.t.Platform = lambda *a: self.fail("no AWS call may happen on a realm mismatch")
+        with self.assertRaisesRegex(RuntimeError, "realm mismatch"):
+            self.t.deploy(args())
+
+    def test_legacy_record_without_portal_is_treated_as_us(self):
+        Path("config.yaml").write_text(self.CFG % "eu")
+        self.state("demo-legacy", "bgp-attention")
+        self.t.Platform = lambda *a: self.fail("no AWS call may happen on a realm mismatch")
+        with self.assertRaisesRegex(RuntimeError, "realm mismatch"):
+            self.t.deploy(args())
+
+
+class VpnReuse(ToolCase):
+    DEP = "demo-vpn-1"
+
+    def aws_with(self, vpn):
+        ec2 = types.SimpleNamespace(describe_vpn_connections=lambda **kw: {"VpnConnections": [vpn]},
+                                    create_vpn_connection=lambda **kw: self.fail("must not create a duplicate VPN"))
+        return self.t.AWS(types.SimpleNamespace(ec2=ec2, region="eu-north-1"), {}, {"service_network": "10.20.1.0/24"})
+
+    def vpn(self, **kw):
+        base = {"VpnConnectionId": "vpn-1", "State": "available", "CustomerGatewayId": "cgw-1", "VpnGatewayId": "vgw-1",
+                "Tags": [{"Key": "ManagedBy", "Value": self.t.MANAGED}, {"Key": "DeploymentId", "Value": self.DEP}, {"Key": "Name", "Value": f"{self.DEP}-vpn1"}],
+                "Options": {"TunnelOptions": [{"TunnelInsideCidr": "169.254.21.0/30"}, {"TunnelInsideCidr": "169.254.99.0/30"}]}}
+        base.update(kw)
+        return base
+
+    def test_matching_vpn_is_reused(self):
+        self.assertEqual(self.aws_with(self.vpn()).vpn("cgw-1", "vgw-1", "169.254.21.0/30", "k", self.DEP, 1), "vpn-1")
+
+    def test_vpn_on_other_gateway_or_cidr_blocks_instead_of_reusing(self):
+        for bad in (self.vpn(CustomerGatewayId="cgw-old"), self.vpn(VpnGatewayId="vgw-x"),
+                    self.vpn(Options={"TunnelOptions": [{"TunnelInsideCidr": "169.254.50.0/30"}]})):
+            with self.assertRaisesRegex(RuntimeError, "RECONCILIATION BLOCKED"):
+                self.aws_with(bad).vpn("cgw-1", "vgw-1", "169.254.21.0/30", "k", self.DEP, 1)
 
 
 class FakeEC2:
@@ -315,7 +402,17 @@ class Cleanup(ToolCase):
         self.t.Platform = lambda cfg, vpn: types.SimpleNamespace(ec2=ec2)
         self.t.cleanup_aws.__defaults__ = (0, 0)
         self.t.CSP.owned_endpoint = lambda self_: csp_result
+        self.t.CLEANUP_ENABLED = True   # these tests cover the verified-cleanup path kept for re-enabling
         return args(deployment_id=self.DEP)
+
+    def test_cleanup_is_blocked_in_this_release_and_changes_nothing(self):
+        a = self.run_cleanup(self.ec2(), (None, True))
+        self.t.CLEANUP_ENABLED = False
+        self.t.Platform = lambda cfg, vpn: self.fail("blocked cleanup must not touch AWS")
+        with self.assertRaisesRegex(RuntimeError, "Cleanup is disabled"):
+            self.t.cleanup(a)
+        self.assertEqual(json.loads(self.t.spath(self.DEP).read_text())["phase"], "ready")
+        self.assertTrue(self.t.kpath(self.DEP).exists())
 
     def test_failed_cleanup_keeps_phase_and_psks(self):
         a = self.run_cleanup(self.ec2(fail={"vpn-1"}), (None, True))

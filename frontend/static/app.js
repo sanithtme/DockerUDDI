@@ -64,8 +64,21 @@ const STEPS = [
   { id: 'services', title: 'Enable services', sub: 'DNS · DHCP · Threat Defense' },
   { id: 'traffic', title: 'Generate traffic', sub: 'DNS · TD · DHCP queries' },
 ];
+/* Infoblox Portal realms. The backend's /api/health "realms" list is authoritative; this is the offline fallback. */
+const REALMS_FALLBACK = [
+  { realm: 'us', label: 'US', url: 'https://csp.infoblox.com' },
+  { realm: 'eu', label: 'EU', url: 'https://csp.eu.infoblox.com' },
+  { realm: 'au', label: 'Sydney', url: 'https://csp.au.infoblox.com' },
+  { realm: 'stage', label: 'Stage', url: 'https://stage.csp.infoblox.com' },
+];
+const realms = () => S.health?.realms?.length ? S.health.realms : REALMS_FALLBACK;
+const realmByKey = k => realms().find(r => r.realm === k);
+const realmByUrl = u => realms().find(r => r.url === String(u || '').replace(/\/$/, ''));
+const realmText = r => r ? `${r.label} · ${r.url.replace('https://', '')}` : '—';
+const portalText = url => { const r = realmByUrl(url); return r ? realmText(r) : (url || '—'); };
 const ENT_META = {
   'Controller workspace': { ico: 'folder', api: 'Local workspace ownership and 0700 permissions', desc: 'Isolated per-SE workspace' },
+  'Infoblox portal': { ico: 'globe', api: 'infoblox.realm → one canonical HTTPS portal (redirects refused)', desc: 'The realm every API call goes to' },
   'Infoblox authentication': { ico: 'key', api: 'GET /api/universalinfra/v1/endpoints/', desc: 'The Infoblox Portal accepts the API key' },
   'NIOS-XaaS': { ico: 'cloud', api: 'GET /api/universalinfra/v1/endpoints/', desc: 'Universal service / NIOS-XaaS provisioning' },
   'Threat Defense': { ico: 'shield', api: 'GET /api/atcfw/v1/security_policies', desc: 'Security policies (DNS firewall)' },
@@ -86,7 +99,7 @@ const PHASES = [
 const REGIONS = ['us-east-1', 'us-east-2', 'us-west-1', 'us-west-2', 'ca-central-1', 'sa-east-1', 'eu-west-1', 'eu-west-2', 'eu-west-3', 'eu-central-1', 'eu-north-1', 'eu-south-1', 'me-central-1', 'ap-south-1', 'ap-southeast-1', 'ap-southeast-2', 'ap-northeast-1', 'ap-northeast-2'];
 const CFG_GROUPS = [
   { title: 'Infoblox Cloud', ico: 'cloud', sub: 'Where the NIOS-XaaS service is created', fields: [
-    ['infoblox.base_url', 'Portal URL', 'select', { options: [['https://csp.infoblox.com', 'US · csp.infoblox.com'], ['https://csp.eu.infoblox.com', 'EU · csp.eu.infoblox.com']], help: 'The Infoblox Portal your API key belongs to.' }],
+    ['infoblox.realm', 'Infoblox realm', 'select', { options: () => realms().map(r => [r.realm, realmText(r)]), help: 'The Infoblox Portal your tenant and API key belong to. Provisioning and all traffic APIs use this one portal.' }],
     ['infoblox.service_location', 'Service location', 'text', { help: 'NIOS-XaaS service location exactly as named in the Infoblox Portal, e.g. AWS Europe (Frankfurt).' }],
     ['infoblox.endpoint_size', 'Endpoint size', 'select', { options: [['S', 'S · small (demo)'], ['M', 'M · medium'], ['L', 'L · large']] }],
   ] },
@@ -109,7 +122,6 @@ const CFG_GROUPS = [
     ['telemetry_integration.dhcp.cidr', 'Prefix length', 'number', {}],
     ['telemetry_integration.dhcp.range_start', 'Range start', 'text', {}],
     ['telemetry_integration.dhcp.range_end', 'Range end', 'text', {}],
-    ['telemetry_integration.dhcp.ip_space', 'IP space name', 'text', {}],
     ['telemetry_integration.dhcp.relay_agent_ip', 'Relay agent IP (optional)', 'text', { help: 'Must be reachable through the VPN from NIOS-XaaS. Leave blank to auto-detect.' }],
   ] },
   { title: 'Traffic & telemetry', ico: 'wave', sub: 'How demo queries identify devices', fields: [
@@ -260,6 +272,12 @@ function render() {
 function renderTop(x) {
   const ws = S.mode === 'portal' ? (S.ws || 'No workspace') : (S.health?.customer || 'Workspace');
   $('#wsChip').innerHTML = `${ico('building', 14)}${esc(ws)}`;
+  const rec = S.workspaces.find(w => w.workspace === S.ws);
+  const portal = x.s.portal || S.health?.portal;
+  const realm = portal?.url ? realmByUrl(portal.url) : rec?.realm ? realmByKey(rec.realm) : null;
+  $('#realmChip').innerHTML = `${ico('globe', 14)}${esc(realm ? realm.label : portal?.error ? 'Realm invalid' : 'Realm —')}`;
+  $('#realmChip').title = realm ? `Infoblox Portal: ${realm.url}` : (portal?.error || 'Infoblox Portal realm');
+  $('#realmChip').classList.toggle('hidden', S.mode === 'portal' && !S.ws);
   $('#idChip').innerHTML = `${ico('user', 14)}${esc(x.s.se_identity || S.health?.se_identity || (S.mode === 'portal' ? 'Workspace manager' : '…'))}`;
   let tone = '', label = 'No deployment';
   if (!S.health) { tone = 'bad'; label = 'Backend offline'; }
@@ -293,7 +311,16 @@ function renderInstall() {
   $('#wsListCard').classList.toggle('hidden', !portal);
   $('#directCard').classList.toggle('hidden', portal);
   if (!portal) {
-    $('#directFacts').innerHTML = fact('SE identity', S.health?.se_identity) + fact('Customer', S.health?.customer || '—') + fact('Workspace', S.health?.workspace);
+    const pv = S.state?.portal || S.health?.portal;
+    $('#directFacts').innerHTML = fact('SE identity', S.health?.se_identity) + fact('Customer', S.health?.customer || '—') + fact('Workspace', S.health?.workspace)
+      + fact('Infoblox portal', pv?.error ? `Invalid: ${pv.error}` : `${portalText(pv?.url)}${pv?.pinned ? ' (fixed at install)' : ''}`);
+  } else {
+    const sel = $('#wsRealm');
+    if (sel && sel.options.length <= 1) sel.insertAdjacentHTML('beforeend', realms().map(r => `<option value="${esc(r.realm)}">${esc(realmText(r))}</option>`).join(''));
+    const existing = S.workspaces.find(w => w.workspace === ($('#wsName').value || '').trim().toLowerCase());
+    $('#wsRealmHelp').textContent = existing
+      ? (existing.realm ? `Existing workspace: stays on ${realmText(realmByKey(existing.realm))}. Create a new workspace for a different realm.` : 'Existing workspace created before realm selection: it keeps the portal in its config.yaml (see step 3).')
+      : 'Fixed for the life of the workspace. Every API call (provisioning and traffic) goes to this portal only. An existing workspace keeps its realm; create a new workspace for a different one.';
   }
   const inst = S.install;
   const defs = (S.health?.install_steps || [
@@ -314,7 +341,7 @@ function renderInstall() {
   if (inst) { const pre = $('#installLog'); const txt = (inst.log || []).join('\n') || 'No output yet.'; if (pre.textContent !== txt) { pre.textContent = txt; pre.scrollTop = pre.scrollHeight; } }
   gate($('#installBtn'), !!(inst && !inst.done), 'Installer already running');
   if (portal) {
-    setHTML($('#wsList'), S.workspaces.length ? S.workspaces.map(w => `<div class="ws ${w.workspace === S.ws ? 'on' : ''}"><div class="si ${w.status === 'running' ? 'ok' : ''}">${w.status === 'running' ? ico('check', 14) : ico('box', 14)}</div><div class="spacer"><b>${esc(w.workspace)}</b><span>${esc(w.customer || '—')} · ${esc(w.status || 'unknown')} · port ${esc(w.port)}</span></div>${w.workspace === S.ws ? '<span class="pill ok">Selected</span>' : `<button class="btn sm" data-open="${esc(w.workspace)}" data-customer="${esc(w.customer || '')}">${w.status === 'running' ? 'Open' : 'Start & open'}</button>`}</div>`).join('')
+    setHTML($('#wsList'), S.workspaces.length ? S.workspaces.map(w => `<div class="ws ${w.workspace === S.ws ? 'on' : ''}"><div class="si ${w.status === 'running' ? 'ok' : ''}">${w.status === 'running' ? ico('check', 14) : ico('box', 14)}</div><div class="spacer"><b>${esc(w.workspace)}</b><span>${esc(w.customer || '—')} · ${esc(w.realm ? realmByKey(w.realm)?.label || w.realm : 'realm from config')} · ${esc(w.status || 'unknown')} · port ${esc(w.port)}</span></div>${w.workspace === S.ws ? '<span class="pill ok">Selected</span>' : `<button class="btn sm" data-open="${esc(w.workspace)}" data-customer="${esc(w.customer || '')}">${w.status === 'running' ? 'Open' : 'Start & open'}</button>`}</div>`).join('')
       : '<div class="empty"><b>No workspaces yet</b>Run the installer to create the first one.</div>');
   }
 }
@@ -322,11 +349,16 @@ async function loadWorkspaces() {
   if (S.mode !== 'portal') return;
   try { S.workspaces = (await api('/api/workspaces')).workspaces || []; } catch { S.workspaces = []; }
 }
-async function startInstall(name, customer) {
-  name = (name || '').trim(); customer = (customer || '').trim();
+async function startInstall(name, customer, realm) {
+  name = (name || '').trim(); customer = (customer || '').trim(); realm = realm || '';
   if (!name || !customer) { toast('Enter both the SE / workspace name and the customer / demo name.', 'warn'); return; }
+  const existing = S.workspaces.find(w => w.workspace === name.toLowerCase());
+  if (!existing && !realm) { toast('Select the Infoblox realm (US, EU, Sydney or Stage) for the new workspace.', 'warn'); $('#wsRealm')?.focus(); return; }
+  if (existing?.realm && realm && existing.realm !== realm) {
+    toast(`Workspace <b>${esc(existing.workspace)}</b> is installed for ${esc(realmByKey(existing.realm)?.label || existing.realm)}. Use a new workspace name for ${esc(realmByKey(realm)?.label || realm)}.`, 'warn'); return;
+  }
   try {
-    S.install = await api('/api/workspaces/install', { method: 'POST', body: { workspace: name, customer } });
+    S.install = await api('/api/workspaces/install', { method: 'POST', body: { workspace: name, customer, ...(realm ? { realm } : {}) } });
     toast(`Installer started for <b>${esc(S.install.workspace)}</b>`);
     render(); schedule(500);
   } catch (e) { reportError(e, 'Installer: '); }
@@ -418,12 +450,13 @@ async function loadConfig() {
 function fieldHtml([key, label, type, opt], cfg) {
   const id = 'cf-' + key.replace(/\./g, '_');
   const v = cfg.values?.[key];
-  const locked = cfg.locked && cfg.fields?.[key]?.locked;
-  const lock = locked ? `<span class="lock" title="Locked while a deployment is active">${ico('lock', 13)}</span>` : '';
-  const help = opt.help ? `<small class="help">${esc(opt.help)}</small>` : '';
+  const pinned = key === 'infoblox.realm' && !!cfg.realm_pinned;
+  const locked = pinned || (cfg.locked && cfg.fields?.[key]?.locked);
+  const lock = locked ? `<span class="lock" title="${pinned ? 'Fixed when the workspace was installed' : 'Locked while a deployment is active'}">${ico('lock', 13)}</span>` : '';
+  const help = opt.help || pinned ? `<small class="help">${esc(pinned ? `Fixed to ${realmByKey(cfg.realm_pinned)?.label || cfg.realm_pinned} when this workspace was installed. Create a new workspace for another realm.` : opt.help)}</small>` : '';
   if (type === 'bool') return `<label class="field"><span>${esc(label)}</span><label class="switch"><input type="checkbox" id="${id}" data-key="${key}" data-type="bool" ${v ? 'checked' : ''} ${locked ? 'disabled' : ''}><span class="track"></span>${v ? 'Enabled' : 'Disabled'}</label>${help}</label>`;
   if (type === 'select') {
-    const opts = [...opt.options];
+    const opts = [...(typeof opt.options === 'function' ? opt.options() : opt.options)];
     if (v != null && !opts.some(o => String(o[0]) === String(v))) opts.unshift([v, `${v} (current)`]);
     return `<label class="field"><span>${esc(label)}${lock}</span><select id="${id}" data-key="${key}" ${locked ? 'disabled' : ''}>${opts.map(o => `<option value="${esc(o[0])}" ${String(o[0]) === String(v) ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>${help}</label>`;
   }
@@ -438,6 +471,7 @@ function renderParams() {
   if (cfg.error) { ban.innerHTML = banner('bad', 'alert', 'Could not load parameters', esc(cfg.error)); box.innerHTML = ''; return; }
   const notes = [];
   if (!cfg.exists) notes.push(banner('warn', 'info', 'Template defaults shown', 'This workspace has no config.yaml yet. Review the values and select <b>Save parameters</b> to create it.'));
+  if (cfg.portal?.error) notes.push(banner('bad', 'alert', 'Infoblox portal configuration invalid', esc(cfg.portal.error)));
   if (cfg.locked) notes.push(banner('warn', 'lock', 'Footprint parameters locked', `${esc(cfg.locked_reason)} Services, DHCP scope and traffic settings stay editable.`));
   ban.innerHTML = notes.join('<div style="height:10px"></div>');
   box.innerHTML = CFG_GROUPS.map(g => `<div class="card"><div class="card-head"><div class="row"><div class="ex-ico">${ico(g.ico)}</div><div><h3>${g.title}</h3><div class="sub">${g.sub}</div></div></div></div><div class="form-grid">${g.fields.map(f => fieldHtml(f, cfg)).join('')}</div></div>`).join('')
@@ -496,8 +530,13 @@ function provDecision(x) {
     const stale = x.rec === 'stale' ? ' A stale local record was found and will be ignored.' : '';
     const cp = x.s.cleanup_pending ? `<br><small>Previous deployment <b class="mono">${esc(x.s.cleanup_pending.deployment_id)}</b> still has a NIOS-XaaS service to remove (see step 5); its service network stays reserved.</small>` : '';
     const plan = x.s.pending_plan;
+    const planPortal = plan?.portal_url || 'https://csp.infoblox.com';
+    const planMismatch = plan && x.s.portal?.url && planPortal !== x.s.portal.url;
+    if (plan && planMismatch) return banner('bad', 'alert', `Saved plan ${esc(plan.deployment_id)} belongs to another realm`,
+      `It was planned against <b>${esc(portalText(planPortal))}</b>${plan.portal_url ? '' : ' (legacy plan, assumed US)'}, but this workspace uses <b>${esc(portalText(x.s.portal.url))}</b>. The backend refuses to deploy it. Restore the original realm in step 3, or plan again.${cp}`,
+      '<button class="btn" id="dPlan">Discard &amp; plan again</button>');
     if (plan) return banner('ok', 'list', `Saved plan ${esc(plan.deployment_id)}`,
-      `Previewed ${esc(plan.created_at || '')}: service network <b class="mono">${esc(plan.service_network?.cidr)}</b>, tunnels <b class="mono">${esc((plan.tunnel_inside_cidrs || []).join(', '))}</b>. Deploying executes exactly this plan.${stale}${cp}`,
+      `Previewed ${esc(plan.created_at || '')} against <b>${esc(portalText(planPortal))}</b>: service network <b class="mono">${esc(plan.service_network?.cidr)}</b>, tunnels <b class="mono">${esc((plan.tunnel_inside_cidrs || []).join(', '))}</b>. Deploying executes exactly this plan.${stale}${cp}`,
       '<button class="btn" id="dPlan">Discard &amp; plan again</button><button class="btn primary" id="dSaved">Deploy this plan</button>');
     return banner('ok', 'rocket', 'Ready to deploy', `All deployment prerequisites passed and no active deployment exists.${stale} Preview the plan first: it changes nothing.${cp}`,
       '<button class="btn" id="dPlan">Preview plan (dry run)</button><button class="btn primary" id="dNew">Deploy new NIOS-XaaS</button>');
@@ -536,6 +575,7 @@ function renderProvision(x) {
   const v = S.cfg?.values || {};
   const svc = [v['services.dns_enabled'] && 'DNS', v['services.dhcp_enabled'] && 'DHCP', v['services.threat_defense_enabled'] && 'Threat Defense'].filter(Boolean);
   setHTML($('#planFacts'), S.cfg?.values ? [
+    fact('Infoblox portal', realmText(realmByKey(v['infoblox.realm']))),
     fact('AWS region', v['platform.aws_region']), fact('Service location', v['infoblox.service_location']), fact('Endpoint size', v['infoblox.endpoint_size']),
     fact('Services', svc.join(' · ') || 'none'), fact('BGP ASNs', `${v['vpn.customer_gateway_asn']} ↔ ${v['vpn.aws_bgp_asn']}`), fact('Service pool', `${v['platform.service_network_pool.cidr']} → /${v['platform.service_network_pool.prefix']}`),
   ].join('') : '<div class="empty">Parameters not loaded</div>');
@@ -560,7 +600,7 @@ function renderProvision(x) {
   bind('#dPlan', () => deploy({ new: true, dry_run: true }, $('#dPlan')));
   bind('#dNew', async () => {
     const ok = await modal({ title: 'Deploy a new NIOS-XaaS demo?', icon: 'rocket', ok: 'Deploy now',
-      body: `<p>This creates <b>billable resources</b> owned by this workspace:</p><ul style="margin:0;padding-left:18px"><li>NIOS-XaaS universal service, endpoint and Cloud VPN access location in <b>${esc(v['infoblox.service_location'])}</b></li><li>2 customer gateways and 2 site-to-site VPN connections in <b>${esc(v['platform.aws_region'])}</b></li><li>1 demo client EC2 instance (${esc(v['platform.client_instance_type'])})</li></ul><p class="small">Takes about 15–25 minutes. You can close the browser; progress is checkpointed.</p>` });
+      body: `<p>This creates <b>billable resources</b> owned by this workspace:</p><ul style="margin:0;padding-left:18px"><li>NIOS-XaaS universal service, endpoint and Cloud VPN access location in <b>${esc(v['infoblox.service_location'])}</b> on the <b>${esc(realmText(realmByKey(v['infoblox.realm'])))}</b> portal</li><li>2 customer gateways and 2 site-to-site VPN connections in <b>${esc(v['platform.aws_region'])}</b></li><li>1 demo client EC2 instance (${esc(v['platform.client_instance_type'])})</li></ul><p class="small">Takes about 15–25 minutes. You can close the browser; progress is checkpointed.</p>${x.s.cleanup_enabled ? '' : '<p class="small"><b>Cleanup is disabled in this release.</b> These resources keep running (and billing) until the controller administrator removes them in a reviewed cleanup.</p>'}` });
     if (ok) deploy({ new: true }, $('#dNew'));
   });
   bind('#dResume', () => deploy({}, $('#dResume')));
@@ -584,9 +624,12 @@ function renderStatus(x) {
   if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
   else if (!d && x.s.cleanup_pending) {
     const cp = x.s.cleanup_pending;
-    ban.innerHTML = banner('warn', 'alert', `Cleanup not finished: ${esc(cp.deployment_id)}`,
-      `AWS resources were removed and verified. ${esc(cp.csp_cleanup_detail || 'The NIOS-XaaS service was not verified as removed')}. Delete it in the Infoblox Portal, then select <b>Verify &amp; finish cleanup</b>. The deployment record, PSKs and its service network are kept until then.`,
-      `<button class="btn sm primary" id="finishCleanup">Verify &amp; finish cleanup</button>`);
+    ban.innerHTML = x.s.cleanup_enabled
+      ? banner('warn', 'alert', `Cleanup not finished: ${esc(cp.deployment_id)}`,
+        `AWS resources were removed and verified. ${esc(cp.csp_cleanup_detail || 'The NIOS-XaaS service was not verified as removed')}. Delete it in the Infoblox Portal, then select <b>Verify &amp; finish cleanup</b>. The deployment record, PSKs and its service network are kept until then.`,
+        `<button class="btn sm primary" id="finishCleanup">Verify &amp; finish cleanup</button>`)
+      : banner('warn', 'alert', `Cleanup not finished: ${esc(cp.deployment_id)}`,
+        `AWS resources were removed and verified by an earlier release. ${esc(cp.csp_cleanup_detail || 'The NIOS-XaaS service was not verified as removed')}. Cleanup is disabled in this release, so the administrator must finish it. The deployment record, PSKs and its service network are kept until then.`);
     const b = $('#finishCleanup');
     if (b) { gate(b, x.running, 'An operation is running'); b.onclick = () => busy(b, 'Checking…', () => runAction('cleanup', { confirm_deployment_id: cp.deployment_id }).catch(e => reportError(e, 'Cleanup: '))); }
   }
@@ -615,17 +658,23 @@ function renderStatus(x) {
     : '<div class="empty" style="grid-column:1/-1"><b>No tunnels yet</b>Tunnels appear after the AWS VPN stage.</div>');
 
   setHTML($('#statusFacts'), d ? [
-    ['Deployment ID', d.deployment_id], ['Phase', d.phase], ['Region', d.region], ['VPC', d.vpc_id], ['Subnet', d.subnet_id], ['Route tables', d.route_table_ids],
+    ['Deployment ID', d.deployment_id], ['Phase', d.phase], ['Infoblox portal', d.portal_url ? portalText(d.portal_url) : `${portalText('https://csp.infoblox.com')} (legacy record, assumed)`],
+    ['Region', d.region], ['VPC', d.vpc_id], ['Subnet', d.subnet_id], ['Route tables', d.route_table_ids],
     ['Service network', d.service_network?.cidr], ['Service IP', d.service_ip || d.service_network?.dns], ['PoP IPs', d.pop_ips], ['VGW', d.vgw_id],
     ['Customer gateways', d.customer_gateway_ids], ['VPN connections', d.vpn_connection_ids], ['AWS outside IPs', d.aws_outside_ips], ['Tunnel inside CIDRs', d.tunnel_inside_cidrs],
     ['Demo client', d.client_instance_id], ['Last updated', d.last_updated_at], ['Reconciliation', x.s.reconciliation?.state],
   ].map(([k, v]) => fact(k, v)).join('') : '<div class="empty" style="grid-column:1/-1">No resources recorded.</div>');
-  gate($('#cleanupBtn'), !d || x.running, !d ? 'No active deployment' : 'An operation is running');
+  const cleanupOn = !!x.s.cleanup_enabled;
+  setHTML($('#cleanupText'), cleanupOn
+    ? 'Deletes and verifies this deployment\'s AWS VPN connections, customer gateways, demo client and security groups; the shared VPC/VGW stays. The NIOS-XaaS service in the Infoblox Portal is <b>not</b> deleted automatically, and cleanup finishes once it is verified gone. A cleaned deployment cannot be resumed.'
+    : '<b>Disabled in this release.</b> Automatic cleanup stays off until the CSP deletion contract and AWS ownership checks have been validated. Nothing is deleted from this page. This deployment\'s VPNs, customer gateways, demo client and NIOS-XaaS service keep running, and billing, until the controller administrator removes them in a reviewed cleanup. The deployment record and PSKs are preserved for that.');
+  $('#cleanupBtn').textContent = cleanupOn ? 'Clean up…' : 'Cleanup disabled';
+  gate($('#cleanupBtn'), !cleanupOn || !d || x.running, !cleanupOn ? 'Cleanup is disabled in this release' : !d ? 'No active deployment' : 'An operation is running');
   gate($('#statusCheckBtn'), !base() || !x.authed || x.running, 'Requires a validated workspace and no running job');
   gate($('#statusRefresh'), !base());
 }
 async function cleanup() {
-  const d = derive().d; if (!d) return;
+  const x0 = derive(), d = x0.d; if (!d || !x0.s.cleanup_enabled) return;
   const ok = await modal({ title: 'Clean up this deployment?', tone: 'danger', ok: 'Clean up', icon: 'trash', confirmText: d.deployment_id,
     body: `<p><b>Deleted (AWS):</b> this deployment's VPN connections, customer gateways, demo client and security groups. Each is checked for this deployment's tag before deletion and verified gone afterwards. The shared VPC/VGW stays.</p>
       <p><b>Not deleted:</b> the NIOS-XaaS universal service, endpoint and access location in the Infoblox Portal, and any demo DNS zone or DHCP network created in step 6. Remove those in the Infoblox Portal; this page then verifies the endpoint is gone and finishes the cleanup.</p>
@@ -659,7 +708,7 @@ function renderServices(x) {
   };
   const kv = {
     dns: [['Service IP', d?.service_ip || '—'], ['Demo zone', 'demo.internal.'], ['Answers', 'authoritative (AA flag)']],
-    dhcp: [['Scope', v['telemetry_integration.dhcp.subnet'] ? `${v['telemetry_integration.dhcp.subnet']}/${v['telemetry_integration.dhcp.cidr']}` : '—'], ['Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`], ['IP space', v['telemetry_integration.dhcp.ip_space'] || '—']],
+    dhcp: [['Scope', v['telemetry_integration.dhcp.subnet'] ? `${v['telemetry_integration.dhcp.subnet']}/${v['telemetry_integration.dhcp.cidr']}` : '—'], ['Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`], ['IP space', d?.deployment_id ? `demo-${d.deployment_id}` : 'demo-<deployment id>']],
     td: [['TIDE domains', data.tide_domains ?? 'not fetched'], ['Fetched', data.tide_fetched_at || '—']],
   };
   const lockToggles = x.running || !S.cfg?.values;
@@ -851,7 +900,8 @@ function bindStatic() {
     const g = e.target.closest('[data-goto]'); if (g) { e.preventDefault(); go(g.dataset.goto); return; }
     const o = e.target.closest('[data-open]'); if (o) { const w = S.workspaces.find(x => x.workspace === o.dataset.open); if (w?.status === 'running') selectWorkspace(o.dataset.open); else startInstall(o.dataset.open, o.dataset.customer || w?.customer || o.dataset.open); }
   });
-  $('#installBtn').onclick = () => startInstall($('#wsName').value, $('#wsCustomer').value);
+  $('#installBtn').onclick = () => startInstall($('#wsName').value, $('#wsCustomer').value, $('#wsRealm').value);
+  $('#wsName').addEventListener('input', () => renderInstall(derive()));
   $('#wsRefresh').onclick = async () => { await loadWorkspaces(); render(); };
   $('#validateBtn').onclick = validate;
   $('#apiKey').addEventListener('keydown', e => { if (e.key === 'Enter') validate(); });

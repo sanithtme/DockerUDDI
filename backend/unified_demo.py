@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 
 import yaml
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+from demo_realm import check_state
 
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = Path(os.environ.get("INFOBLOX_DEMO_WORKSPACE", str(Path.home() / ".infoblox-demo"))).expanduser().resolve()
@@ -80,7 +82,7 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
     if not dns_ip:
         raise RuntimeError("Deployment state has no DNS service IP.")
 
-    tenant_url = integ.get("tenant_url") or parent.get("infoblox", {}).get("base_url", "https://csp.infoblox.com")
+    tenant_url = check_state(parent["infoblox"], state)
     dhcp = integ.get("dhcp", {})
     services = parent.get("services", {})
     zones = integ.get("zones", {})
@@ -93,7 +95,7 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
             "auth_scheme": integ.get("auth_scheme", "token"),
             "page_size": int(integ.get("page_size", 100)),
             "max_assets": int(integ.get("max_assets", 500)),
-            "verify_tls": bool(integ.get("verify_tls", True)),
+            "verify_tls": True,
             "ip_selection": integ.get("ip_selection", {"private_only": True, "include_cidrs": [], "exclude_cidrs": []}),
         },
         "store": {"type": "json", "path": "state/assets.json"},
@@ -126,7 +128,9 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
 
     # DHCP is only enabled when the parent config supplies real DHCP deployment outputs.
     # DNS and DHCP are capabilities of the same deployed NIOS-XaaS service.
-    server = dhcp.get("server") or (dns_ip if services.get("dhcp_enabled", True) else None)
+    server = dns_ip if services.get("dhcp_enabled", True) else None
+    if dhcp.get("server") and dhcp["server"] != dns_ip:
+        raise RuntimeError("DHCP target differs from deployment service IP")
     subnet = dhcp.get("subnet")
     range_start = dhcp.get("range_start")
     range_end = dhcp.get("range_end")
@@ -140,7 +144,7 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
         }
         if subnet and range_start and range_end:
             cfg["ipam"] = {
-                "enabled": True, "ip_space": dhcp.get("ip_space", "unified-sales-demo"), "create_ip_space": True,
+                "enabled": True, "ip_space": "demo-" + state["deployment_id"], "create_ip_space": True,
                 "wait_seconds": int(dhcp.get("wait_seconds", 60)),
                 "subnets": [{"address": subnet, "cidr": int(dhcp.get("cidr", 24)), "name": dhcp.get("subnet_name", "demo-subnet"),
                              "ranges": [{"start": range_start, "end": range_end, "name": dhcp.get("range_name", "demo-range")}]}],

@@ -4,6 +4,7 @@ import yaml
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from demo_identity import identity, secure_workspace, secure_file
+from demo_realm import REALMS, LABELS, portal, check_runtime, pinned_realm, realm_for_url, describe
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,6 +20,20 @@ _readiness = None
 
 INACTIVE_PHASES={"cleaned","aws-cleaned"}  # mirrors demo_tool.INACTIVE_PHASES
 EXIT_ATTENTION=3                            # mirrors demo_tool.EXIT_ATTENTION
+CLEANUP_ENABLED=False                       # mirrors demo_tool.CLEANUP_ENABLED (cleanup blocked in this release)
+CLEANUP_DISABLED=("Cleanup is disabled in this release until the CSP deletion contract and AWS ownership checks are validated. "
+                  "The deployment record and PSKs are preserved; ask the controller administrator for a reviewed cleanup.")
+REALM_CHOICES=[{"realm":k,"label":LABELS[k],"url":v} for k,v in REALMS.items()]
+
+def _portal_view(cfg=None):
+    """Portal the workspace uses: {'realm','label','url','pinned','error'}."""
+    cfg=_config() if cfg is None else cfg
+    try: pinned=pinned_realm()
+    except RuntimeError as e: return {"realm":None,"label":"Invalid","url":None,"pinned":None,"error":str(e)}
+    try: view=describe(check_runtime(cfg.get("infoblox") or {})); view["error"]=None
+    except RuntimeError as e: view={"realm":None,"label":"Invalid","url":None,"error":str(e)}
+    view["pinned"]=pinned
+    return view
 
 def _states():
     d=WORKSPACE/"deployment"/"deployment-state"
@@ -46,7 +61,7 @@ def _pending_plan():
     p=WORKSPACE/"deployment"/".pending-plan.json"
     try: x=json.loads(p.read_text())
     except Exception: return None
-    return {k:x.get(k) for k in ("deployment_id","service_network","tunnel_inside_cidrs","region","created_at")} if x.get("deployment_id") else None
+    return {k:x.get(k) for k in ("deployment_id","service_network","tunnel_inside_cidrs","region","portal_url","created_at")} if x.get("deployment_id") else None
 
 def _job_dict(job):
     if not job: return None
@@ -78,7 +93,8 @@ def _probe(method, base, path, key, *, json_body=None, params=None, timeout=12):
     url=base.rstrip("/")+path
     headers={"Authorization":f"Token {key}","Accept":"application/json","Content-Type":"application/json"}
     try:
-        r=requests.request(method,url,headers=headers,json=json_body,params=params,timeout=timeout)
+        r=requests.request(method,url,headers=headers,json=json_body,params=params,timeout=timeout,allow_redirects=False)
+        if 300<=r.status_code<400: return False, f"HTTP {r.status_code}: redirect refused (the API key is never sent to another host)"
         # 403 means access denied (role, tenant scope or entitlement) - it is not proof that a licence is missing.
         if r.status_code==401: return False, "HTTP 401: API key rejected (authentication failed)"
         if r.status_code==403: return False, "HTTP 403: access denied - the key's role, tenant access or entitlement does not allow this API"
@@ -107,10 +123,12 @@ def _reconcile_state(st, cfg, key):
     except Exception as e:
         aws_detail=f"AWS reconciliation failed: {e}"
     # Verify that the CSP endpoint belongs to this deployment.
-    inf=cfg.get("infoblox",{}); base=inf.get("base_url","https://csp.infoblox.com")
+    inf=cfg.get("infoblox",{})
     csp_ok=False; csp_detail="Not verified"
     try:
-        r=requests.get(base.rstrip("/")+"/api/universalinfra/v1/endpoints/",headers={"Authorization":f"{inf.get('auth_scheme','Token')} {key}","Accept":"application/json"},timeout=12)
+        saved=(st.get("portal_url") or REALMS["us"]).rstrip("/"); base=portal(inf)
+        if saved!=base: raise RuntimeError(f"deployment was created against {saved} but this workspace now uses {base}")
+        r=requests.get(base+"/api/universalinfra/v1/endpoints/",headers={"Authorization":f"{inf.get('auth_scheme','Token')} {key}","Accept":"application/json"},timeout=12,allow_redirects=False)
         if r.ok:
             body=r.json() or {}
             raw=body.get("results") if isinstance(body.get("results"),list) else body.get("result")
@@ -122,7 +140,7 @@ def _reconcile_state(st, cfg, key):
             csp_ok=any(owned(e) for e in eps if isinstance(e,dict))
             csp_detail="Owned CSP endpoint found" if csp_ok else "Owned CSP endpoint not found (absent, or not listed by the API)"
         else: csp_detail=f"CSP verification HTTP {r.status_code}"
-    except requests.RequestException as e:
+    except (requests.RequestException, RuntimeError) as e:
         csp_detail=f"CSP verification failed: {e}"
     if aws_ok and csp_ok: return {"state":"verified","verified":True,"detail":f"{aws_detail}; {csp_detail}"}
     if not aws_ok and not csp_ok: return {"state":"stale","verified":True,"detail":f"{aws_detail}; {csp_detail}"}
@@ -139,7 +157,12 @@ def run_readiness():
         checks.append(_check("Infoblox authentication","deployment",False,"API credential missing","Enter the API key for this web session"))
         _readiness={"checked_at":time.time(),"deployment_ready":False,"traffic_ready":False,"traffic_verified":False,"checks":checks,"reconciliation":{"state":"unverified","verified":False,"detail":"Credential required"}}
         return _readiness
-    cfg_inf=cfg.get("infoblox",{}); base=cfg_inf.get("base_url","https://csp.infoblox.com")
+    pv=_portal_view(cfg); base=pv["url"]
+    if pv["error"]:
+        checks.append(_check("Infoblox portal","deployment",False,pv["error"],"Fix the realm in step 3 (or restore the workspace's original portal setting)"))
+        _readiness={"checked_at":time.time(),"deployment_ready":False,"traffic_ready":False,"traffic_verified":False,"checks":checks,"reconciliation":{"state":"unverified","verified":False,"detail":"Portal configuration invalid"}}
+        return _readiness
+    checks.append(_check("Infoblox portal","deployment",True,f"{pv['label']} · {base}"+(" (pinned by installer)" if pv["pinned"] else "")))
     probes=[
       ("NIOS-XaaS","deployment","GET","/api/universalinfra/v1/endpoints/",None,None),
       ("Threat Defense","deployment","GET","/api/atcfw/v1/security_policies",None,{"_fields":"id,name,is_default"}),
@@ -189,7 +212,8 @@ def start_job(action, args=None, *, label=None, kind=None):
 # deployment footprint and cannot change while a non-cleaned deployment exists in this workspace.
 AWS_REGION_RE=re.compile(r"^[a-z]{2}(-gov)?-[a-z]+-\d$")
 CONFIG_FIELDS={
-    "infoblox.base_url":{"type":"url","locked":True},
+    # Realm selects the canonical portal URL (infoblox.base_url is derived from it, never typed).
+    "infoblox.realm":{"type":"choice","choices":list(REALMS),"locked":True},
     "infoblox.service_location":{"type":"str","locked":True,"max":80},
     "infoblox.endpoint_size":{"type":"choice","choices":["S","M","L"],"locked":True},
     "infoblox.provision_timeout_seconds":{"type":"int","min":300,"max":3600},
@@ -213,7 +237,7 @@ CONFIG_FIELDS={
     "telemetry_integration.dhcp.cidr":{"type":"int","min":8,"max":30},
     "telemetry_integration.dhcp.range_start":{"type":"ip"},
     "telemetry_integration.dhcp.range_end":{"type":"ip"},
-    "telemetry_integration.dhcp.ip_space":{"type":"str","max":64,"pattern":r"^[A-Za-z0-9._-]+$"},
+    # (dhcp.ip_space is no longer editable: each deployment gets its own IP space "demo-<deployment id>".)
     "telemetry_integration.dhcp.relay_agent_ip":{"type":"ip","optional":True},
 }
 
@@ -269,11 +293,19 @@ def _coerce(key, spec, raw):
     if spec.get("pattern") and not re.match(spec["pattern"],v): raise ValueError(f"{key} has an invalid format")
     return v
 
+def _realm_of(cfg):
+    inf=cfg.get("infoblox") or {}
+    return inf.get("realm") or realm_for_url(inf.get("base_url") or REALMS["us"])
+
 def get_config_view():
     p=WORKSPACE/"config.yaml"; exists=p.exists(); cfg=_config() if exists else _template()
-    active=_active_state()
-    return {"exists":exists,"values":{k:_dig(cfg,k) for k in CONFIG_FIELDS},
+    active=_active_state(); pv=_portal_view(cfg)
+    if not exists and pv.get("pinned"): cfg.setdefault("infoblox",{})["realm"]=pv["pinned"]   # what setup will write
+    values={k:_dig(cfg,k) for k in CONFIG_FIELDS}; values["infoblox.realm"]=_realm_of(cfg)
+    return {"exists":exists,"values":values,
             "fields":{k:{x:y for x,y in s.items()} for k,s in CONFIG_FIELDS.items()},
+            "realms":REALM_CHOICES,"portal":pv,
+            "realm_pinned":pv.get("pinned"),
             "locked":bool(active),"locked_reason":(f"Deployment {active.get('deployment_id')} is active. Footprint parameters are locked until it is cleaned up." if active else "")}
 
 def save_config(values):
@@ -282,13 +314,20 @@ def save_config(values):
     cfg=_config() if p.exists() else _template()
     if not cfg: raise ValueError("No configuration template available")
     original=copy.deepcopy(cfg); active=_active_state(); errors=[]
+    pinned=pinned_realm()
     for key,raw in values.items():
         spec=CONFIG_FIELDS.get(key)
         if not spec: errors.append(f"{key} is not an editable parameter"); continue
         try: v=_coerce(key,spec,raw)
         except ValueError as e: errors.append(str(e)); continue
-        if spec.get("locked") and active and v!=_dig(original,key):
+        current=_realm_of(original) if key=="infoblox.realm" else _dig(original,key)
+        if key=="infoblox.realm" and pinned and v!=pinned:
+            errors.append(f"infoblox.realm is fixed to {LABELS[pinned]} for this workspace (chosen at install time)"); continue
+        if spec.get("locked") and active and v!=current:
             errors.append(f"{key} is locked while deployment {active.get('deployment_id')} is active"); continue
+        if key=="infoblox.realm":
+            # One canonical portal for provisioning and telemetry; drop any legacy per-feature URL.
+            _put(cfg,"infoblox.realm",v); _put(cfg,"infoblox.base_url",REALMS[v]); _put(cfg,"telemetry_integration.tenant_url",None); continue
         _put(cfg,key,v)
     d=(cfg.get("telemetry_integration") or {}).get("dhcp") or {}
     if d.get("subnet") and d.get("cidr"):
@@ -391,7 +430,7 @@ class H(BaseHTTPRequestHandler):
         n=int(self.headers.get("Content-Length","0") or 0); return json.loads(self.rfile.read(n) or b"{}")
     def do_GET(self):
         path=urlparse(self.path).path
-        if path=="/api/health": return self._json({"ok":True,"bind":"localhost","mode":"workspace","product":"Infoblox NIOS-XaaS Demo","se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"workspace":str(WORKSPACE)})
+        if path=="/api/health": return self._json({"ok":True,"bind":"localhost","mode":"workspace","product":"Infoblox NIOS-XaaS Demo","se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"workspace":str(WORKSPACE),"portal":_portal_view(),"realms":REALM_CHOICES})
         if path=="/api/config": return self._json(get_config_view())
         if path=="/api/state":
             local=_active_state(); authed=bool(_session_api_key or os.environ.get("INFOBLOX_API_KEY")); verified=bool(_readiness and (_readiness.get("reconciliation") or {}).get("verified"))
@@ -400,7 +439,7 @@ class H(BaseHTTPRequestHandler):
             # even before the next readiness run re-reconciles it against AWS/CSP.
             fresh=bool(local and _current and _current.get("action") in {"deploy","cleanup"} and local.get("_mtime",0)>=_current["started"]-1)
             visible=local if authed and ((verified and rec.get("state") in {"verified","partial"}) or fresh) else None
-            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"shared_identity":identity()=="ssm-user","deployment":visible,"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"pending_plan":_pending_plan() if authed else None,"cleanup_pending":_cleanup_pending_state() if authed else None,"data":_data_inventory() if visible else None})
+            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"shared_identity":identity()=="ssm-user","deployment":visible,"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"portal":_portal_view(),"cleanup_enabled":CLEANUP_ENABLED,"pending_plan":_pending_plan() if authed else None,"cleanup_pending":_cleanup_pending_state() if authed else None,"data":_data_inventory() if visible else None})
         if path in ("/","/index.html"): path="/index.html"
         f=(STATIC/path.lstrip("/")).resolve()
         if STATIC.resolve() not in f.parents or not f.is_file(): self.send_error(404); return
@@ -454,6 +493,7 @@ class H(BaseHTTPRequestHandler):
                     if body.get("new"): args.append("--new")
                     if body.get("dry_run"): args.append("--dry-run")
                 if action=="cleanup":
+                    if not CLEANUP_ENABLED: return self._json({"error":CLEANUP_DISABLED,"cleanup_enabled":False},409)
                     st=_active_state() or _cleanup_pending_state(); expected=(st or {}).get("deployment_id")
                     if not expected or body.get("confirm_deployment_id") != expected: return self._json({"error":"cleanup confirmation must exactly match active deployment ID"},400)
                     args += ["--deployment-id", expected]

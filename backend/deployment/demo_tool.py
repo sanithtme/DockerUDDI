@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 import argparse, hashlib, ipaddress, json, os, secrets, string, time, sys, threading, fcntl
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from demo_realm import portal, check_runtime, check_state, describe
 import boto3, requests, yaml
 from botocore.exceptions import ClientError
 
 STATE=Path('deployment-state'); SECRETS=Path('.demo-secrets'); PLAN=Path('.pending-plan.json')
 MANAGED='Infoblox-Sales-Demo'
+RUNTIME_LOCK='runtime'                       # serializes deploy/cleanup within one runtime (workspace)
+# Cleanup is deliberately disabled in this candidate until the CSP deletion contract and AWS ownership
+# checks are validated live. cleanup_aws() below is kept (and unit-tested) so it can be re-enabled.
+CLEANUP_ENABLED=False
+CLEANUP_DISABLED_MSG=('Cleanup is disabled in this release: the CSP deletion contract and AWS ownership verification are not yet '
+                      'validated. The checkpoint and PSKs are preserved; contact the controller administrator for a reviewed cleanup.')
 # Phase lifecycle: planned -> csp-ready -> aws-vpn-ready -> client-ready -> csp-tunnels-updated -> ready | bgp-attention
 # Cleanup: aws-cleaned (AWS resources verified deleted, CSP service still present) -> cleaned (everything verified gone).
 PHASE_ORDER=['planned','csp-ready','aws-vpn-ready','client-ready','csp-tunnels-updated','ready']
@@ -93,16 +101,22 @@ def load_psks(d,vpn,dry=False):
     return out
 
 class Missing(RuntimeError): pass
+class CSPHTTPError(RuntimeError):
+    """Non-2xx CSP response. The body is kept on .body for internal decisions but never put in the
+    message, so API responses (which may echo credentials) are not printed or logged."""
+    def __init__(self,method,path,status,body=''):
+        super().__init__(f'CSP {method} {path}: HTTP {status}'); self.status=status; self.body=body or ''
 class CSP:
     def __init__(self,cfg,depid,new_mode=False):
         key=os.getenv('INFOBLOX_API_KEY')
         if not key: raise RuntimeError('INFOBLOX_API_KEY is not set')
-        self.cfg=cfg; self.depid=depid; self.new_mode=new_mode; self.base=cfg.get('base_url','https://csp.infoblox.com').rstrip('/')
+        self.cfg=cfg; self.depid=depid; self.new_mode=new_mode; self.base=portal(cfg)
         self.s=requests.Session(); self.s.headers.update({'Authorization':f"{cfg.get('auth_scheme','Token')} {key}",'Accept':'application/json','Content-Type':'application/json'})
     def req(self,m,p,**kw):
-        r=self.s.request(m,self.base+p,timeout=kw.pop('timeout',60),**kw)
+        # HTTPS with certificate verification; redirects refused so the API key is never replayed elsewhere.
+        r=self.s.request(m,self.base+p,timeout=kw.pop('timeout',60),allow_redirects=False,verify=True,**kw)
         if r.status_code==404 and 'service deployment not found' in r.text.lower(): raise Missing()
-        if not r.ok: raise RuntimeError(f'CSP {m} {p}: HTTP {r.status_code}: {r.text[:700]}')
+        if not 200<=r.status_code<300: raise CSPHTTPError(m,p,r.status_code,r.text)
         return r.json() if r.text else {}
     def get(self,p): return self.req('GET',p)
     def post(self,p,x): return self.req('POST',p,json=x)
@@ -126,7 +140,8 @@ class CSP:
     def owned_access_location(self,ep):
         items,_=self.items(self.get('/api/universalinfra/v1/accesslocations'))
         site=f'Infoblox-Sales-{safe(self.depid)}-SITE'; epid=_rid((ep or {}).get('id'))
-        m=[a for a in items if a.get('name')==site or (epid and _rid(a.get('endpoint_id'))==epid)]
+        # Attached to the owned endpoint, or carrying this deployment's site name and not attached to any other endpoint.
+        m=[a for a in items if (epid and _rid(a.get('endpoint_id'))==epid) or (a.get('name')==site and not a.get('endpoint_id'))]
         if len(m)>1:
             raise RuntimeError(f'AMBIGUOUS CSP STATE: {len(m)} access locations match deployment {self.depid}. No CSP modification was attempted.')
         return m[0] if m else None
@@ -157,22 +172,29 @@ class CSP:
         'endpoints':{'create':[{'id':'ref_ep','name':f'{name}-Endpoint','size':self.cfg.get('endpoint_size','S'),'service_location':self.cfg['service_location'],'service_ip':svc['dns'],'neighbour_ips':svc['neighbours'],'preferred_provider':'AWS','routing_type':'dynamic','routing_config':{'bgp_config':{'asn':str(vpn.get('customer_gateway_asn',65500)),'hold_down':90,'keep_alive':30}}}],'update':[]},
         'credentials':{'create':[{'id':'ref_c1','type':'psk','name':creds[0],'value':psks[0],'cred_data':{}},{'id':'ref_c2','type':'psk','name':creds[1],'value':psks[1],'cred_data':{}}],'update':[]},'locations':{'create':[],'update':[]}}
     def ensure(self,region,vpn,psks,svc,dry=False):
+        # Always look for this deployment's own endpoint first (exact name/tag match; unrelated services are
+        # ignored), also for a new deployment: a retried plan must never POST a second universal service.
+        provisioning=False
         try:
-            if not self.new_mode:
-                ep,al,ips=self.discover()
-                if ep and not endpoint_owned_by(ep,self.depid): ownership_block(ep,self.depid)
-                if len(ips)>=2:return ep,al,ips[:2],False
+            ep,al,ips=self.discover(allow_partial=True)
+            if ep and not endpoint_owned_by(ep,self.depid): ownership_block(ep,self.depid)
+            if al and len(ips)>=2:return ep,al,ips[:2],False
+            provisioning=True   # owned endpoint exists but is not ready yet: wait for it, never re-create
         except Missing: pass
         if dry:
-            print(f"PLAN CSP: create NIOS-XaaS at {self.cfg['service_location']} DNS={svc['dns']} neighbours={','.join(svc['neighbours'])}")
+            if provisioning: print(f"PLAN CSP: owned NIOS-XaaS endpoint {ownership_name(self.depid)!r} exists and is still provisioning; resume would wait for it")
+            else: print(f"PLAN CSP: create NIOS-XaaS at {self.cfg['service_location']} DNS={svc['dns']} neighbours={','.join(svc['neighbours'])}")
             return {'service_ip':svc['dns']},None,['<pop1>','<pop2>'],True
-        x=self.payload(region,vpn,psks,svc)
-        try:self.post('/api/universalinfra/v1/consolidated/configure',x)
-        except RuntimeError as e:
-            if 'duplicate key name' not in str(e).lower():raise
-            suf=secrets.token_hex(3)
-            for c in x['credentials']['create']: c['name']+='-'+suf
-            self.post('/api/universalinfra/v1/consolidated/configure',x)
+        if provisioning:
+            print(f"  NOTE: owned NIOS-XaaS endpoint {ownership_name(self.depid)!r} is still provisioning; waiting for it instead of creating another.",flush=True)
+        else:
+            x=self.payload(region,vpn,psks,svc)
+            try:self.post('/api/universalinfra/v1/consolidated/configure',x)
+            except CSPHTTPError as e:
+                if 'duplicate key name' not in e.body.lower():raise
+                suf=secrets.token_hex(3)
+                for c in x['credentials']['create']: c['name']+='-'+suf
+                self.post('/api/universalinfra/v1/consolidated/configure',x)
         deadline=time.time()+int(self.cfg.get('provision_timeout_seconds',900))
         while time.time()<deadline:
             try:
@@ -325,17 +347,27 @@ class AWS:
         # CGW, but an existing VPN for this deployment/tunnel must never be recreated.
         owned=self.ec2.describe_vpn_connections(Filters=[{'Name':'tag:DeploymentId','Values':[depid]}]).get('VpnConnections',[])
         expected_name=f'{depid}-vpn{i}'
+        want=str(ipaddress.ip_network(cidr,strict=False))
+        def cidrs(x): return {str(ipaddress.ip_network(z['TunnelInsideCidr'],strict=False)) for z in (x.get('Options') or {}).get('TunnelOptions') or [] if z.get('TunnelInsideCidr')}
+        def verified(x,why):
+            # A deployment-owned VPN is reused only if it is attached to the expected CGW/VGW and carries the
+            # selected inside CIDR. Anything else (e.g. PoP IP changed => new CGW) needs a human decision.
+            bad=[]
+            if x.get('CustomerGatewayId')!=cgw: bad.append(f"customer gateway {x.get('CustomerGatewayId')} (expected {cgw})")
+            if x.get('VpnGatewayId')!=vgw: bad.append(f"VGW {x.get('VpnGatewayId')} (expected {vgw})")
+            if cidrs(x) and want not in cidrs(x): bad.append(f"inside CIDRs {', '.join(sorted(cidrs(x)))} (expected {want})")
+            if bad: raise RuntimeError(f"RECONCILIATION BLOCKED: existing VPN {x['VpnConnectionId']} ({why}) does not match this deployment's configuration: {'; '.join(bad)}. No VPN was modified or created.")
+            return x['VpnConnectionId']
         candidates=[]
         for x in owned:
             if x.get('State')=='deleted': continue
             t=tags(x.get('Tags'))
             if t.get('ManagedBy')!=MANAGED: continue
-            if t.get('Name')==expected_name: return x['VpnConnectionId']
+            if t.get('Name')==expected_name: return verified(x,f'Name={expected_name}')
             candidates.append(x)
         # Legacy deployments may not have a Name/Owner tag. Match the saved tunnel CIDR.
         for x in candidates:
-            opts=x.get('Options',{}).get('TunnelOptions',[])
-            if any(z.get('TunnelInsideCidr')==cidr for z in opts): return x['VpnConnectionId']
+            if want in cidrs(x): return verified(x,f'inside CIDR {want}')
         # (Removed: positional vpn1/vpn2 reuse by sorted VPN id. An untagged deployment VPN whose
         # inside CIDR cannot be verified is never adopted; it falls through to the exact CGW/VGW check.)
         # Backward-compatible exact CGW/VGW lookup.
@@ -418,6 +450,7 @@ def validate(c):
         if k not in c:raise RuntimeError(f'Missing config section {k}')
     if not c['platform'].get('aws_region'):raise RuntimeError('platform.aws_region required')
     if not c['infoblox'].get('service_location'):raise RuntimeError('infoblox.service_location required')
+    check_runtime(c['infoblox'])   # supported portal, consistent realm/base_url, matches the runtime's pinned realm
 
 def _all_states():
     if not STATE.exists():return []
@@ -436,8 +469,12 @@ def reserved_states():
     return [x for x in _all_states() if x.get('phase')!='cleaned']
 
 def doctor(a):
-    c=cfgload(a.config);validate(c);p=Platform(c['platform'],c['vpn']);ident=p.sts.get_caller_identity();env=p.shared(dry=True);CSP(c['infoblox'],'doctor').policy(c['services'].get('security_policy')) if c['services'].get('threat_defense_enabled',True) else None
-    print(f"DOCTOR OK AWS={ident['Account']} region={p.region} shared_vpc={env['vpc_id']} CSP=Token DNS={c['services'].get('dns_enabled',True)} DHCP={c['services'].get('dhcp_enabled',True)} TD={c['services'].get('threat_defense_enabled',True)}")
+    c=cfgload(a.config);validate(c)
+    csp=CSP(c['infoblox'],'doctor'); csp.get('/api/universalinfra/v1/endpoints/')   # API key authenticates against the selected portal
+    p=Platform(c['platform'],c['vpn']);ident=p.sts.get_caller_identity();env=p.shared(dry=True)
+    if c['services'].get('threat_defense_enabled',True): csp.policy(c['services'].get('security_policy'))
+    r=describe(csp.base)
+    print(f"DOCTOR OK portal={r['label']} {r['url']} AWS={ident['Account']} region={p.region} shared_vpc={env['vpc_id']} CSP=Token DNS={c['services'].get('dns_enabled',True)} DHCP={c['services'].get('dhcp_enabled',True)} TD={c['services'].get('threat_defense_enabled',True)}")
 
 def _load_state(depid):
     if not depid or not spath(depid).exists(): return None
@@ -492,7 +529,9 @@ def _lock_for(depid):
     fp=(STATE/f'{depid}.lock').open('a+')   # 'a+' so a failed attempt never truncates the holder's PID
     try: fcntl.flock(fp.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:
-        fp.close(); raise RuntimeError(f'DEPLOYMENT ALREADY RUNNING: {depid}. No changes made.')
+        fp.close()
+        if depid==RUNTIME_LOCK: raise RuntimeError('ANOTHER DEPLOY/CLEANUP IS RUNNING in this runtime. No changes made.')
+        raise RuntimeError(f'DEPLOYMENT ALREADY RUNNING: {depid}. No changes made.')
     fp.seek(0); fp.truncate(); fp.write(str(os.getpid())); fp.flush(); return fp
 
 def _deployment_running(depid):
@@ -513,11 +552,14 @@ def _phase_index(phase):
 
 def deploy(a):
     c=cfgload(a.config); validate(c)
+    runtime_lock=_lock_for(RUNTIME_LOCK)  # noqa: F841 - one deploy/plan/cleanup at a time in this runtime
     depid,plan,is_new=_select_deployment(a)
+    existing_state=_load_state(depid)
+    # Never act on a deployment or plan created against a different Infoblox portal.
+    url=check_state(c['infoblox'],existing_state or plan)
     # Lock before touching any shared infrastructure.
     lockfp=_lock_for(depid) if not a.dry_run else None  # noqa: F841 - holds the flock for the whole run
     p=Platform(c['platform'],c['vpn']); env=p.shared(dry=a.dry_run)
-    existing_state=_load_state(depid)
     existing_svc=(existing_state or {}).get('service_network')
     planned_svc=existing_svc or (plan or {}).get('service_network')
     svc=p.reserve_service(depid,dry=a.dry_run,planned=planned_svc)
@@ -538,14 +580,15 @@ def deploy(a):
                                    'Refusing to recreate it automatically; investigate in the Infoblox Portal.')
     if a.dry_run:
         _atomic_write(PLAN,json.dumps({'deployment_id':depid,'service_network':svc,'tunnel_inside_cidrs':tunnel_cidrs,'region':p.region,'vpc_id':env['vpc_id'],
-                                      'created_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())},indent=2))
+                                      'portal_url':url,'created_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())},indent=2))
     keys=load_psks(depid,c['vpn'],a.dry_run)
-    print('Deployment ID:',depid); print('Mode:','NEW' if is_new else 'RECONCILE/RESUME'); print('Shared VPC:',env['vpc_id']); print('Shared subnet:',env['subnet_id']); print('Route table(s):',', '.join(env['route_table_ids'])); print('Allocated service network:',svc['cidr'],'DNS:',svc['dns']); print('Tunnel inside CIDRs:',', '.join(tunnel_cidrs))
+    r=describe(url)
+    print('Deployment ID:',depid); print('Mode:','NEW' if is_new else 'RECONCILE/RESUME'); print('Infoblox portal:',r['label'],r['url']); print('Shared VPC:',env['vpc_id']); print('Shared subnet:',env['subnet_id']); print('Route table(s):',', '.join(env['route_table_ids'])); print('Allocated service network:',svc['cidr'],'DNS:',svc['dns']); print('Tunnel inside CIDRs:',', '.join(tunnel_cidrs))
     if a.dry_run:
         ep,al,pops,created=cs.ensure(p.region,vpn_cfg,keys,svc,True); aw=AWS(p,vpn_cfg,env); vgw=aw.vgw(True); aw.propagate(vgw,True); aw.client(depid,(ep or {}).get('service_ip',svc['dns']),True)
         print('PLAN: NIOS-XaaS + DNS/DHCP/TD + CGWs/VPNs/BGP + dedicated client; no changes made'); print('PLAN SAVED: deploy it with "Deploy this plan" in the GUI (CLI: demo deploy). It reuses this deployment ID, service network and tunnel CIDRs.'); return
     st=_checkpoint(depid,'planned' if _phase_index((existing_state or {}).get('phase'))<0 else existing_state['phase'],existing_state,
-                   region=p.region,vpc_id=env['vpc_id'],subnet_id=env['subnet_id'],route_table_ids=env['route_table_ids'],service_network=svc,tunnel_inside_cidrs=tunnel_cidrs,
+                   portal_url=url,region=p.region,vpc_id=env['vpc_id'],subnet_id=env['subnet_id'],route_table_ids=env['route_table_ids'],service_network=svc,tunnel_inside_cidrs=tunnel_cidrs,
                    created_at=(existing_state or {}).get('created_at') or time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
     # The deployment is now recorded; a saved plan for it (or a stale one discarded by --new) must not be replayed.
     if PLAN.exists() and (is_new or (plan and plan['deployment_id']==depid)): PLAN.unlink()
@@ -587,6 +630,8 @@ def status(a):
         phase=x.get('phase','unknown'); running,pid=_deployment_running(x.get('deployment_id'))
         print('Infoblox NIOS-XaaS Demo Status'); print('-'*52)
         print('Deployment :',x.get('deployment_id')); print('Owner      :',os.environ.get('INFOBLOX_DEMO_OWNER','workspace'))
+        r=describe(x.get('portal_url') or 'https://csp.infoblox.com')
+        print('Portal     :',r['label'],r['url'],'' if x.get('portal_url') else '(legacy record, assumed US)')
         print('Service IP :',x.get('service_ip') or (x.get('service_network') or {}).get('dns','pending'))
         print('Process    :',('RUNNING (PID '+str(pid)+')') if running else 'NOT RUNNING / resumable')
         print('Updated    :',x.get('last_updated_at') or 'unknown','(checkpoint, not a live cloud check)')
@@ -674,9 +719,12 @@ def cleanup(a):
     xs=[x for x in reserved_states() if not a.deployment_id or x.get('deployment_id')==a.deployment_id]
     if len(xs)!=1:
         raise RuntimeError('Specify --deployment-id. Cleanable deployments: '+(', '.join(x['deployment_id'] for x in xs) or 'none'))
-    st=xs[0]; depid=st['deployment_id']; lockfp=_lock_for(depid)
+    st=xs[0]; depid=st['deployment_id']
+    check_state(c['infoblox'],st)
+    if not CLEANUP_ENABLED: raise RuntimeError(f'{CLEANUP_DISABLED_MSG} Deployment: {depid}.')
+    runtime_lock=_lock_for(RUNTIME_LOCK); lockfp=_lock_for(depid)
     try: _cleanup_locked(c,st,depid)
-    finally: lockfp.close()
+    finally: lockfp.close(); runtime_lock.close()
 
 def _cleanup_locked(c,st,depid):
     if st.get('phase')!='aws-cleaned':
@@ -723,7 +771,7 @@ def main():
         print('Next: demo status, then resume with: demo deploy')
         print('IMPORTANT: do not use --new to resume.')
         raise SystemExit(130)
-    except RuntimeError as e:
+    except (RuntimeError, ClientError, requests.RequestException) as e:
         print(f'ERROR: {e}', file=sys.stderr, flush=True)
         raise SystemExit(2)
 if __name__=='__main__':main()

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-IMAGE="infoblox-nios-xaas-demo-backend-mvp:1.2.0"
+IMAGE="infoblox-nios-xaas-demo-backend-mvp:1.3.0"
 BASE="${INFOBLOX_DEMO_RUNTIME_ROOT:-/var/lib/infoblox-nios-xaas-demo-mvp}"
 
 fail(){ echo "ERROR: $*" >&2; exit 2; }
@@ -10,7 +10,7 @@ command -v docker >/dev/null 2>&1 || fail "Docker is required on the controller.
 if [ ! -d "$BASE" ]; then
   echo "Preparing controller runtime directory $BASE ..."
   sudo mkdir -p "$BASE/users"
-  sudo chown -R "$(id -u):$(id -g)" "$BASE"
+  sudo chown "$(id -u):$(id -g)" "$BASE" "$BASE/users"
   sudo chmod 700 "$BASE" "$BASE/users"
 fi
 [ -w "$BASE" ] || fail "$BASE is not writable by $(id -un). Ask the controller admin to chown it to the demo service account."
@@ -21,13 +21,19 @@ docker info >/dev/null 2>&1 || fail "Docker daemon is unavailable to this accoun
 
 read -r -p "SE name: " SE
 read -r -p "Customer/demo name: " CUSTOMER
+printf '%s\n' '1. US      (https://csp.infoblox.com)' '2. EU      (https://csp.eu.infoblox.com)' \
+              '3. Sydney  (https://csp.au.infoblox.com)' '4. Stage   (https://stage.csp.infoblox.com)'
+read -r -p "Portal realm [1-4]: " CHOICE
+case "$CHOICE" in
+  1) REALM=us;; 2) REALM=eu;; 3) REALM=au;; 4) REALM=stage;; *) fail "Invalid realm";;
+esac
 SAFE_SE=$(printf '%s' "$SE" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_.-]/-/g; s/^-*//; s/-*$//' | cut -c1-32)
 [ -n "$SAFE_SE" ] || fail "invalid SE name"
 STAMP=$(date -u +%Y%m%d-%H%M%S)
-RUNTIME="${SAFE_SE}-${STAMP}"
+RUNTIME="${SAFE_SE}-${STAMP}-$(python3 -c 'import secrets; print(secrets.token_hex(3))')"
 CONTAINER="infoblox-demo-${RUNTIME}"
 WORKSPACE="${BASE}/users/${RUNTIME}"
-mkdir -p "$WORKSPACE"
+mkdir "$WORKSPACE"
 chmod 700 "$WORKSPACE"
 
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
@@ -37,7 +43,7 @@ fi
 
 echo "Starting isolated runtime $RUNTIME ..."
 docker run -d --name "$CONTAINER" --restart unless-stopped --network host \
-  --user "$(id -u):$(id -g)" -e HOME=/workspace \
+  --user "$(id -u):$(id -g)" -e HOME=/workspace -e INFOBLOX_DEMO_REALM="$REALM" \
   --cap-drop ALL --cap-add NET_RAW \
   -e PYTHONUNBUFFERED=1 -e INFOBLOX_DEMO_OWNER="$SAFE_SE" -e INFOBLOX_DEMO_CUSTOMER="$CUSTOMER" \
   -e INFOBLOX_DEMO_RUNTIME_ID="$RUNTIME" -e INFOBLOX_DEMO_WORKSPACE=/workspace \
@@ -72,6 +78,7 @@ Infoblox NIOS-XaaS Demo Backend MVP
 Runtime ID : $RUNTIME
 SE         : $SAFE_SE
 Customer   : $CUSTOMER
+Realm      : $REALM (fixed for this runtime)
 Container  : $CONTAINER
 Workspace  : $WORKSPACE
 
@@ -79,16 +86,17 @@ Enter this isolated backend:
   docker exec -it $CONTAINER bash
 
 Provide the Infoblox API key only inside that container/session:
-  export INFOBLOX_API_KEY='<key>'
+  read -rsp "Infoblox API key: " INFOBLOX_API_KEY; echo; export INFOBLOX_API_KEY
 
 Backend workflow:
   demo readiness
   demo deploy --dry-run --new
-  demo deploy --new
+  demo deploy
   demo status
   demo traffic
-  demo cleanup
 
 Resume an interrupted deployment with: demo deploy
 Do NOT use --new to resume.
+Cleanup is disabled in this candidate release; ask the administrator for a reviewed cleanup.
+Browser UI instead of the CLI: demo web start (reach it through SSM port forwarding).
 OUT

@@ -23,6 +23,7 @@ import ssl
 import time
 import urllib.error
 import urllib.parse
+from demo_realm import open_no_redirect
 import urllib.request
 from collections import Counter
 from dataclasses import dataclass, field
@@ -87,7 +88,7 @@ class TideClient:
             req = urllib.request.Request(url, headers=headers)
             wait = None
             try:
-                with urllib.request.urlopen(req, timeout=self.t.timeout, context=self._ssl) as resp:
+                with open_no_redirect(req, timeout=self.t.timeout, context=self._ssl) as resp:
                     return json.loads(resp.read())
             except urllib.error.HTTPError as exc:
                 if exc.code in (401, 403):

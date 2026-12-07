@@ -12,6 +12,9 @@ platform:
   client_instance_profile_name: Infoblox-Demo-Client-Profile
 
 infoblox:
+  # Realm: us | eu | au (Sydney) | stage. base_url must be that realm's portal; the installer sets both.
+  # Every unified API call (provisioning, Asset Insights, TIDE, DNS zones, IPAM) uses this one portal.
+  realm: us
   base_url: https://csp.infoblox.com
   auth_scheme: Token
   service_location: AWS Europe (Frankfurt)
@@ -32,7 +35,6 @@ services:
 
 # Post-deployment traffic settings. DNS server is populated automatically from deployment state.
 telemetry_integration:
-  tenant_url: https://csp.infoblox.com
   dns_source_mode: spoof
   tide_limit: 100
   max_assets: 500
@@ -53,6 +55,7 @@ telemetry_integration:
     cidr: 24
     range_start: 10.40.0.100
     range_end: 10.40.0.200
+    # The IPAM space is per deployment ("demo-<deployment id>"); this value is not used by the unified flow.
     ip_space: unified-sales-demo
     # relay_agent_ip should be an address reachable through the Cloud VPN from NIOS-XaaS.
     # relay_agent_ip: 10.10.1.50

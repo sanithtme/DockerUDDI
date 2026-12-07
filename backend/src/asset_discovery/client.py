@@ -24,6 +24,7 @@ import ssl
 import time
 import urllib.error
 import urllib.parse
+from demo_realm import open_no_redirect
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
@@ -129,7 +130,7 @@ class AssetInsightsClient:
             req = urllib.request.Request(self.url, data=payload, headers=self._headers(), method="POST")
             wait: float | None = None
             try:
-                with urllib.request.urlopen(req, timeout=retry.timeout, context=self._ssl) as resp:
+                with open_no_redirect(req, timeout=retry.timeout, context=self._ssl) as resp:
                     raw = resp.read()
                 try:
                     return json.loads(raw)

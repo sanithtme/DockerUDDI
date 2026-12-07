@@ -5,9 +5,11 @@ from pathlib import Path
 from urllib.parse import urlparse
 import demo_workspace as dw
 from demo_workspace import create, get_record, list_records, sanitize, container_status
+from demo_realm import REALMS, LABELS
 
 STATIC=Path(__file__).resolve().parent/'static'
 PRODUCT='Infoblox NIOS-XaaS Demo'
+REALM_CHOICES=[{'realm':k,'label':LABELS[k],'url':v} for k,v in REALMS.items()]
 
 # --------------------------------------------------------------------------- installer job
 # Browser equivalent of install-demo.sh: each stage is reported separately so the GUI can show
@@ -16,9 +18,9 @@ INSTALL_STEPS=[
     ('docker','Docker daemon accessible','docker info'),
     ('runtime','Isolated runtime directory ready','mkdir -m 700 <users-root>/<workspace>'),
     ('image','Demo image current','docker build (only when missing or the source changed)'),
-    ('container','Isolated container started','docker run --network host --user <uid:gid> --cap-drop ALL --cap-add NET_RAW'),
+    ('container','Isolated container started','docker run --network host --user <uid:gid> --cap-drop ALL --cap-add NET_RAW -e INFOBLOX_DEMO_REALM=<realm>'),
     ('health','Backend API healthy','GET /api/health inside the container'),
-    ('setup','Demo workspace initialized','demo setup (creates config.yaml from template)'),
+    ('setup','Demo workspace initialized','demo setup (creates config.yaml for the selected Infoblox realm)'),
 ]
 _installs={}
 _install_lock=threading.Lock()
@@ -46,7 +48,8 @@ def _run_install(job):
         if check and p.returncode!=0: raise RuntimeError((p.stderr or p.stdout).strip().splitlines()[-1] if (p.stderr or p.stdout).strip() else f'exit {p.returncode}')
         return p
     try:
-        r=dw.record(name,customer)
+        r=dw.record(name,customer,job.get('realm'))
+        if not r.get('realm'): log('# legacy workspace without a recorded realm: the portal URL comes from its existing config.yaml')
         def docker_ok():
             p=subprocess.run(['docker','info','--format','{{.ServerVersion}}'],text=True,capture_output=True)
             if p.returncode!=0: raise RuntimeError('Docker daemon is unavailable to the portal account')
@@ -83,21 +86,23 @@ def _run_install(job):
         step('container',container)
         dw.save_registry(r)
         step('health',lambda: f"Healthy · identity {dw.wait_health(r).get('se_identity','?')}")
-        step('setup',lambda: (sh(['docker','exec',r['container'],'demo','setup']) and 'Workspace and config.yaml ready'))
+        where=f"{LABELS[r['realm']]} portal {REALMS[r['realm']]}" if r.get('realm') else 'portal from existing config.yaml'
+        step('setup',lambda: (sh(['docker','exec',r['container'],'demo','setup']) and f'Workspace and config.yaml ready · {where}'))
         r['status']='running'; job['record']=r
     except Exception as e:
         job.setdefault('error',str(e))
     finally:
         job['done']=True; job['finished']=time.time()
 
-def start_install(name, customer):
+def start_install(name, customer, realm=None):
     name=sanitize(name); customer=customer.strip()
     if not customer: raise ValueError('Customer / demo name is required')
     if len(customer)>80: raise ValueError('Customer / demo name is too long')
+    realm=dw.resolve_realm(name,realm or None,dw.registered(name))   # validated before anything is started
     with _install_lock:
         cur=_installs.get(name)
         if cur and not cur.get('done'): return cur
-        job={'workspace':name,'customer':customer,'started':time.time(),'done':False,'error':None,'record':None,'log':[],
+        job={'workspace':name,'customer':customer,'realm':realm,'started':time.time(),'done':False,'error':None,'record':None,'log':[],
              'steps':[{'key':k,'label':l,'command':c,'status':'pending','detail':'','elapsed':None} for k,l,c in INSTALL_STEPS]}
         _installs[name]=job
         t=threading.Thread(target=_run_install,args=(job,),daemon=True); job['thread']=t; t.start()
@@ -130,7 +135,7 @@ class H(BaseHTTPRequestHandler):
         n=int(self.headers.get('Content-Length','0') or 0); return json.loads(self.rfile.read(n) or b'{}')
     def do_GET(self):
         p=urlparse(self.path).path
-        if p=='/api/health': return self._json({'ok':True,'product':PRODUCT,'mode':'workspace-manager','bind':'localhost','install_steps':[{'key':k,'label':l,'command':c} for k,l,c in INSTALL_STEPS]})
+        if p=='/api/health': return self._json({'ok':True,'product':PRODUCT,'mode':'workspace-manager','bind':'localhost','realms':REALM_CHOICES,'install_steps':[{'key':k,'label':l,'command':c} for k,l,c in INSTALL_STEPS]})
         if p=='/api/workspaces':
             rows=list_records()
             for r in rows:
@@ -154,7 +159,7 @@ class H(BaseHTTPRequestHandler):
         try: body=self._body()
         except Exception as e: return self._json({'error':f'Invalid JSON: {e}'},400)
         if p=='/api/workspaces/install':
-            try: return self._json(_install_view(start_install(body.get('workspace',''),str(body.get('customer','')))),202)
+            try: return self._json(_install_view(start_install(body.get('workspace',''),str(body.get('customer','')),body.get('realm'))),202)
             except ValueError as e: return self._json({'error':str(e)},400)
         if p=='/api/workspaces/open':
             # Legacy one-shot flow kept for scripted callers.
@@ -162,7 +167,8 @@ class H(BaseHTTPRequestHandler):
                 name=sanitize(body.get('workspace','')); customer=str(body.get('customer','')).strip(); key=str(body.get('infoblox_api_key','')).strip()
                 if not customer: return self._json({'error':'Customer / demo name is required'},400)
                 if not key: return self._json({'error':'Infoblox API key is required'},400)
-                r=create(name,customer)
+                try: r=create(name,customer,realm=body.get('realm'))
+                except ValueError as e: return self._json({'error':str(e)},400)
                 code,data=_proxy(name,'POST','/api/credentials',{'infoblox_api_key':key})
                 if code>=400: return self._json(data,code)
                 code,ready=_proxy(name,'POST','/api/readiness',{},timeout=120)

@@ -1,4 +1,5 @@
 # Keep the image to what the runtime needs; never bake local state, secrets or tooling caches into it.
+# (The Dockerfile also copies only backend/, config/, data/, vendor/ and requirements.txt.)
 .git
 .github
 .claude
@@ -13,17 +14,21 @@ venv
 sonar-project.properties
 
 # Local runtime state and secrets (workspaces live in the bind-mounted /workspace, not the image)
-state/
-reports/
-logs/
+**/state
+**/reports
+**/logs
+**/runtime
+**/web-jobs
 **/.demo-secrets
 **/deployment-state
 **/.pending-plan.json
-**/web-jobs
-.env
+**/.env*
 *.env
 *.pem
 *.key
-config/config.yaml
+**/config.yaml
 config/*.local.yaml
-telemetry.config.yaml
+**/telemetry.config.yaml
+**/*.bak
+**/*.before-uid-fix
+**/*.zip

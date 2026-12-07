@@ -1,5 +1,7 @@
 """Single front door for a shared, admin-installed multi-user sales demo."""
 from __future__ import annotations
+import yaml
+from demo_realm import REALMS, LABELS, portal, pinned_realm, describe
 import argparse, getpass, os, shutil, signal, subprocess, sys, time, urllib.request
 from pathlib import Path
 from demo_identity import identity, secure_workspace, secure_file
@@ -18,15 +20,29 @@ def _init_workspace() -> int:
     if not cfg.exists():
         shutil.copy2(ROOT / "config" / "unified.example.yaml", cfg); created = True
     else: created = False
+    # The installer / workspace portal pins the runtime to one Infoblox realm. A fresh config takes that
+    # realm; an existing config must already point at the same portal (never silently re-pointed).
+    realm = pinned_realm()
+    data = yaml.safe_load(cfg.read_text()) or {}
+    if realm:
+        if created:
+            data.setdefault('infoblox', {}).update(realm=realm, base_url=REALMS[realm])
+            (data.get('telemetry_integration') or {}).pop('tenant_url', None)
+            cfg.write_text(yaml.safe_dump(data, sort_keys=False))
+        elif portal(data.get('infoblox')) != REALMS[realm]:
+            raise RuntimeError(f"This runtime was installed for {LABELS[realm]} ({REALMS[realm]}) but {cfg} points at "
+                               f"{portal(data.get('infoblox'))}. Restore the original portal setting; it was not changed.")
     secure_file(cfg)
+    r = describe(portal(data.get('infoblox')))
     user=identity(); print(f"Sales user: {user}")
+    print(f"Infoblox portal: {r['label']} ({r['url']})" + (" - pinned by installer" if realm else ""))
     if user == 'ssm-user':
         print('WARNING: Session Manager is using shared OS user ssm-user.')
         print('         Fine for single-user testing; NOT for concurrent sales users.')
         print('         Configure SSM Run As / unique Linux users before multi-user rollout.')
     print(f"Workspace: {WORKSPACE}")
     print(f"Config: {cfg}" + (" (created from template)" if created else " (preserved)"))
-    print("Next: start the UI with: demo web start")
+    print("Next: load the API key and run demo readiness (CLI), or start the UI with: demo web start")
     return 0
 
 def _pid():

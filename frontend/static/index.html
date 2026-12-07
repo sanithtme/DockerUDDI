@@ -16,6 +16,7 @@
   </div>
   <div class="topbar-meta">
     <span class="chip" id="wsChip" title="Workspace"></span>
+    <span class="chip" id="realmChip" title="Infoblox Portal realm"></span>
     <span class="chip" id="idChip" title="SE identity"></span>
     <span class="pill" id="statusPill"><span class="dot"></span><span>Connecting</span></span>
   </div>
@@ -47,6 +48,7 @@
             <div class="stack" style="gap:14px">
               <label class="field"><span>SE / workspace name</span><input type="text" id="wsName" placeholder="e.g. sanith" autocomplete="off" maxlength="48"><small class="help">Lowercase letters, digits, dot, dash or underscore. It labels ownership; it does not authenticate anyone.</small></label>
               <label class="field"><span>Customer / demo name</span><input type="text" id="wsCustomer" placeholder="e.g. ACME Bank" autocomplete="off" maxlength="80"></label>
+              <label class="field"><span>Infoblox realm</span><select id="wsRealm"><option value="">Select the portal your tenant lives in…</option></select><small class="help" id="wsRealmHelp">Fixed for the life of the workspace. Every API call (provisioning and traffic) goes to this portal only. An existing workspace keeps its realm; create a new workspace for a different one.</small></label>
               <button class="btn primary lg" id="installBtn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Run demo installer</button>
             </div>
           </div>
@@ -71,6 +73,7 @@
       <div class="explain">
         <div class="explain-grid">
           <div class="ex"><div class="ex-ico" data-ico="box"></div><div><b>Isolated container</b><span>One container per SE workspace. Runs with <code>--cap-drop ALL --cap-add NET_RAW</code>, never <code>--privileged</code>.</span></div></div>
+          <div class="ex"><div class="ex-ico" data-ico="globe"></div><div><b>One Infoblox realm</b><span>US, EU, Sydney or Stage. The container is pinned to that portal over HTTPS; redirects are refused, so the API key never reaches another host.</span></div></div>
           <div class="ex"><div class="ex-ico" data-ico="folder"></div><div><b>Persistent workspace</b><span>Deployment state, locks, logs and reports survive restarts in a 0700 directory owned by the workspace.</span></div></div>
           <div class="ex"><div class="ex-ico" data-ico="shield"></div><div><b>Localhost only</b><span>The backend binds to 127.0.0.1. SEs reach it through authenticated SSM port forwarding.</span></div></div>
           <div class="ex"><div class="ex-ico" data-ico="key"></div><div><b>No baked secrets</b><span>No API keys in the image, Git or config. The key is entered in step 2 and held in memory only.</span></div></div>
@@ -185,7 +188,7 @@
       <div class="section-title"><h2>Danger zone</h2><span class="line"></span></div>
       <div class="card" style="border-color:var(--bad-line)">
         <div class="row">
-          <div class="spacer"><b>Clean up this deployment</b><p class="small muted">Deletes and verifies this deployment's AWS VPN connections, customer gateways, demo client and security groups; the shared VPC/VGW stays. The NIOS-XaaS service in the Infoblox Portal is <b>not</b> deleted automatically, and cleanup finishes once it is verified gone. A cleaned deployment cannot be resumed.</p></div>
+          <div class="spacer"><b>Clean up this deployment</b><p class="small muted" id="cleanupText">Checking whether cleanup is available…</p></div>
           <button class="btn danger" id="cleanupBtn">Clean up…</button>
         </div>
       </div>
@@ -293,7 +296,7 @@
             </div>
             <div class="explain"><h4>Isolation</h4><div class="stack" style="gap:10px">
               <div class="ex"><div class="ex-ico" data-ico="users"></div><div><b>Synthetic identities</b><span>Generated hostnames and locally administered MACs from a per-workspace prefix. Asset Insights inventory is never touched.</span></div></div>
-              <div class="ex"><div class="ex-ico" data-ico="eye"></div><div><b>Verify leases</b><span>Leases appear in the Infoblox Portal under the demo IP space created in step 6.</span></div></div>
+              <div class="ex"><div class="ex-ico" data-ico="eye"></div><div><b>Verify leases</b><span>Leases appear in the Infoblox Portal under this deployment's own IP space (<code>demo-&lt;deployment id&gt;</code>), created in step 6.</span></div></div>
             </div></div>
           </div>
         </div>

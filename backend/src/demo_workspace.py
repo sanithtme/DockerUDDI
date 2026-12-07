@@ -2,6 +2,7 @@ from __future__ import annotations
 import hashlib, json, os, re, subprocess, time
 from pathlib import Path
 import requests
+from demo_realm import REALMS, LABELS, ENV as REALM_ENV
 
 BASE = Path(os.environ.get('INFOBLOX_DEMO_USERS_ROOT','/var/lib/infoblox-nios-xaas-demo/users'))
 REGISTRY = Path(os.environ.get('INFOBLOX_DEMO_REGISTRY','/var/lib/infoblox-nios-xaas-demo/workspaces.json'))
@@ -27,10 +28,33 @@ def mac_prefix_for(name:str)->str:
     return f'02:{d[0]:02x}:{d[1]:02x}'
 
 
-def record(name:str, customer:str='')->dict:
+def check_realm(realm):
+    if realm is None or realm=='': return None
+    if realm not in REALMS: raise ValueError(f"Unknown Infoblox realm {realm!r}; choose one of: {', '.join(f'{k} ({LABELS[k]})' for k in REALMS)}")
+    return realm
+
+
+def record(name:str, customer:str='', realm=None)->dict:
     name=sanitize(name); p=BASE/name
     return {'workspace':name,'customer':customer.strip(),'container':f'infoblox-demo-{name}',
-            'path':str(p),'port':port_for(name),'mac_prefix':mac_prefix_for(name)}
+            'path':str(p),'port':port_for(name),'mac_prefix':mac_prefix_for(name),'realm':check_realm(realm)}
+
+
+def resolve_realm(name, requested, existing):
+    """Realm for an install/open request.
+
+    New workspace: an explicit realm is required. Existing workspace: the recorded realm is kept and a different
+    request is refused (its config.yaml and any deployment belong to that portal). A legacy workspace recorded
+    before realms existed keeps no pin; its portal comes from its own config.yaml."""
+    requested=check_realm(requested)
+    if not existing:
+        if not requested: raise ValueError('Select the Infoblox realm (US, EU, Sydney or Stage) for a new workspace')
+        return requested
+    have=existing.get('realm')
+    if have and requested and requested!=have:
+        raise ValueError(f"Workspace {name} is installed for {LABELS.get(have,have)}; it cannot be switched to {LABELS[requested]}. "
+                         'Create a new workspace for a different realm.')
+    return have
 
 
 def ensure_dirs(r):
@@ -43,7 +67,7 @@ def image_exists()->bool:
 
 
 SOURCE_LABEL='infoblox.demo.source'
-SOURCE_PARTS=('backend','config','Dockerfile','pyproject.toml','.dockerignore')
+SOURCE_PARTS=('backend','config','data','vendor','requirements.txt','Dockerfile','pyproject.toml','.dockerignore')
 
 
 def source_fingerprint()->str:
@@ -96,19 +120,21 @@ def docker_args(r):
             '-e','INFOBLOX_DEMO_WORKSPACE=/workspace','-e',f"INFOBLOX_DEMO_OWNER={r['workspace']}",
             '-e',f"INFOBLOX_DEMO_CUSTOMER={r['customer']}",'-e',f"INFOBLOX_DEMO_RUNTIME_ID={r['workspace']}",
             '-e',f"INFOBLOX_DEMO_DHCP_MAC_PREFIX={r['mac_prefix']}",
+            *(['-e',f"{REALM_ENV}={r['realm']}"] if r.get('realm') else []),
             IMAGE,'demo','web','foreground','--host','127.0.0.1','--port',str(r['port'])]
 
 
 def container_drift(r):
     """Reasons an existing container no longer matches docker_args() (empty list = up to date)."""
-    x=subprocess.run(['docker','inspect','-f','{{.HostConfig.NetworkMode}}|{{.Config.User}}|{{.Image}}',r['container']],text=True,capture_output=True)
+    x=subprocess.run(['docker','inspect','-f','{{.HostConfig.NetworkMode}}|{{.Config.User}}|{{.Image}}|{{range .Config.Env}}{{println .}}{{end}}',r['container']],text=True,capture_output=True)
     if x.returncode!=0: return []
-    net,user,img=(x.stdout.strip().split('|')+['','',''])[:3]
+    net,user,img,env=(x.stdout.strip().split('|',3)+['','','',''])[:4]
     want=subprocess.run(['docker','image','inspect','-f','{{.Id}}',IMAGE],text=True,capture_output=True).stdout.strip()
     out=[]
     if net!='host': out.append(f'network mode {net or "default"} (expected host)')
     if user!=runtime_user(): out.append(f'user {user or "root"} (expected {runtime_user()})')
     if want and img and img!=want: out.append('built from an older image')
+    if r.get('realm') and f"{REALM_ENV}={r['realm']}" not in env.splitlines(): out.append(f"realm not pinned to {LABELS[r['realm']]}")
     return out
 
 
@@ -130,6 +156,11 @@ def save_registry(r):
     REGISTRY.parent.mkdir(parents=True,exist_ok=True)
     data=_registry_data(); data[r['workspace']]=r
     REGISTRY.write_text(json.dumps(data,indent=2)+'\n'); os.chmod(REGISTRY,0o600)
+
+
+def registered(name):
+    """The saved registry entry for a workspace, or None if it was never installed by this portal."""
+    return _registry_data().get(sanitize(name))
 
 
 def get_record(name):
@@ -154,8 +185,8 @@ def wait_health(r, timeout=45):
     raise RuntimeError(f'Workspace container started but web health did not become ready: {last}')
 
 
-def create(name,customer='', build_if_missing=True):
-    r=record(name,customer); ensure_dirs(r)
+def create(name,customer='', build_if_missing=True, realm=None):
+    r=record(name,customer,resolve_realm(sanitize(name),realm,registered(name))); ensure_dirs(r)
     if build_if_missing: ensure_image()
     inspect=subprocess.run(['docker','inspect',r['container']],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     if inspect.returncode==0:
