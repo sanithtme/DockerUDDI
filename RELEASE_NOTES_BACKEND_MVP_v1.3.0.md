@@ -58,6 +58,8 @@ New in 1.3.0:
 - **Retry safety:** CSP discovery runs for new deployments too. A retried plan whose own endpoint is still provisioning waits for it instead of POSTing a second universal service.
 - **Access locations:** matched when attached to the owned endpoint. A matching site name is accepted only if it isn't attached to a different endpoint.
 - **VPN reuse:** requires the expected customer gateway, VGW and inside CIDR. A mismatch (for example, a changed PoP IP) blocks with no change.
+- **Shared network allocation across realms:** all realms share one AWS account, VPC, route table and VGW, so service and tunnel networks must be unique across every realm, or BGP routes overlap. The allocator never filters by realm: it treats as used every service network tagged on our customer gateways and client instances, every tunnel CIDR on any VPN in the account, and every network in this runtime's own checkpoints. Regression tests now pin this.
+- **Saved plans revalidated:** a dry-run plan is visible only to its own runtime. Before it is executed, its service network and tunnel CIDRs are re-checked against AWS. If another deployment in any realm has taken one since, deploy refuses before any Infoblox or AWS change and asks for a new plan.
 - **`doctor`:** authenticates against the selected portal and prints it.
 - **Errors:** `ClientError` and `RequestException` exit 2 with a message instead of a traceback.
 - **Cleanup:** `demo cleanup` refuses (`CLEANUP_ENABLED=False`) and leaves state and PSKs untouched. The verified AWS cleanup from v2.3.0 (`cleanup_aws`, `aws-cleaned` until the CSP endpoint is verifiably absent) is kept and unit-tested for re-enabling.
@@ -138,7 +140,7 @@ New in 1.3.0:
 - Automatic ten-day cleanup: needs a scheduler and authorized durable credentials.
 - CSP deletion contract and AWS ownership verification, live.
 - BGP/NHT root cause.
-- Central atomic network allocation across runtimes.
+- Central atomic network allocation across runtimes and realms. A new deployment's /24 becomes visible to other runtimes only when its customer gateways are tagged in AWS, after the NIOS-XaaS service is provisioned (up to about 15 minutes). Two runtimes, in any realm, that allocate in that window can choose the same /24. Avoiding that needs a shared transactional registry (SQLite on one controller, or DynamoDB conditional writes across controllers).
 - API-key-to-tenant binding and complete entitlement checks.
 - Strong user isolation: the shared SSM user, Docker and the instance role.
 - Live testing in all four realms.

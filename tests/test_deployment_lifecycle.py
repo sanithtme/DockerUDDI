@@ -290,6 +290,55 @@ class VpnReuse(ToolCase):
                 self.aws_with(bad).vpn("cgw-1", "vgw-1", "169.254.21.0/30", "k", self.DEP, 1)
 
 
+class SharedAllocation(ToolCase):
+    """All realms share one AWS account, VPC and VGW, so network allocation must ignore the Infoblox realm."""
+    CFG = "platform: {aws_region: eu-north-1}\ninfoblox: {realm: stage, service_location: X}\nvpn: {}\nservices: {}\n"
+
+    def tearDown(self):
+        os.environ.pop("INFOBLOX_DEMO_REALM", None)
+        super().tearDown()
+
+    def platform(self, cgw_nets=(), client_nets=(), vpn_cidrs=()):
+        tag = lambda net, dep: [{"Key": "ManagedBy", "Value": self.t.MANAGED}, {"Key": "DeploymentId", "Value": dep}, {"Key": "ServiceNetwork", "Value": net}]
+        ec2 = types.SimpleNamespace(
+            describe_customer_gateways=lambda **kw: {"CustomerGateways": [{"State": "available", "Tags": tag(n, f"demo-cgw-{i}")} for i, n in enumerate(cgw_nets)]},
+            describe_instances=lambda **kw: {"Reservations": [{"Instances": [{"Tags": tag(n, f"demo-vm-{i}")} for i, n in enumerate(client_nets)]}]},
+            describe_vpn_connections=lambda **kw: {"VpnConnections": [{"State": "available", "Options": {"TunnelOptions": [{"TunnelInsideCidr": c}]}} for c in vpn_cidrs]})
+        p = object.__new__(self.t.Platform)
+        p.cfg = {"service_network_pool": {"cidr": "10.20.0.0/16", "prefix": 24}}
+        p.ec2 = ec2
+        p.shared = lambda dry=False: {"vpc_id": "vpc-1", "subnet_id": "subnet-1", "route_table_ids": ["rtb-1"]}
+        return p
+
+    def test_networks_of_every_realm_count_as_used(self):
+        # Resources carry no realm tag: a US, an EU and a Sydney deployment all block their /24 for a Stage runtime.
+        p = self.platform(cgw_nets=["10.20.0.0/24", "10.20.1.0/24"], client_nets=["10.20.2.0/24"])
+        self.state("demo-local", "bgp-attention", service_network={"cidr": "10.20.3.0/24"}, portal_url="https://stage.csp.infoblox.com")
+        for realm in ("us", "eu", "au", "stage"):
+            os.environ["INFOBLOX_DEMO_REALM"] = realm
+            self.assertEqual(p.used_service_networks(), {"10.20.0.0/24", "10.20.1.0/24", "10.20.2.0/24", "10.20.3.0/24"})
+            self.assertEqual(p.reserve_service("demo-new")["cidr"], "10.20.4.0/24")
+
+    def test_saved_plan_is_revalidated_against_shared_aws(self):
+        p = self.platform(cgw_nets=["10.20.9.0/24"], vpn_cidrs=["169.254.41.0/30"])
+        p.revalidate_plan("demo-ok", {"cidr": "10.20.8.0/24"}, ["169.254.40.0/30"])        # still free: accepted
+        with self.assertRaisesRegex(RuntimeError, r"stale: service network 10\.20\.9\.0/24, tunnel CIDR 169\.254\.41\.0/30.*every Infoblox realm"):
+            p.revalidate_plan("demo-old", {"cidr": "10.20.9.0/24"}, ["169.254.40.0/30", "169.254.41.0/30"])
+
+    def test_deploy_refuses_stale_saved_plan_before_any_csp_call(self):
+        Path("config.yaml").write_text(self.CFG)
+        self.t.PLAN.parent.mkdir(parents=True, exist_ok=True)
+        self.t.PLAN.write_text(json.dumps({"deployment_id": "demo-planned", "portal_url": "https://stage.csp.infoblox.com",
+                                           "service_network": {"cidr": "10.20.9.0/24", "dns": "10.20.9.3", "neighbours": []},
+                                           "tunnel_inside_cidrs": ["169.254.40.0/30", "169.254.41.0/30"]}))
+        p = self.platform(cgw_nets=["10.20.9.0/24"])          # taken meanwhile by a deployment from another realm
+        self.t.Platform = lambda cfg, vpn: p
+        self.t.CSP = lambda *a, **kw: self.fail("a stale plan must not reach the Infoblox API")
+        with self.assertRaisesRegex(RuntimeError, "Saved plan demo-planned is stale"):
+            self.t.deploy(args())
+        self.assertFalse(self.t.spath("demo-planned").exists())   # nothing checkpointed
+
+
 class FakeEC2:
     def __init__(self, vpns=None, cgws=None, instances=None, sgs=None, fail=()):
         self.vpns = {v["VpnConnectionId"]: v for v in (vpns or [])}

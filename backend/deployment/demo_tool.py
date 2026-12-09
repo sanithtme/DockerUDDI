@@ -275,6 +275,19 @@ class Platform:
             for c in st.get('tunnel_inside_cidrs',[]) or []:
                 if c: used.add(str(ipaddress.ip_network(c,strict=False)))
         return used
+    def revalidate_plan(self,depid,svc,tunnels):
+        """Refuse a saved plan whose networks were taken after it was made.
+
+        A dry-run plan is visible only to its own runtime. Deployments in every realm share this AWS account, VPC and VGW,
+        so a /24 or tunnel /30 reused by another deployment would put overlapping BGP routes on the shared route table."""
+        taken=[]
+        if svc and svc.get('cidr') in self.used_service_networks(): taken.append(f"service network {svc['cidr']}")
+        used=self.used_tunnel_cidrs()
+        taken+=[f'tunnel CIDR {c}' for c in (tunnels or []) if c in used]
+        if taken:
+            raise RuntimeError(f"Saved plan {depid} is stale: {', '.join(taken)} now in use by another deployment "
+                               '(deployments in every Infoblox realm share this AWS account). No changes were made. '
+                               'Discard the plan and plan again (demo deploy --dry-run --new).')
     def reserve_tunnel_cidrs(self,depid,planned=None,count=2):
         if planned and len(planned)>=count:
             return planned[:count]
@@ -565,6 +578,8 @@ def deploy(a):
     svc=p.reserve_service(depid,dry=a.dry_run,planned=planned_svc)
     existing_tunnels=(existing_state or {}).get('tunnel_inside_cidrs')
     planned_tunnels=existing_tunnels or (plan or {}).get('tunnel_inside_cidrs')
+    if plan and not existing_state:
+        p.revalidate_plan(depid,planned_svc,planned_tunnels)
     tunnel_cidrs=p.reserve_tunnel_cidrs(depid,planned=planned_tunnels)
     vpn_cfg=dict(c['vpn']); vpn_cfg['tunnel_inside_cidrs']=tunnel_cidrs
     env['service_network']=svc['cidr']
