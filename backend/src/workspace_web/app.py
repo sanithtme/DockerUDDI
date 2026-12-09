@@ -109,7 +109,7 @@ def start_install(name, customer, realm=None):
         return job
 
 # --------------------------------------------------------------------------- per-workspace proxy
-PROXY_GET={'/state','/config','/health'}
+PROXY_GET={'/state','/config','/health','/insights'}
 PROXY_POST={'/readiness','/credentials','/config','/job/stop'}
 RUN_RE=re.compile(r'^/run/[a-z]+$')
 

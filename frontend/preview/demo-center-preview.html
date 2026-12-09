@@ -375,6 +375,39 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
 .empty b{display:block;color:var(--text-2);font-size:14px;margin-bottom:4px}
 
 /* ---------------------------------------------------------------- responsive */
+/* ---- discovery, traffic results */
+.bars{display:flex;flex-direction:column;gap:8px}
+.bar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:baseline;font-size:13px}
+.bar b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar span{font-variant-numeric:tabular-nums;color:var(--text-2)}
+.bar i{grid-column:1/-1;display:block;height:6px;border-radius:3px;background:var(--surface-2);overflow:hidden}
+.bar i em{display:block;height:100%;background:var(--ib-green);border-radius:3px}
+.filter{height:32px;padding:0 10px;border:1px solid var(--line-strong);border-radius:8px;font:inherit;font-size:13px;width:min(320px,100%);background:var(--surface);color:var(--text)}
+.scroll{overflow-x:auto}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl th{text-align:left;font-size:11.5px;font-weight:650;color:var(--text-3);padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap;background:var(--surface-2)}
+.tbl td{padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+.tbl tr:last-child td{border-bottom:0}
+.tbl td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.tbl .ok{color:var(--ok);font-weight:600}.tbl .bad{color:var(--bad);font-weight:600}
+.tbl-foot{padding:10px 12px;font-size:12.5px;color:var(--text-3);border-top:1px solid var(--line)}
+.domlist{list-style:none;margin:0;padding:0;columns:2;column-gap:24px}
+.domlist li{padding:3px 0;break-inside:avoid;overflow-wrap:anywhere}
+.domlist li small{color:var(--text-3);font-family:var(--font);margin-left:6px}
+.runs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:12px}
+.run{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;display:flex;flex-direction:column;gap:8px}
+.run-head{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.run-head b{font-size:14px}
+.run-head time{font-size:12px;color:var(--text-3);white-space:nowrap}
+.run-figs{display:flex;gap:18px;flex-wrap:wrap}
+.run-figs div{display:flex;flex-direction:column}
+.run-figs b{font-size:20px;font-variant-numeric:tabular-nums;line-height:1.1}
+.run-figs span{font-size:11.5px;color:var(--text-3)}
+.run .chips{display:flex;flex-wrap:wrap;gap:6px}
+.rc{font-size:11.5px;padding:2px 8px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);font-variant-numeric:tabular-nums}
+.rc.bad{background:var(--bad-bg);border-color:var(--bad-line);color:var(--bad)}
+.run p{margin:0;font-size:12.5px;color:var(--text-2)}
+@media (max-width:700px){.domlist{columns:1}.tbl .hide-sm{display:none}}
 @media (max-width:1100px){.g4{grid-template-columns:repeat(2,minmax(0,1fr))}.split{grid-template-columns:1fr}}
 @media (max-width:900px){
   .shell{grid-template-columns:minmax(0,1fr)}
@@ -593,11 +626,36 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
       </div>
     </section>
 
-    <!-- ============================================================ 6 SERVICES -->
+    <!-- ============================================================ 6 DISCOVERY -->
+    <section class="panel" id="p-discovery">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Step 6 · Discover devices</div>
+          <h1>See the devices the demo will speak for</h1>
+          <p class="lead">Asset Insights finds the customer's devices; DNS and Threat Defense traffic is then sent on their behalf so the portal attributes activity to real assets. TIDE supplies the live threat domains used in Threat Defense scenarios.</p>
+        </div>
+        <div class="actions row"><button class="btn" id="discoverBtn">Refresh devices</button><button class="btn" id="tideBtn">Fetch TIDE domains</button><button class="btn primary" id="prepareBtn">Prepare both</button></div>
+      </div>
+      <div id="discBanner"></div>
+      <div class="grid g4" id="discStats" style="margin-top:16px"></div>
+      <div class="split" style="margin-top:16px">
+        <div class="card"><div class="card-head"><div><h3>By discovery source</h3><div class="sub">An asset can be seen by several sources</div></div></div><div class="bars" id="discSources"></div></div>
+        <div class="card"><div class="card-head"><div><h3>By device type</h3><div class="sub">Top types in the inventory</div></div></div><div class="bars" id="discTypes"></div></div>
+      </div>
+      <div class="section-title"><h2>Devices</h2><span class="line"></span><input type="search" id="devFilter" class="filter" placeholder="Filter by name, IP, MAC, type…" autocomplete="off"></div>
+      <div class="card" style="padding:0"><div class="scroll"><table class="tbl" id="devTable"></table></div></div>
+      <div class="section-title"><h2>Threat intelligence (TIDE)</h2><span class="line"></span><span class="pill" id="tidePill">Not fetched</span></div>
+      <div class="split">
+        <div class="card"><div class="card-head"><div><h3>Threat categories</h3><div class="sub" id="tideSub">Snapshot used by Threat Defense scenarios</div></div></div><div class="bars" id="tideCats"></div></div>
+        <div class="card"><div class="card-head"><div><h3>Sample domains</h3><div class="sub">First entries of the snapshot; queried only by Threat Defense runs</div></div></div><ul class="domlist mono small" id="tideSample"></ul></div>
+      </div>
+    </section>
+
+    <!-- ============================================================ 7 SERVICES -->
     <section class="panel" id="p-services">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 6 · Enable services</div>
+          <div class="eyebrow">Step 7 · Enable services</div>
           <h1>Enable DNS, DHCP and Threat Defense</h1>
           <p class="lead">Turn NIOS-XaaS capabilities on or off, then prepare each service for the demo: an authoritative DNS zone, a DHCP network, and live threat intelligence for Threat Defense.</p>
         </div>
@@ -605,23 +663,19 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
       </div>
       <div id="svcBanner"></div>
       <div class="grid g3" id="svcCards" style="margin-top:16px"></div>
-      <div class="section-title"><h2>Demo data</h2><span class="line"></span></div>
-      <div class="card">
+      <div class="card" style="margin-top:16px">
         <div class="row">
-          <div class="spacer">
-            <b>Prepare Asset Insights inventory and TIDE threat domains</b>
-            <p class="small muted">Pulls the tenant's discovered devices, which DNS and Threat Defense queries are sent on behalf of. Also takes a snapshot of active threat domains. Run this once before individual traffic runs.</p>
-          </div>
-          <div class="row"><div class="stat" style="padding:10px 14px"><div class="k">Assets</div><div class="v" id="dataAssets">—</div></div><div class="stat" style="padding:10px 14px"><div class="k">Threat domains</div><div class="v" id="dataTide">—</div></div><button class="btn dark" id="prepareBtn">Prepare data</button></div>
+          <div class="spacer"><b>Demo data</b><p class="small muted">Devices: <b id="dataAssets">—</b> · Threat domains: <b id="dataTide">—</b>. Refresh both in step 6.</p></div>
+          <button class="btn sm" data-goto="discovery">Go to step 6</button>
         </div>
       </div>
     </section>
 
-    <!-- ============================================================ 7 TRAFFIC -->
+    <!-- ============================================================ 8 TRAFFIC -->
     <section class="panel" id="p-traffic">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 7 · Generate traffic</div>
+          <div class="eyebrow">Step 8 · Generate traffic</div>
           <h1>Generate DNS, Threat Defense and DHCP queries</h1>
           <p class="lead">Send controlled, rate-limited traffic to the deployed NIOS-XaaS service IP, so the customer sees real activity in the Infoblox Portal. Every run can be previewed first as a dry run.</p>
         </div>
@@ -638,6 +692,7 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
         <div class="split">
           <div class="card stack">
             <div><div class="field"><span>Traffic profile</span></div><div class="seg" id="dnsProfile"><button class="on" data-v="normal">Normal</button><button data-v="security-demo">Security demo</button></div><p class="small faint" style="margin-top:6px" id="dnsProfileHelp"></p></div>
+            <div><div class="field"><span>Device identity</span></div><div class="seg" id="dnsMode"></div><p class="small faint" style="margin-top:6px" id="dnsModeHelp"></p></div>
             <div><div class="field"><span>Query types</span></div><div class="chips" id="dnsTypes"></div></div>
             <label class="field"><span>Devices (Asset Insights)</span><div class="range"><input type="range" id="dnsLimit" min="1" max="100" value="10"><output id="dnsLimitO">10</output></div></label>
             <label class="field"><span>Duration (seconds)</span><div class="range"><input type="range" id="dnsDur" min="5" max="300" step="5" value="30"><output id="dnsDurO">30</output></div></label>
@@ -648,16 +703,19 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
           <div class="stack">
             <div class="estimate" id="dnsEst"></div>
             <button class="btn primary lg" id="dnsRun" data-ico-btn="play">Send DNS queries</button>
-            <div class="explain">
-              <h4>What happens</h4>
-              <div class="stack" style="gap:10px">
-                <div class="ex"><div class="ex-ico" data-ico="users"></div><div><b>Sent as real devices</b><span>Queries carry the identity of devices discovered by Asset Insights, so the portal attributes activity to the right asset.</span></div></div>
-                <div class="ex"><div class="ex-ico" data-ico="target"></div><div><b>Only to your NIOS-XaaS</b><span>The safety allow-list permits only this deployment's service IP. Public resolvers are refused.</span></div></div>
-                <div class="ex"><div class="ex-ico" data-ico="gauge"></div><div><b>Rate-limited</b><span>Hard caps of 200 queries/sec in total and 900 seconds per run protect the tenant.</span></div></div>
+            <div class="card stack" style="gap:12px">
+              <div class="card-head" style="margin:0"><div><h3>Send one test query</h3><div class="sub">One device, one name; useful to show a single entry appearing in the portal</div></div></div>
+              <label class="field"><span>Device</span><select id="qAsset"></select></label>
+              <div class="row" style="gap:10px;align-items:flex-end">
+                <label class="field spacer"><span>Name</span><input type="text" id="qName" value="www.infoblox.com" spellcheck="false" autocomplete="off"></label>
+                <label class="field"><span>Type</span><select id="qType"></select></label>
               </div>
+              <button class="btn" id="qRun">Send test query</button>
             </div>
           </div>
         </div>
+        <div class="section-title"><h2>Recent DNS runs</h2><span class="line"></span></div>
+        <div class="runs" id="dnsRuns"></div>
       </div>
 
       <div class="tabpane" id="tab-td">
@@ -667,14 +725,18 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
             <label class="field"><span>Devices</span><div class="range"><input type="range" id="tdLimit" min="1" max="100" value="5"><output id="tdLimitO">5</output></div></label>
             <label class="field"><span>Duration (seconds)</span><div class="range"><input type="range" id="tdDur" min="5" max="300" step="5" value="30"><output id="tdDurO">30</output></div></label>
             <label class="field"><span>Base rate per device (queries/sec)</span><div class="range"><input type="range" id="tdRate" min="0.5" max="5" step="0.5" value="1"><output id="tdRateO">1</output></div></label>
+            <div><div class="field"><span>Device identity</span></div><div class="seg" id="tdMode"></div><p class="small faint" style="margin-top:6px" id="tdModeHelp"></p></div>
             <label class="switch"><input type="checkbox" id="tdDry"><span class="track"></span>Dry run: plan only, send nothing</label>
           </div>
           <div class="stack">
             <div class="estimate" id="tdEst"></div>
             <button class="btn primary lg" id="tdRun">Run Threat Defense scenario</button>
+            <div class="card"><div class="card-head"><div><h3>Threat domains in play</h3><div class="sub" id="tdDomSub">From the TIDE snapshot (step 6)</div></div></div><ul class="domlist mono small" id="tdDomains"></ul></div>
             <div class="banner"><div class="b-ico" data-ico="info"></div><div><b>Where to show it</b><p>Blocked and logged queries appear under Security Activity / Threat Defense reports in the Infoblox Portal. Allow a few minutes for aggregation. Whether a domain is blocked depends on the feeds your security policy enables.</p></div></div>
           </div>
         </div>
+        <div class="section-title"><h2>Recent Threat Defense runs</h2><span class="line"></span></div>
+        <div class="runs" id="tdRuns"></div>
       </div>
 
       <div class="tabpane" id="tab-dhcp">
@@ -692,13 +754,16 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
                 <div class="msg"><i>REQUEST</i><span class="arrow">client → server</span></div><div class="msg"><i>ACK</i><span class="arrow">server → client</span></div>
               </div>
               <div class="facts" id="dhcpFacts" style="margin-top:12px"></div>
+              <div class="row" style="margin-top:12px"><span class="spacer small muted">Check the portal's record of what was handed out.</span><button class="btn sm" id="leasesBtn">Read leases back</button></div>
             </div>
             <div class="explain"><h4>Isolation</h4><div class="stack" style="gap:10px">
               <div class="ex"><div class="ex-ico" data-ico="users"></div><div><b>Synthetic identities</b><span>Generated hostnames and locally administered MACs from a per-workspace prefix. Asset Insights inventory is never touched.</span></div></div>
-              <div class="ex"><div class="ex-ico" data-ico="eye"></div><div><b>Verify leases</b><span>Leases appear in the Infoblox Portal under this deployment's own IP space (<code>demo-&lt;deployment id&gt;</code>), created in step 6.</span></div></div>
+              <div class="ex"><div class="ex-ico" data-ico="eye"></div><div><b>Verify leases</b><span>Leases appear in the Infoblox Portal under this deployment's own IP space (<code>demo-&lt;deployment id&gt;</code>), created in step 7.</span></div></div>
             </div></div>
           </div>
         </div>
+        <div class="section-title"><h2>Recent DHCP clients</h2><span class="line"></span></div>
+        <div class="card" style="padding:0"><div class="scroll"><table class="tbl" id="dhcpRuns"></table></div></div>
       </div>
 
       <div class="tabpane" id="tab-full">
@@ -806,6 +871,44 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
   if (SC === 'cleanup') M.cleanup = { deployment_id: 'demo-20261203-090000-112233', phase: 'aws-cleaned', csp_cleanup: 'manual-required', aws_cleaned_at: '2026-12-04T11:02:00Z',
     csp_cleanup_detail: "NIOS-XaaS endpoint 'Infoblox-Sales-demo-20261203-090000-112233-Endpoint' and its universal service/access location are not deleted by this tool", service_network: { cidr: '10.20.4.0/24' } };
 
+  // ------------------------------------------------------------------ sample inventory, TIDE and run results
+  const TYPES = ['Windows workstation', 'macOS laptop', 'Linux server', 'Printer', 'IP phone', 'Network switch', 'Wireless AP', 'IoT camera'];
+  const SRCS = ['DHCP fingerprint', 'NIOS-X discovery', 'AWS', 'Azure', 'Endpoint agent'];
+  const DEVICES = Array.from({ length: 48 }, (_, i) => {
+    const t = TYPES[i % TYPES.length], n = i + 1;
+    return { asset_id: `ai-${1000 + n}`, hostname: `${['acme-ws', 'acme-mac', 'acme-srv', 'acme-prn', 'acme-phone', 'acme-sw', 'acme-ap', 'acme-cam'][i % 8]}-${String(n).padStart(3, '0')}`,
+      ip: i % 11 === 10 ? null : `10.30.${Math.floor(n / 40)}.${(n * 7) % 250 + 2}`, ips: i % 9 === 0 ? 2 : 1,
+      mac: `00:1b:${(17 + i).toString(16).padStart(2, '0')}:4c:${(n * 3 % 256).toString(16).padStart(2, '0')}:${(n * 5 % 256).toString(16).padStart(2, '0')}`,
+      type: t, vendor: ['Dell', 'Apple', 'HPE', 'HP', 'Cisco', 'Aruba', 'Ubiquiti', 'Axis'][i % 8], os: ['Windows 11', 'macOS 15', 'RHEL 9', null, null, 'IOS-XE', 'ArubaOS', null][i % 8],
+      source: SRCS[i % 5] + (i % 3 === 0 ? ',' + SRCS[(i + 2) % 5] : ''), last_seen: '2026-12-04T09:' + String(10 + i % 50).padStart(2, '0') + ':00Z', dns: i % 11 !== 10, dhcp: true };
+  });
+  const TIDE = [['phish-login-update.example', 'Phishing'], ['c2-beacon-relay.example', 'MalwareC2'], ['dga-xk2q9v7.example', 'MalwareC2DGA'], ['cryptominer-pool.example', 'Cryptocurrency'],
+    ['typo-squat-bank.example', 'Phishing'], ['exfil-dns-tunnel.example', 'DataExfiltration'], ['fake-invoice-portal.example', 'Phishing'], ['botnet-gateway.example', 'MalwareC2'],
+    ['adware-cdn-push.example', 'Grayware'], ['dga-p3m8w1z.example', 'MalwareC2DGA'], ['ransom-note-host.example', 'Ransomware'], ['credential-harvest.example', 'Phishing']];
+  const RUNS = [];
+  function addDnsRun(kind, label, mode, total) {
+    RUNS.unshift({ kind, label, started: iso(), total, answered: mode === 'spoof' ? total : Math.round(total * 0.97), failed: mode === 'spoof' ? 0 : Math.round(total * 0.03),
+      rcodes: mode === 'spoof' ? { NOERROR: total } : { NOERROR: Math.round(total * 0.82), NXDOMAIN: Math.round(total * 0.15) }, source_mode: mode,
+      achieved_qps: 9.8, devices: 10, dry_run: false, errors: [] });
+  }
+  addDnsRun('threat-defense', 'mixed-workload', 'spoof', 150); addDnsRun('dns', 'normal', 'spoof', 300);
+  for (let i = 3; i >= 1; i--) RUNS.unshift({ kind: 'dhcp', asset_id: `demo-dhcp-000${i}`, operation: 'request', ok: true, mac: `02:5a:c3:00:00:0${i}`, ip: `10.40.0.10${i}`, message: 'ok', timestamp: iso() });
+  function insights() {
+    if (!M.authed) return { locked: true };
+    const ready = M.dep && M.dep.phase === 'ready', have = ready && M.data;
+    const real = DEVICES, count = (k) => Object.entries(real.reduce((a, d) => { for (const v of String(d[k]).split(',')) a[v] = (a[v] || 0) + 1; return a; }, {})).sort((a, b) => b[1] - a[1]);
+    return {
+      discovery: have ? { updated_at: '2026-12-04T10:41:00Z', assets: 137, synthetic: 3, distinct_ips: 131, with_ip: 124, with_mac: 137, truncated: false,
+        by_source: count('source').map(([k, n]) => [k, n * 3]), by_type: count('type').map(([k, n]) => [k, n * 3]), devices: DEVICES } : null,
+      tide: have ? { fetched_at: '2026-12-04T10:41:00Z', count: 100, by_category: [['Phishing', 41], ['MalwareC2', 27], ['MalwareC2DGA', 14], ['Cryptocurrency', 9], ['Ransomware', 5], ['Grayware', 4]],
+        sample: TIDE.map(([name, category]) => ({ name, category })) } : null,
+      runs: have ? RUNS.slice(0, 40) : [],
+      traffic: { dns_source_mode: 'spoof', dns_server: '10.20.7.3', telemetry_config: !!ready,
+        helpers: { dnssend: true, dras: true, checked: true, ok: true, detail: 'Available: dras (DHCP) ok; ibdemo-dnssend (DNS spoof) ok' },
+        dhcp: { server: '10.20.7.3', provider: 'dras', relay: '10.10.1.123', ip_space: ready ? 'demo-' + DEP : null, mac_prefix: '02:5a:c3', subnets: ['10.40.0.0/24'] } },
+    };
+  }
+
   // ------------------------------------------------------------------ fake jobs
   const LINES = {
     deploy: ['+ demo deploy', 'Deployment ID: ' + DEP, 'Mode: NEW', 'Infoblox portal: EU https://csp.eu.infoblox.com', 'Shared VPC: vpc-0a1b2c3d4e5f60718', 'Allocated service network: 10.20.7.0/24 DNS: 10.20.7.3',
@@ -888,11 +991,17 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
       zones: [`DNS zones · ${body.operation}`, 'service', ['+ demo telemetry -- zones ' + body.operation, 'Zone demo.internal. on dns/host for 10.20.7.3', '✓ demo.internal. answers authoritatively (AA flag)']],
       ipam: [`DHCP network (IPAM) · ${body.operation}`, 'service', ['+ demo telemetry -- ipam ' + body.operation, 'IP space demo-' + DEP, 'Subnet 10.40.0.0/24 · range 10.40.0.100–10.40.0.200 → served by 10.20.7.3', '✓ DHCP network ready']],
       tide: ['Fetch TIDE threat domains', 'service', ['+ demo telemetry -- td fetch', 'TIDE active indicators: 100 record(s) -> 100 distinct domain(s)', '✓ snapshot saved: state/tide_domains.json']],
+      discover: ['Discover devices (Asset Insights)', 'service', ['+ demo telemetry -- discover', 'Asset Insights: 137 assets (124 with usable IPs), 3 new, 134 updated', '✓ inventory saved: state/assets.json']],
+      dnsquery: [`Test query · ${body.qtype} ${body.name}`, 'traffic', ['+ demo telemetry -- dns query --asset ' + body.asset_id + ' --name ' + body.name + ' --type ' + body.qtype, 'source_mode=spoof via ibdemo-dnssend: 1 query sent as ' + body.asset_id, '✓ sent (send-only; see the portal for the answer)']],
       prepare: ['Prepare Asset Insights inventory + TIDE domains', 'service', ['+ demo telemetry -- prepare', 'Asset Insights: 137 assets (124 with usable IPs)', 'TIDE: 100 threat domains', '✓ data prepared']],
       status: ['Deployment status check', 'status', ['+ demo status', 'Deployment : ' + DEP, '✓ Plan', '✓ NIOS-XaaS', '✓ AWS VPN', '✓ Demo client', '✓ Tunnel endpoints', '✓ BGP / routes', 'Result     : ✓ DEMO READY']],
     };
+    if (action === 'ipam' && body.operation === 'leases') map.ipam = ['DHCP leases · read back from the portal', 'service', ['+ demo telemetry -- ipam leases', 'IP space demo-' + DEP + ': 6 lease(s)', '02:5a:c3:00:00:01  10.40.0.101  demo-dhcp-0001  active', '02:5a:c3:00:00:02  10.40.0.102  demo-dhcp-0002  active', '✓ 6 leases read']];
     const m = map[action] || ['Operation', 'service', LINES.generic];
-    return startJob(action === 'traffic' ? 'traffic' : 'telemetry', m[0], m[1], m[2], 0.6);
+    const after = action === 'dns' && !body.dry_run ? () => addDnsRun('dns', body.profile || 'normal', body.source_mode || 'spoof', Math.round((body.limit || 10) * (body.rate || 1) * (body.duration || 30)))
+      : action === 'td' && !body.dry_run ? () => addDnsRun('threat-defense', body.scenario, body.source_mode || 'spoof', Math.round((body.limit || 5) * (body.rate || 1) * (body.duration || 30)))
+      : action === 'dhcp' && !body.dry_run ? () => { for (let i = 1; i <= (body.count || 5); i++) RUNS.unshift({ kind: 'dhcp', asset_id: `demo-dhcp-${String(i).padStart(4, '0')}`, operation: body.operation, ok: true, mac: `02:5a:c3:00:00:${i.toString(16).padStart(2, '0')}`, ip: body.operation === 'discover' ? `offer 10.40.0.${110 + i}` : `10.40.0.${110 + i}`, message: 'ok', timestamp: iso() }); } : null;
+    return startJob(action === 'traffic' ? 'traffic' : 'telemetry', m[0], m[1], m[2], 0.6, after);
   }
 
   function portalInstall(body) {
@@ -930,6 +1039,7 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
       if (m) { if (m[2] === '/install') return installView(); path = '/api' + m[2]; }
     }
     if (path === '/api/state') return state();
+    if (path === '/api/insights') return insights();
     if (path === '/api/config') {
       if (method === 'POST') { Object.assign(values, body.values || {}); M.configExists = true; }
       return configView();
@@ -1031,9 +1141,18 @@ const STEPS = [
   { id: 'params', title: 'Deployment parameters', sub: 'Region · VPN · services' },
   { id: 'provision', title: 'Provision NIOS-XaaS', sub: 'Live progress' },
   { id: 'status', title: 'Deployment status', sub: 'Tunnels · BGP · resources' },
+  { id: 'discovery', title: 'Discover devices', sub: 'Asset Insights · TIDE' },
   { id: 'services', title: 'Enable services', sub: 'DNS · DHCP · Threat Defense' },
   { id: 'traffic', title: 'Generate traffic', sub: 'DNS · TD · DHCP queries' },
 ];
+/* How DNS / Threat Defense queries carry a device's identity (backend --source-mode). */
+const MODES = [
+  { v: 'spoof', label: 'Device IP', help: 'Each query leaves with the device\'s own IP as its source, so the portal attributes it to that asset. Sent through the ibdemo-dnssend helper; send-only, so answers are seen in the portal, not here.' },
+  { v: 'edns', label: 'EDNS tag', help: 'Queries come from this controller and carry the device IP (and MAC) in an EDNS option. The portal attributes them only if a NIOS/NIOS-X forwarder passes the option on; confirm with a capture.' },
+  { v: 'direct', label: 'Controller', help: 'Queries come from this controller\'s IP. Activity is real but attributed to the controller, not the devices; answers are recorded.' },
+  { v: 'bind', label: 'Bind', help: 'Binds to each device IP before sending. Works only for addresses this host actually owns (lab aliases); otherwise falls back to the controller.' },
+];
+const modeLabel = v => MODES.find(m => m.v === v)?.label || v || '—';
 /* Infoblox Portal realms. The backend's /api/health "realms" list is authoritative; this is the offline fallback. */
 const REALMS_FALLBACK = [
   { realm: 'us', label: 'US', url: 'https://csp.infoblox.com' },
@@ -1124,7 +1243,8 @@ const EXIT_ATTENTION = 3; // backend: stopped in a resumable attention state (BG
 const S = {
   mode: null, health: null, ws: null, state: null, stateErr: null, cfg: null, cfgDirty: false, svcDraft: null,
   install: null, workspaces: [], active: 'install', lastJob: null, busy: new Set(), reverifying: false,
-  dns: { profile: 'normal', types: new Set(['A', 'AAAA']) }, td: { scenario: 'mixed-workload' }, dhcp: { op: 'request' },
+  dns: { profile: 'normal', types: new Set(['A', 'AAAA']), mode: null }, td: { scenario: 'mixed-workload', mode: null }, dhcp: { op: 'request' },
+  insights: null, devFilter: '',
 };
 
 async function api(path, { method = 'GET', body } = {}) {
@@ -1213,6 +1333,7 @@ function go(step) {
   try { history.replaceState(null, '', `#${step}`); } catch { /* sandboxed */ }
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (step === 'params' && !S.cfgDirty) loadConfig();
+  if (['discovery', 'services', 'traffic'].includes(step)) loadInsights().then(() => render());
 }
 function recommendedStep(x) {
   if (S.mode === 'portal' && !S.ws) return 'install';
@@ -1229,6 +1350,8 @@ function stepStates(x) {
   st.params = x.cfgExists ? 'done' : '';
   st.provision = x.ready ? 'done' : x.deploying ? 'running' : x.d ? 'attention' : '';
   st.status = x.ready ? 'done' : x.attention ? 'attention' : x.deploying ? 'running' : (x.d || x.s.cleanup_pending) ? 'attention' : '';
+  const disc = S.insights?.discovery;
+  st.discovery = x.running && /discover|prepare|tide/i.test(x.j.label || '') ? 'running' : disc?.assets ? 'done' : '';
   st.services = x.ready && x.s.data?.assets != null ? 'done' : '';
   st.traffic = x.running && x.j.kind === 'traffic' ? 'running' : '';
   return st;
@@ -1238,7 +1361,7 @@ function stepStates(x) {
 function render() {
   const x = derive();
   renderTop(x); renderRail(x); renderInstall(x); renderAccess(x); renderProvision(x);
-  renderStatus(x); renderServices(x); renderTraffic(x); renderConsole(x);
+  renderStatus(x); renderDiscovery(x); renderServices(x); renderTraffic(x); renderConsole(x);
 }
 function renderTop(x) {
   const ws = S.mode === 'portal' ? (S.ws || 'No workspace') : (S.health?.customer || 'Workspace');
@@ -1654,7 +1777,61 @@ async function cleanup() {
   try { await runAction('cleanup', { confirm_deployment_id: d.deployment_id }); } catch (e) { reportError(e, 'Cleanup: '); }
 }
 
-/* ------------------------------------------------------------------ 6 services */
+/* ------------------------------------------------------------------ 6 discovery */
+async function loadInsights() {
+  if (!base() || !derive().authed) { S.insights = null; return; }
+  try { const r = await wsApi('/insights'); S.insights = r.locked ? null : r; } catch { /* keep the last view */ }
+}
+const when = iso => { if (!iso) return '—'; const t = new Date(iso); return isNaN(t) ? String(iso) : t.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+function bars(rows) {
+  if (!rows?.length) return '<div class="empty">Nothing yet</div>';
+  const max = Math.max(...rows.map(r => r[1]), 1);
+  return rows.map(([k, n]) => `<div class="bar"><b title="${esc(k)}">${esc(k)}</b><span>${num(n)}</span><i><em style="width:${Math.max(2, n / max * 100)}%"></em></i></div>`).join('');
+}
+function renderDiscovery(x) {
+  const ins = S.insights, d = ins?.discovery, t = ins?.tide, ban = $('#discBanner');
+  const why = !x.ready ? 'Requires a DEMO READY deployment' : x.running ? 'Another operation is running' : '';
+  ['discoverBtn', 'tideBtn', 'prepareBtn'].forEach(id => gate($('#' + id), !!why, why));
+  if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
+  else if (!x.authed) ban.innerHTML = banner('warn', 'key', 'API key required', 'The inventory is shown once the API key is validated for this session.', '<button class="btn sm" data-goto="access">Go to step 2</button>');
+  else if (!x.ready) ban.innerHTML = banner('warn', 'rocket', 'Discovery runs against a DEMO READY deployment', 'It uses the deployment\'s portal and traffic settings. Finish provisioning first.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (d?.error) ban.innerHTML = banner('bad', 'alert', 'Device inventory unreadable', esc(d.error));
+  else if (!d) ban.innerHTML = banner('', 'db', 'No devices discovered yet', 'Select <b>Refresh devices</b> to pull the tenant\'s Asset Insights inventory, or <b>Prepare both</b> to also snapshot TIDE threat domains.');
+  else ban.innerHTML = banner('ok', 'users', `${num(d.assets)} devices from Asset Insights`, `Inventory updated ${esc(when(d.updated_at))}. ${num(d.with_ip)} have a usable IP, so DNS and Threat Defense queries can be sent on their behalf.${d.synthetic ? ` ${num(d.synthetic)} synthetic DHCP clients are kept separate.` : ''}`);
+  const stat = (k, v, tone = '') => `<div class="stat ${tone}"><div class="k">${k}</div><div class="v">${v}</div></div>`;
+  setHTML($('#discStats'), stat('Devices', d ? num(d.assets) : '—', d?.assets ? 'ok' : '') + stat('With a usable IP', d ? num(d.with_ip) : '—')
+    + stat('Distinct IPs', d ? num(d.distinct_ips) : '—') + stat('With a MAC', d ? num(d.with_mac) : '—'));
+  setHTML($('#discSources'), bars(d?.by_source)); setHTML($('#discTypes'), bars(d?.by_type));
+  const f = S.devFilter.toLowerCase();
+  const devs = (d?.devices || []).filter(r => !f || [r.hostname, r.asset_id, r.ip, r.mac, r.type, r.vendor, r.os, r.source].some(v => String(v || '').toLowerCase().includes(f)));
+  const shown = devs.slice(0, 100);
+  setHTML($('#devTable'), d?.devices?.length
+    ? `<thead><tr><th>Device</th><th>IP</th><th class="hide-sm">MAC</th><th>Type</th><th class="hide-sm">Vendor / OS</th><th class="hide-sm">Seen by</th><th>DNS</th></tr></thead><tbody>${shown.map(r => `<tr><td><b>${esc(r.hostname || r.asset_id)}</b></td><td class="num mono">${esc(r.ip || '—')}${r.ips > 1 ? ` <small class="faint">+${r.ips - 1}</small>` : ''}</td><td class="num mono hide-sm">${esc(r.mac || '—')}</td><td>${esc(r.type || '—')}</td><td class="hide-sm">${esc([r.vendor, r.os].filter(Boolean).join(' · ') || '—')}</td><td class="hide-sm">${esc(r.source || '—')}</td><td class="${r.dns ? 'ok' : 'bad'}">${r.dns ? 'yes' : 'no IP'}</td></tr>`).join('')}</tbody>`
+      + `<tfoot><tr><td colspan="7" class="tbl-foot">Showing ${num(shown.length)} of ${num(devs.length)}${f ? ' matching' : ''} device(s)${d.truncated ? `; the table lists the first ${num(d.devices.length)} of ${num(d.assets)}` : ''}.</td></tr></tfoot>`
+    : '<tbody><tr><td class="tbl-foot">No devices yet.</td></tr></tbody>');
+  const pill = $('#tidePill');
+  pill.className = `pill ${t?.count ? 'ok' : ''}`; pill.textContent = t ? `${num(t.count)} domains` : 'Not fetched';
+  $('#tideSub').textContent = t ? `Snapshot taken ${when(t.fetched_at)}; used by Threat Defense scenarios` : 'Snapshot used by Threat Defense scenarios';
+  setHTML($('#tideCats'), bars(t?.by_category));
+  setHTML($('#tideSample'), t?.sample?.length ? t.sample.map(s => `<li>${esc(s.name)}<small>${esc(s.category || '')}</small></li>`).join('') : '<li class="faint">Fetch TIDE domains to see the snapshot.</li>');
+}
+/* Run results (shared by the traffic tabs). Spoof mode is send-only: no answers are observed locally. */
+function runCards(kind) {
+  const runs = (S.insights?.runs || []).filter(r => r.kind === kind).slice(0, 6);
+  if (!runs.length) return `<div class="empty" style="grid-column:1/-1"><b>No runs yet</b>Results appear here after each run, as well as in the Infoblox Portal.</div>`;
+  return runs.map(r => {
+    const sendOnly = r.source_mode === 'spoof';
+    const rc = Object.entries(r.rcodes || {}).sort((a, b) => b[1] - a[1]).slice(0, 5)
+      .map(([k, n]) => `<span class="rc ${/NXDOMAIN|REFUSED|SERVFAIL/.test(k) ? 'bad' : ''}">${esc(k)} ${num(n)}</span>`).join('');
+    const err = (r.errors || []).map(([k, n]) => `${esc(k)} (${num(n)})`).join('; ');
+    return `<div class="run"><div class="run-head"><b>${esc(r.label)}</b><time>${esc(when(r.started))}</time></div>
+      <div class="run-figs"><div><b>${num(r.total || 0)}</b><span>${sendOnly ? 'sent' : 'queries'}</span></div>${sendOnly ? '' : `<div><b>${num(r.answered || 0)}</b><span>answered</span></div>`}<div><b>${num(r.failed || 0)}</b><span>failed</span></div><div><b>${num(r.devices || 0)}</b><span>devices</span></div><div><b>${num(r.achieved_qps || 0)}</b><span>q/s</span></div></div>
+      <div class="chips"><span class="rc">${esc(modeLabel(r.source_mode))}</span>${r.dry_run ? '<span class="rc">dry run</span>' : ''}${sendOnly ? '' : rc}</div>
+      ${sendOnly && !r.dry_run ? '<p>Send-only: check Security Activity / DNS reports in the portal for the outcome.</p>' : ''}${err ? `<p>Errors: ${err}</p>` : ''}</div>`;
+  }).join('');
+}
+
+/* ------------------------------------------------------------------ 7 services */
 const SVC = [
   { id: 'dns', key: 'services.dns_enabled', ico: 'globe', title: 'DNS', desc: 'Resolution and authoritative answers on the NIOS-XaaS service IP.' },
   { id: 'dhcp', key: 'services.dhcp_enabled', ico: 'plug', title: 'DHCP', desc: 'Leases for the demo scope, relayed through the VPN.' },
@@ -1673,8 +1850,8 @@ function renderServices(x) {
 
   const d = x.d, data = x.s.data || {};
   const svcActs = {
-    dns: [['zones', { operation: 'apply' }, 'Create demo zone', 'primary'], ['zones', { operation: 'verify' }, 'Verify answers'], ['zones', { operation: 'status' }, 'Zone status']],
-    dhcp: [['ipam', { operation: 'apply' }, 'Create DHCP network', 'primary'], ['ipam', { operation: 'status' }, 'IPAM status']],
+    dns: [['zones', { operation: 'apply' }, 'Create demo zone', 'primary'], ['zones', { operation: 'verify' }, 'Verify answers'], ['zones', { operation: 'test', limit: 5 }, 'Query it as devices'], ['zones', { operation: 'status' }, 'Zone status']],
+    dhcp: [['ipam', { operation: 'apply' }, 'Create DHCP network', 'primary'], ['ipam', { operation: 'status' }, 'IPAM status'], ['ipam', { operation: 'leases' }, 'Read leases']],
     td: [['tide', {}, 'Fetch TIDE domains', 'primary']],
   };
   const kv = {
@@ -1703,7 +1880,6 @@ function renderServices(x) {
   gate($('#svcApply'), !changed || lockToggles, !changed ? 'No changes to apply' : 'Wait for the running operation');
   $('#dataAssets').textContent = data.assets ?? '—';
   $('#dataTide').textContent = data.tide_domains ?? '—';
-  gate($('#prepareBtn'), !!why, why);
 }
 async function serviceAction(btn) {
   await busy(btn, 'Starting…', async () => {
@@ -1719,7 +1895,7 @@ async function applyServices() {
   if (ok) deploy({}, btn);
 }
 
-/* ------------------------------------------------------------------ 7 traffic */
+/* ------------------------------------------------------------------ 8 traffic */
 function bindRange(id) { const el = $('#' + id), o = $('#' + id + 'O'); const f = () => { o.textContent = el.value; renderEstimates(); }; el.addEventListener('input', f); f(); }
 function seg(id, onPick) { $$(`#${id} button`).forEach(b => b.onclick = () => { $$(`#${id} button`).forEach(x => x.classList.toggle('on', x === b)); onPick(b.dataset.v); }); }
 function renderEstimates() {
@@ -1740,6 +1916,11 @@ function buildTraffic() {
   $('#tdScen').innerHTML = SCENARIOS.map(s => `<button data-s="${s.id}" class="${s.id === S.td.scenario ? 'on' : ''}"><b>${s.id}</b><p>${s.desc}</p><div class="meter"><span style="width:${Math.max(3, s.ratio * 100)}%"></span></div><div class="mrow"><span>threat ${Math.round(s.ratio * 100)}%</span><span>rate ×${s.mult}</span></div></button>`).join('');
   $$('#tdScen button').forEach(b => b.onclick = () => { S.td.scenario = b.dataset.s; $$('#tdScen button').forEach(x => x.classList.toggle('on', x === b)); renderEstimates(); });
   seg('dhcpOp', v => { S.dhcp.op = v; });
+  for (const [id, key] of [['dnsMode', 'dns'], ['tdMode', 'td']]) {
+    $('#' + id).innerHTML = MODES.map(m => `<button data-v="${m.v}">${m.label}</button>`).join('');
+    seg(id, v => { S[key].mode = v; renderTraffic(derive()); });
+  }
+  $('#qType').innerHTML = ['A', 'AAAA', 'TXT', 'MX', 'PTR', 'CNAME', 'NS', 'SRV'].map(q => `<option>${q}</option>`).join('');
   ['dnsLimit', 'dnsDur', 'dnsRate', 'tdLimit', 'tdDur', 'tdRate', 'dhcpCount'].forEach(bindRange);
   $$('.tab').forEach(t => t.onclick = () => { $$('.tab').forEach(x => x.classList.toggle('on', x === t)); $$('.tabpane').forEach(p => p.classList.toggle('on', p.id === `tab-${t.dataset.tab}`)); store.set('ib.tab', t.dataset.tab); });
   const saved = store.get('ib.tab'); if (saved) $(`.tab[data-tab="${saved}"]`)?.click();
@@ -1752,13 +1933,41 @@ function renderTraffic(x) {
   const ban = $('#trafficBanner'), data = x.s.data || {};
   if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
   else if (!x.ready) ban.innerHTML = banner('warn', 'rocket', 'Traffic needs a DEMO READY deployment', 'Queries go only to this deployment\'s NIOS-XaaS service IP. Finish provisioning first.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
-  else if (data.assets == null) ban.innerHTML = banner('warn', 'db', 'Prepare demo data first', 'DNS and Threat Defense runs send queries on behalf of Asset Insights devices. Run <b>Prepare data</b> once. The Full demo tab does this automatically.', '<button class="btn sm" data-goto="services">Go to step 6</button>');
+  else if (data.assets == null) ban.innerHTML = banner('warn', 'db', 'Discover devices first', 'DNS and Threat Defense runs send queries on behalf of Asset Insights devices. Run <b>Prepare both</b> once in step 6. The Full demo tab does this automatically.', '<button class="btn sm" data-goto="discovery">Go to step 6</button>');
   else if (!x.trafficReady) ban.innerHTML = banner('warn', 'info', 'Traffic APIs not fully verified', 'Asset Insights or TIDE did not pass the access check; some runs may fail.', '<button class="btn sm" data-goto="access">Review</button>');
   else ban.innerHTML = banner('ok', 'target', `Target: NIOS-XaaS ${esc(x.d.service_ip)}`, `${esc(data.assets)} devices and ${esc(data.tide_domains ?? 0)} threat domains are available.`);
   const why = !x.ready ? 'Requires a DEMO READY deployment' : x.running ? 'Another operation is running' : '';
-  ['dnsRun', 'tdRun', 'dhcpRun', 'fullRun'].forEach(id => gate($('#' + id), !!why, why));
-  const v = S.cfg?.values || {};
-  $('#dhcpFacts').innerHTML = fact('DHCP server', x.d?.service_ip || '—') + fact('Scope', v['telemetry_integration.dhcp.subnet'] ? `${v['telemetry_integration.dhcp.subnet']}/${v['telemetry_integration.dhcp.cidr']}` : '—') + fact('Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`);
+  ['dnsRun', 'tdRun', 'dhcpRun', 'fullRun', 'leasesBtn'].forEach(id => gate($('#' + id), !!why, why));
+  const v = S.cfg?.values || {}, ins = S.insights || {}, tr = ins.traffic || {}, hp = tr.helpers || {}, dh = tr.dhcp || {};
+  // Device identity: the deployment's configured mode until the SE picks one for this session.
+  const deflt = tr.dns_source_mode || v['telemetry_integration.dns_source_mode'] || 'spoof';
+  for (const [id, key] of [['dnsMode', 'dns'], ['tdMode', 'td']]) {
+    const cur = S[key].mode || deflt, m = MODES.find(z => z.v === cur);
+    $$(`#${id} button`).forEach(b => b.classList.toggle('on', b.dataset.v === cur));
+    const helper = cur !== 'spoof' ? '' : !hp.dnssend ? ' <b style="color:var(--bad)">The ibdemo-dnssend helper is not installed in this runtime; rebuild the image.</b>'
+      : hp.checked && !hp.ok ? ` <b style="color:var(--bad)">Helper check failed: ${esc(hp.detail)}</b>` : hp.ok ? ' <span style="color:var(--ok)">✓ Helper ready.</span>' : '';
+    $('#' + id + 'Help').innerHTML = `${esc(m?.help || '')}${S[key].mode ? '' : ' (configured default)'}${helper}`;
+  }
+  // One test query: devices with a usable IP from the discovered inventory.
+  const devs = (ins.discovery?.devices || []).filter(r => r.dns);
+  const sel = $('#qAsset'), keep = sel.value;
+  const opts = devs.length ? devs.map(r => `<option value="${esc(r.asset_id)}">${esc(r.hostname || r.asset_id)} · ${esc(r.ip)}</option>`).join('') : '<option value="">Discover devices first (step 6)</option>';
+  if (sel._opts !== opts) { sel._opts = opts; sel.innerHTML = opts; if (keep && devs.some(r => r.asset_id === keep)) sel.value = keep; }
+  gate($('#qRun'), !!why || !devs.length, why || 'Discover devices first');
+  setHTML($('#dnsRuns'), runCards('dns'));
+  setHTML($('#tdRuns'), runCards('threat-defense'));
+  const t = ins.tide;
+  $('#tdDomSub').textContent = t ? `${num(t.count)} domains from the TIDE snapshot taken ${when(t.fetched_at)}` : 'Fetch TIDE domains in step 6';
+  setHTML($('#tdDomains'), t?.sample?.length ? t.sample.slice(0, 10).map(s => `<li>${esc(s.name)}<small>${esc(s.category || '')}</small></li>`).join('') : '<li class="faint">No snapshot yet.</li>');
+  const provider = dh.provider === 'dras' ? 'dras (capability-scoped)' : dh.provider === 'built-in' ? 'built-in relay (needs root)' : (dh.provider || '—');
+  $('#dhcpFacts').innerHTML = fact('DHCP server', dh.server || x.d?.service_ip || '—') + fact('Relay (giaddr)', dh.relay || 'auto-detected')
+    + fact('Scope', (dh.subnets || []).join(', ') || (v['telemetry_integration.dhcp.subnet'] ? `${v['telemetry_integration.dhcp.subnet']}/${v['telemetry_integration.dhcp.cidr']}` : '—'))
+    + fact('Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`)
+    + fact('IP space', dh.ip_space || (x.d?.deployment_id ? `demo-${x.d.deployment_id}` : '—')) + fact('MAC prefix', dh.mac_prefix || '—') + fact('Sent by', provider);
+  const dr = (ins.runs || []).filter(r => r.kind === 'dhcp').slice(0, 20);
+  setHTML($('#dhcpRuns'), dr.length
+    ? `<thead><tr><th>Client</th><th>Exchange</th><th>Result</th><th>MAC</th><th>Lease / offer</th><th class="hide-sm">Detail</th><th class="hide-sm">When</th></tr></thead><tbody>${dr.map(r => `<tr><td><b>${esc(r.asset_id)}</b></td><td>${esc(r.operation)}${r.dry_run ? ' <small class="faint">dry run</small>' : ''}</td><td class="${r.ok ? 'ok' : 'bad'}">${r.ok ? 'ok' : 'failed'}</td><td class="num mono">${esc(r.mac || '—')}</td><td class="num mono">${esc(r.ip || '—')}</td><td class="hide-sm">${esc(r.message || '')}</td><td class="hide-sm num">${esc(when(r.timestamp))}</td></tr>`).join('')}</tbody>`
+    : '<tbody><tr><td class="tbl-foot">No DHCP clients yet. Results appear here after each run.</td></tr></tbody>');
   const skip = $('#fullSkipDhcp').checked;
   $('#fullSteps').innerHTML = [
     ['db', 'Asset Insights discovery', 'Refresh the device inventory'], ['plug', 'DHCP network + synthetic leases', skip ? 'Skipped' : 'IPAM scope, then DORA from synthetic clients'],
@@ -1770,9 +1979,10 @@ async function runTraffic(kind, btn) {
   const body = {};
   if (kind === 'dns') {
     Object.assign(body, { profile: S.dns.profile, query_types: [...S.dns.types], limit: +$('#dnsLimit').value, duration: +$('#dnsDur').value, rate: +$('#dnsRate').value, dry_run: $('#dnsDry').checked,
-      domains: $('#dnsDomains').value.split(/[\s,]+/).map(s => s.trim()).filter(Boolean) });
+      domains: $('#dnsDomains').value.split(/[\s,]+/).map(s => s.trim()).filter(Boolean), ...(S.dns.mode ? { source_mode: S.dns.mode } : {}) });
   } else if (kind === 'td') {
-    Object.assign(body, { scenario: S.td.scenario, limit: +$('#tdLimit').value, duration: +$('#tdDur').value, rate: +$('#tdRate').value, dry_run: $('#tdDry').checked });
+    Object.assign(body, { scenario: S.td.scenario, limit: +$('#tdLimit').value, duration: +$('#tdDur').value, rate: +$('#tdRate').value, dry_run: $('#tdDry').checked,
+      ...(S.td.mode ? { source_mode: S.td.mode } : {}) });
   } else if (kind === 'dhcp') {
     Object.assign(body, { count: +$('#dhcpCount').value, operation: S.dhcp.op, dry_run: $('#dhcpDry').checked });
   } else {
@@ -1781,6 +1991,12 @@ async function runTraffic(kind, btn) {
   await busy(btn, 'Starting…', async () => {
     try { await runAction(kind === 'full' ? 'traffic' : kind, body); } catch (e) { reportError(e, 'Traffic: '); }
   });
+}
+
+async function sendTestQuery() {
+  const body = { asset_id: $('#qAsset').value, name: $('#qName').value.trim(), qtype: $('#qType').value, ...(S.dns.mode ? { source_mode: S.dns.mode } : {}) };
+  if (!body.asset_id) { toast('Discover devices first (step 6).', 'warn'); return; }
+  await busy($('#qRun'), 'Sending…', async () => { try { await runAction('dnsquery', body); } catch (e) { reportError(e, 'Test query: '); } });
 }
 
 /* ------------------------------------------------------------------ jobs + console */
@@ -1841,6 +2057,7 @@ function trackJob() {
     const attnMsg = j.action === 'cleanup' ? 'AWS cleaned; the NIOS-XaaS service still needs removing (see step 5)' : 'stopped in a resumable attention state; state preserved (see step 4)';
     toast(`${esc(j.label || j.action)} ${ok ? 'completed' : attn ? attnMsg : `finished with exit code ${esc(j.returncode)}`}`, ok ? '' : attn ? 'warn' : 'bad');
     if ((j.action === 'deploy' || j.action === 'cleanup') && j.kind !== 'plan') { reverify(); loadConfig(); }
+    if (j.action === 'telemetry' || j.action === 'traffic') S.insightsDue = true;   // new inventory or run results
   } else if ((!prev || prev.id !== j.id) && j.running) openConsole(true);
   S.lastJob = { id: j.id, running: j.running };
 }
@@ -1854,6 +2071,8 @@ async function refresh() {
     catch (e) { S.state = null; S.stateErr = e.message; }
   } else { S.state = null; }
   trackJob();
+  // Inventory and run results matter only on the discovery / services / traffic steps.
+  if (['discovery', 'services', 'traffic'].includes(S.active) || S.insightsDue) { S.insightsDue = false; await loadInsights(); }
   render();
 }
 function schedule(ms) {
@@ -1884,6 +2103,11 @@ function bindStatic() {
   $('#cleanupBtn').onclick = cleanup;
   $('#svcApply').onclick = applyServices;
   $('#prepareBtn').onclick = () => busy($('#prepareBtn'), 'Starting…', () => runAction('prepare').catch(e => reportError(e, 'Prepare: ')));
+  $('#discoverBtn').onclick = () => busy($('#discoverBtn'), 'Starting…', () => runAction('discover').catch(e => reportError(e, 'Discovery: ')));
+  $('#tideBtn').onclick = () => busy($('#tideBtn'), 'Starting…', () => runAction('tide').catch(e => reportError(e, 'TIDE: ')));
+  $('#leasesBtn').onclick = () => busy($('#leasesBtn'), 'Starting…', () => runAction('ipam', { operation: 'leases' }).catch(e => reportError(e, 'Leases: ')));
+  $('#qRun').onclick = sendTestQuery;
+  $('#devFilter').addEventListener('input', e => { S.devFilter = e.target.value.trim(); renderDiscovery(derive()); });
   $('#dnsRun').onclick = () => runTraffic('dns', $('#dnsRun'));
   $('#tdRun').onclick = () => runTraffic('td', $('#tdRun'));
   $('#dhcpRun').onclick = () => runTraffic('dhcp', $('#dhcpRun'));

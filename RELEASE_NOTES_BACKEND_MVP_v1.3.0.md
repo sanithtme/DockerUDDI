@@ -26,7 +26,20 @@ Multi-realm support (US, EU, Sydney, Stage) across the installer, deployment eng
 - **Step 3 (parameters):** **Infoblox realm** replaces the free Portal URL select. That select listed only US and EU, with no Sydney or Stage. The realm is fixed when pinned and locked while a deployment is active; saving it sets the canonical `base_url`. **DHCP IP space** was removed, because each deployment now uses `demo-<deployment id>`.
 - **Step 4 (provision):** a saved plan from another realm is flagged, and only "Discard & plan again" is offered. The deploy confirmation names the portal and warns that cleanup is disabled.
 - **Step 5 (status):** the cleanup card states that cleanup is disabled and that resources keep running and billing until a reviewed admin cleanup. The button is disabled, and `/api/run/cleanup` returns 409 server-side.
-- **Offline preview:** regenerated (EU-pinned sample workspace, cleanup disabled).
+- **Offline preview:** regenerated (EU-pinned sample workspace, cleanup disabled, sample inventory and run results).
+- **New step 6, Discover devices:**
+  - The Asset Insights inventory: totals, breakdown by discovery source and device type, and a filterable device table.
+  - The TIDE snapshot: categories and sample domains.
+  - Buttons to refresh devices, fetch TIDE, or prepare both.
+- **Services (now step 7):** adds "Query it as devices" for the demo zone (`zones test`) and "Read leases" for the DHCP network (`ipam leases`).
+- **DNS traffic:**
+  - A device-identity selector: device IP via the spoof helper, EDNS tag, controller, or bind. Each mode states plainly how the portal will attribute the queries and whether the helper is ready.
+  - A one-device test query.
+  - Recent run results.
+- **Threat Defense:** the same identity selector, the threat domains in play, and recent results.
+- **DHCP:** shows the real path (`dras` or built-in relay, relay address, per-deployment IP space, MAC prefix), adds lease read-back, and lists recent clients with their result and lease.
+- **Results:** come from the run ledger through a new read-only `GET /api/insights`. It is locked until an API key is configured, and excludes DHCP command lines and tool output. Spoof runs are labelled "sent", not "answered", because no reply is observed.
+- **Validation:** every new action is checked server-side. Identity modes come from a fixed set, test queries only for devices in the local inventory with valid DNS names, and counts are bounded.
 
 ## Engine (`backend/deployment/demo_tool.py`)
 

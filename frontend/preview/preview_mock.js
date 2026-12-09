@@ -61,6 +61,44 @@
   if (SC === 'cleanup') M.cleanup = { deployment_id: 'demo-20261203-090000-112233', phase: 'aws-cleaned', csp_cleanup: 'manual-required', aws_cleaned_at: '2026-12-04T11:02:00Z',
     csp_cleanup_detail: "NIOS-XaaS endpoint 'Infoblox-Sales-demo-20261203-090000-112233-Endpoint' and its universal service/access location are not deleted by this tool", service_network: { cidr: '10.20.4.0/24' } };
 
+  // ------------------------------------------------------------------ sample inventory, TIDE and run results
+  const TYPES = ['Windows workstation', 'macOS laptop', 'Linux server', 'Printer', 'IP phone', 'Network switch', 'Wireless AP', 'IoT camera'];
+  const SRCS = ['DHCP fingerprint', 'NIOS-X discovery', 'AWS', 'Azure', 'Endpoint agent'];
+  const DEVICES = Array.from({ length: 48 }, (_, i) => {
+    const t = TYPES[i % TYPES.length], n = i + 1;
+    return { asset_id: `ai-${1000 + n}`, hostname: `${['acme-ws', 'acme-mac', 'acme-srv', 'acme-prn', 'acme-phone', 'acme-sw', 'acme-ap', 'acme-cam'][i % 8]}-${String(n).padStart(3, '0')}`,
+      ip: i % 11 === 10 ? null : `10.30.${Math.floor(n / 40)}.${(n * 7) % 250 + 2}`, ips: i % 9 === 0 ? 2 : 1,
+      mac: `00:1b:${(17 + i).toString(16).padStart(2, '0')}:4c:${(n * 3 % 256).toString(16).padStart(2, '0')}:${(n * 5 % 256).toString(16).padStart(2, '0')}`,
+      type: t, vendor: ['Dell', 'Apple', 'HPE', 'HP', 'Cisco', 'Aruba', 'Ubiquiti', 'Axis'][i % 8], os: ['Windows 11', 'macOS 15', 'RHEL 9', null, null, 'IOS-XE', 'ArubaOS', null][i % 8],
+      source: SRCS[i % 5] + (i % 3 === 0 ? ',' + SRCS[(i + 2) % 5] : ''), last_seen: '2026-12-04T09:' + String(10 + i % 50).padStart(2, '0') + ':00Z', dns: i % 11 !== 10, dhcp: true };
+  });
+  const TIDE = [['phish-login-update.example', 'Phishing'], ['c2-beacon-relay.example', 'MalwareC2'], ['dga-xk2q9v7.example', 'MalwareC2DGA'], ['cryptominer-pool.example', 'Cryptocurrency'],
+    ['typo-squat-bank.example', 'Phishing'], ['exfil-dns-tunnel.example', 'DataExfiltration'], ['fake-invoice-portal.example', 'Phishing'], ['botnet-gateway.example', 'MalwareC2'],
+    ['adware-cdn-push.example', 'Grayware'], ['dga-p3m8w1z.example', 'MalwareC2DGA'], ['ransom-note-host.example', 'Ransomware'], ['credential-harvest.example', 'Phishing']];
+  const RUNS = [];
+  function addDnsRun(kind, label, mode, total) {
+    RUNS.unshift({ kind, label, started: iso(), total, answered: mode === 'spoof' ? total : Math.round(total * 0.97), failed: mode === 'spoof' ? 0 : Math.round(total * 0.03),
+      rcodes: mode === 'spoof' ? { NOERROR: total } : { NOERROR: Math.round(total * 0.82), NXDOMAIN: Math.round(total * 0.15) }, source_mode: mode,
+      achieved_qps: 9.8, devices: 10, dry_run: false, errors: [] });
+  }
+  addDnsRun('threat-defense', 'mixed-workload', 'spoof', 150); addDnsRun('dns', 'normal', 'spoof', 300);
+  for (let i = 3; i >= 1; i--) RUNS.unshift({ kind: 'dhcp', asset_id: `demo-dhcp-000${i}`, operation: 'request', ok: true, mac: `02:5a:c3:00:00:0${i}`, ip: `10.40.0.10${i}`, message: 'ok', timestamp: iso() });
+  function insights() {
+    if (!M.authed) return { locked: true };
+    const ready = M.dep && M.dep.phase === 'ready', have = ready && M.data;
+    const real = DEVICES, count = (k) => Object.entries(real.reduce((a, d) => { for (const v of String(d[k]).split(',')) a[v] = (a[v] || 0) + 1; return a; }, {})).sort((a, b) => b[1] - a[1]);
+    return {
+      discovery: have ? { updated_at: '2026-12-04T10:41:00Z', assets: 137, synthetic: 3, distinct_ips: 131, with_ip: 124, with_mac: 137, truncated: false,
+        by_source: count('source').map(([k, n]) => [k, n * 3]), by_type: count('type').map(([k, n]) => [k, n * 3]), devices: DEVICES } : null,
+      tide: have ? { fetched_at: '2026-12-04T10:41:00Z', count: 100, by_category: [['Phishing', 41], ['MalwareC2', 27], ['MalwareC2DGA', 14], ['Cryptocurrency', 9], ['Ransomware', 5], ['Grayware', 4]],
+        sample: TIDE.map(([name, category]) => ({ name, category })) } : null,
+      runs: have ? RUNS.slice(0, 40) : [],
+      traffic: { dns_source_mode: 'spoof', dns_server: '10.20.7.3', telemetry_config: !!ready,
+        helpers: { dnssend: true, dras: true, checked: true, ok: true, detail: 'Available: dras (DHCP) ok; ibdemo-dnssend (DNS spoof) ok' },
+        dhcp: { server: '10.20.7.3', provider: 'dras', relay: '10.10.1.123', ip_space: ready ? 'demo-' + DEP : null, mac_prefix: '02:5a:c3', subnets: ['10.40.0.0/24'] } },
+    };
+  }
+
   // ------------------------------------------------------------------ fake jobs
   const LINES = {
     deploy: ['+ demo deploy', 'Deployment ID: ' + DEP, 'Mode: NEW', 'Infoblox portal: EU https://csp.eu.infoblox.com', 'Shared VPC: vpc-0a1b2c3d4e5f60718', 'Allocated service network: 10.20.7.0/24 DNS: 10.20.7.3',
@@ -143,11 +181,17 @@
       zones: [`DNS zones · ${body.operation}`, 'service', ['+ demo telemetry -- zones ' + body.operation, 'Zone demo.internal. on dns/host for 10.20.7.3', '✓ demo.internal. answers authoritatively (AA flag)']],
       ipam: [`DHCP network (IPAM) · ${body.operation}`, 'service', ['+ demo telemetry -- ipam ' + body.operation, 'IP space demo-' + DEP, 'Subnet 10.40.0.0/24 · range 10.40.0.100–10.40.0.200 → served by 10.20.7.3', '✓ DHCP network ready']],
       tide: ['Fetch TIDE threat domains', 'service', ['+ demo telemetry -- td fetch', 'TIDE active indicators: 100 record(s) -> 100 distinct domain(s)', '✓ snapshot saved: state/tide_domains.json']],
+      discover: ['Discover devices (Asset Insights)', 'service', ['+ demo telemetry -- discover', 'Asset Insights: 137 assets (124 with usable IPs), 3 new, 134 updated', '✓ inventory saved: state/assets.json']],
+      dnsquery: [`Test query · ${body.qtype} ${body.name}`, 'traffic', ['+ demo telemetry -- dns query --asset ' + body.asset_id + ' --name ' + body.name + ' --type ' + body.qtype, 'source_mode=spoof via ibdemo-dnssend: 1 query sent as ' + body.asset_id, '✓ sent (send-only; see the portal for the answer)']],
       prepare: ['Prepare Asset Insights inventory + TIDE domains', 'service', ['+ demo telemetry -- prepare', 'Asset Insights: 137 assets (124 with usable IPs)', 'TIDE: 100 threat domains', '✓ data prepared']],
       status: ['Deployment status check', 'status', ['+ demo status', 'Deployment : ' + DEP, '✓ Plan', '✓ NIOS-XaaS', '✓ AWS VPN', '✓ Demo client', '✓ Tunnel endpoints', '✓ BGP / routes', 'Result     : ✓ DEMO READY']],
     };
+    if (action === 'ipam' && body.operation === 'leases') map.ipam = ['DHCP leases · read back from the portal', 'service', ['+ demo telemetry -- ipam leases', 'IP space demo-' + DEP + ': 6 lease(s)', '02:5a:c3:00:00:01  10.40.0.101  demo-dhcp-0001  active', '02:5a:c3:00:00:02  10.40.0.102  demo-dhcp-0002  active', '✓ 6 leases read']];
     const m = map[action] || ['Operation', 'service', LINES.generic];
-    return startJob(action === 'traffic' ? 'traffic' : 'telemetry', m[0], m[1], m[2], 0.6);
+    const after = action === 'dns' && !body.dry_run ? () => addDnsRun('dns', body.profile || 'normal', body.source_mode || 'spoof', Math.round((body.limit || 10) * (body.rate || 1) * (body.duration || 30)))
+      : action === 'td' && !body.dry_run ? () => addDnsRun('threat-defense', body.scenario, body.source_mode || 'spoof', Math.round((body.limit || 5) * (body.rate || 1) * (body.duration || 30)))
+      : action === 'dhcp' && !body.dry_run ? () => { for (let i = 1; i <= (body.count || 5); i++) RUNS.unshift({ kind: 'dhcp', asset_id: `demo-dhcp-${String(i).padStart(4, '0')}`, operation: body.operation, ok: true, mac: `02:5a:c3:00:00:${i.toString(16).padStart(2, '0')}`, ip: body.operation === 'discover' ? `offer 10.40.0.${110 + i}` : `10.40.0.${110 + i}`, message: 'ok', timestamp: iso() }); } : null;
+    return startJob(action === 'traffic' ? 'traffic' : 'telemetry', m[0], m[1], m[2], 0.6, after);
   }
 
   function portalInstall(body) {
@@ -185,6 +229,7 @@
       if (m) { if (m[2] === '/install') return installView(); path = '/api' + m[2]; }
     }
     if (path === '/api/state') return state();
+    if (path === '/api/insights') return insights();
     if (path === '/api/config') {
       if (method === 'POST') { Object.assign(values, body.values || {}); M.configExists = true; }
       return configView();

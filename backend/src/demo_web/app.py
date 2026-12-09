@@ -374,18 +374,40 @@ def _traffic_args(body):
     if body.get("dry_run"): out.append("--dry-run")
     return out
 
+def _source_mode(body):
+    sm=body.get("source_mode")
+    if sm in (None,""): return []
+    if sm not in SOURCE_MODES: raise ValueError("source_mode must be spoof, edns, direct or bind")
+    return ["--source-mode",sm]
+
 def telemetry_plan(action, body):
     """Translate a validated browser request into (label, kind, demo-telemetry argv)."""
     if action=="prepare": return "Prepare Asset Insights inventory + TIDE domains","service",["prepare"]
+    if action=="discover": return "Discover devices (Asset Insights)","service",["discover"]
     if action=="tide": return "Fetch TIDE threat domains","service",["td","fetch"]
     if action=="zones":
         op=body.get("operation","apply")
-        if op not in {"apply","verify","status"}: raise ValueError("zones operation must be apply, verify or status")
+        if op not in {"apply","verify","status","test"}: raise ValueError("zones operation must be apply, verify, status or test")
+        if op=="test":
+            limit=_num(body,"limit",1,50,int) or 5
+            return "DNS zones · internal-domain queries","traffic",["zones","test","--limit",str(limit),*_source_mode(body)]+(["--dry-run"] if body.get("dry_run") else [])
         return f"DNS zones · {op}","service",["zones",op]
     if action=="ipam":
         op=body.get("operation","apply")
-        if op not in {"apply","status"}: raise ValueError("ipam operation must be apply or status")
+        if op not in {"apply","status","leases"}: raise ValueError("ipam operation must be apply, status or leases")
+        if op=="leases": return "DHCP leases · read back from the portal","service",["ipam","leases","--limit","200","--show","50"]
         return f"DHCP network (IPAM) · {op}","service",["ipam",op]
+    if action=="dnsquery":
+        aid=str(body.get("asset_id") or "")
+        if not aid or not _known_asset(aid): raise ValueError("asset_id must be a device from the discovered inventory")
+        name=str(body.get("name") or "").strip()
+        if name!="auto" and not DOMAIN_RE.match(name): raise ValueError("name must be a valid DNS name (or 'auto' for a PTR of the device IP)")
+        qt=str(body.get("qtype") or "A").upper()
+        if qt not in QTYPES: raise ValueError("unsupported query type")
+        count=_num(body,"count",1,10,int) or 1
+        args=["dns","query","--asset",aid,"--name",name,"--type",qt,"--count",str(count),*_source_mode(body)]
+        if body.get("dry_run"): args.append("--dry-run")
+        return f"Test query · {qt} {name}","traffic",args
     if action=="dns":
         profile=body.get("profile","normal")
         if profile not in {"normal","security-demo"}: raise ValueError("profile must be normal or security-demo")
@@ -400,11 +422,11 @@ def telemetry_plan(action, body):
             bad=[x for x in doms if not DOMAIN_RE.match(x)]
             if bad or len(doms)>50: raise ValueError("domains must be up to 50 valid DNS names")
             args+=["--domains",",".join(doms)]
-        return "DNS queries","traffic",args+_traffic_args(body)
+        return "DNS queries","traffic",args+_traffic_args(body)+_source_mode(body)
     if action=="td":
         sc=body.get("scenario")
         if sc not in TD_SCENARIOS: raise ValueError("unknown Threat Defense scenario")
-        return f"Threat Defense · {sc}","traffic",["td","run","--scenario",sc]+_traffic_args(body)
+        return f"Threat Defense · {sc}","traffic",["td","run","--scenario",sc]+_traffic_args(body)+_source_mode(body)
     if action=="dhcp":
         count=_num(body,"count",1,200,int) or 5
         op=body.get("operation","request")
@@ -416,7 +438,95 @@ def telemetry_plan(action, body):
         return f"DHCP · {count} synthetic clients ({op})","traffic",args
     raise ValueError("unsupported action")
 
-TELEMETRY_ACTIONS={"prepare","tide","zones","ipam","dns","td","dhcp"}
+TELEMETRY_ACTIONS={"prepare","discover","tide","zones","ipam","dns","dnsquery","td","dhcp"}
+
+SOURCE_MODES={"spoof","edns","direct","bind"}
+
+def _load_json(p):
+    try: return json.loads(Path(p).read_text())
+    except Exception: return None
+
+def _telemetry_cfg():
+    """The generated telemetry config (written when the deployment became ready), or {}."""
+    try: return yaml.safe_load((WORKSPACE/"telemetry.config.yaml").read_text()) or {}
+    except Exception: return {}
+
+def _iso_mtime(p):
+    try: return time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(Path(p).stat().st_mtime))
+    except OSError: return None
+
+def _discovery_view(limit=300):
+    """Asset Insights inventory summary from the local asset store (same rules as `demo assets summary`)."""
+    from collections import Counter
+    path=WORKSPACE/"state"/"assets.json"
+    if not path.exists(): return None
+    try:
+        from asset_store import JSONAssetStore
+        assets=JSONAssetStore(path).list()
+    except Exception as e:
+        return {"error":f"asset store unreadable: {e}"}
+    real=[a for a in assets if "demo-synthetic" not in (a.tags or [])]
+    by_source=Counter()
+    for a in real:
+        for src in (a.discovery_source or "unknown").split(","): by_source[src.strip() or "unknown"]+=1
+    by_type=Counter((a.device_type or "unknown") for a in real)
+    ips={ip for a in real for ip in (a.ips or ([a.ip] if a.ip else []))}
+    devices=sorted(real,key=lambda a:((a.hostname or a.asset_id).lower()))
+    return {"updated_at":_iso_mtime(path),"assets":len(real),"synthetic":len(assets)-len(real),"distinct_ips":len(ips),
+            "with_ip":sum(1 for a in real if a.dns_eligible),"with_mac":sum(1 for a in real if a.dhcp_eligible),
+            "by_source":by_source.most_common(10),"by_type":by_type.most_common(10),"truncated":len(devices)>limit,
+            "devices":[{"asset_id":a.asset_id,"hostname":a.hostname,"ip":a.ip,"ips":len(a.ips or []),"mac":a.mac,"type":a.device_type,
+                        "vendor":a.vendor,"os":a.os,"source":a.discovery_source,"last_seen":a.last_seen,
+                        "dns":a.dns_eligible,"dhcp":a.dhcp_eligible} for a in devices[:limit]]}
+
+def _tide_view():
+    from collections import Counter
+    t=_load_json(WORKSPACE/"state"/"tide_domains.json")
+    if not t: return None
+    doms=t.get("domains") or []
+    return {"fetched_at":t.get("fetched_at"),"count":len(doms),
+            "by_category":Counter((d.get("category") or "unknown") for d in doms).most_common(8),
+            "sample":[{"name":d.get("name"),"category":d.get("category")} for d in doms[:15]]}
+
+def _runs_view(limit=40):
+    """Most recent DNS / Threat Defense run summaries and DHCP client results from the run ledger."""
+    from demo_core.ledger import RunLedger
+    out=[]
+    for e in reversed(RunLedger(WORKSPACE/"state"/"run_ledger.jsonl").read_all()[-limit:]):
+        if e.get("kind")=="dhcp":
+            out.append({k:e.get(k) for k in ("kind","asset_id","operation","ok","mac","ip","message","dry_run","timestamp")})
+        elif e.get("kind") in ("dns","threat-defense"):
+            out.append({k:e.get(k) for k in ("kind","label","started","finished","total","answered","failed","rcodes","by_qtype",
+                                               "source_mode","planned_qps","achieved_qps","duration_s","dry_run","dns_server")}
+                       |{"devices":len(e.get("assets") or []),"notes":(e.get("notes") or [])[:3],
+                         "errors":sorted((e.get("errors") or {}).items(),key=lambda kv:-kv[1])[:3]})
+    return out
+
+def _traffic_view():
+    """How traffic will be sent: identity mode, helper status, DHCP path. No secrets."""
+    tc=_telemetry_cfg(); cfg=_config()
+    dns=tc.get("dns") or {}; dhcp=tc.get("dhcp") or {}; ipam=tc.get("ipam") or {}
+    helper=next((c for c in ((_readiness or {}).get("checks") or []) if c.get("name")=="Traffic helpers"),None)
+    mp=os.environ.get("INFOBLOX_DEMO_DHCP_MAC_PREFIX") or ("02:"+":".join(f"{b:02x}" for b in __import__("hashlib").sha256(
+        os.environ.get("INFOBLOX_DEMO_RUNTIME_ID","default").encode()).digest()[:2]))
+    import shutil as _sh
+    return {"dns_source_mode":dns.get("source_mode") or (cfg.get("telemetry_integration") or {}).get("dns_source_mode") or "direct",
+            "dns_server":dns.get("server"),"telemetry_config":bool(tc),
+            "helpers":{"dnssend":bool(_sh.which("ibdemo-dnssend")),"dras":bool(_sh.which("dras")),
+                       "checked":helper is not None,"ok":(helper or {}).get("ok"),"detail":(helper or {}).get("detail")},
+            "dhcp":{"server":dhcp.get("server"),"provider":("dras" if _sh.which("dras") else "built-in") if dhcp.get("provider","auto") in ("auto","dra") else dhcp.get("provider"),
+                    "relay":(dhcp.get("dra") or {}).get("relay_agent_ip"),"ip_space":ipam.get("ip_space"),"mac_prefix":mp,
+                    "subnets":[f"{s.get('address')}/{s.get('cidr')}" for s in (ipam.get("subnets") or [])]}}
+
+def insights_view():
+    return {"discovery":_discovery_view(),"tide":_tide_view(),"runs":_runs_view(),"traffic":_traffic_view()}
+
+def _known_asset(asset_id):
+    try:
+        from asset_store import JSONAssetStore
+        return JSONAssetStore(WORKSPACE/"state"/"assets.json").get(asset_id)
+    except Exception:
+        return None
 
 def _data_inventory():
     def load(p):
@@ -442,6 +552,10 @@ class H(BaseHTTPRequestHandler):
         path=urlparse(self.path).path
         if path=="/api/health": return self._json({"ok":True,"bind":"localhost","mode":"workspace","product":"Infoblox NIOS-XaaS Demo","se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"workspace":str(WORKSPACE),"portal":_portal_view(),"realms":REALM_CHOICES})
         if path=="/api/config": return self._json(get_config_view())
+        if path=="/api/insights":
+            # Tenant inventory and run results: shown only once an API key is configured for this session.
+            if not (_session_api_key or os.environ.get("INFOBLOX_API_KEY")): return self._json({"locked":True})
+            return self._json(insights_view())
         if path=="/api/state":
             local=_active_state(); authed=bool(_session_api_key or os.environ.get("INFOBLOX_API_KEY")); verified=bool(_readiness and (_readiness.get("reconciliation") or {}).get("verified"))
             rec=(_readiness or {}).get("reconciliation") or {"state":"unverified","verified":False,"detail":"Credential/readiness required"}

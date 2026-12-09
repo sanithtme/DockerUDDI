@@ -61,9 +61,18 @@ const STEPS = [
   { id: 'params', title: 'Deployment parameters', sub: 'Region · VPN · services' },
   { id: 'provision', title: 'Provision NIOS-XaaS', sub: 'Live progress' },
   { id: 'status', title: 'Deployment status', sub: 'Tunnels · BGP · resources' },
+  { id: 'discovery', title: 'Discover devices', sub: 'Asset Insights · TIDE' },
   { id: 'services', title: 'Enable services', sub: 'DNS · DHCP · Threat Defense' },
   { id: 'traffic', title: 'Generate traffic', sub: 'DNS · TD · DHCP queries' },
 ];
+/* How DNS / Threat Defense queries carry a device's identity (backend --source-mode). */
+const MODES = [
+  { v: 'spoof', label: 'Device IP', help: 'Each query leaves with the device\'s own IP as its source, so the portal attributes it to that asset. Sent through the ibdemo-dnssend helper; send-only, so answers are seen in the portal, not here.' },
+  { v: 'edns', label: 'EDNS tag', help: 'Queries come from this controller and carry the device IP (and MAC) in an EDNS option. The portal attributes them only if a NIOS/NIOS-X forwarder passes the option on; confirm with a capture.' },
+  { v: 'direct', label: 'Controller', help: 'Queries come from this controller\'s IP. Activity is real but attributed to the controller, not the devices; answers are recorded.' },
+  { v: 'bind', label: 'Bind', help: 'Binds to each device IP before sending. Works only for addresses this host actually owns (lab aliases); otherwise falls back to the controller.' },
+];
+const modeLabel = v => MODES.find(m => m.v === v)?.label || v || '—';
 /* Infoblox Portal realms. The backend's /api/health "realms" list is authoritative; this is the offline fallback. */
 const REALMS_FALLBACK = [
   { realm: 'us', label: 'US', url: 'https://csp.infoblox.com' },
@@ -154,7 +163,8 @@ const EXIT_ATTENTION = 3; // backend: stopped in a resumable attention state (BG
 const S = {
   mode: null, health: null, ws: null, state: null, stateErr: null, cfg: null, cfgDirty: false, svcDraft: null,
   install: null, workspaces: [], active: 'install', lastJob: null, busy: new Set(), reverifying: false,
-  dns: { profile: 'normal', types: new Set(['A', 'AAAA']) }, td: { scenario: 'mixed-workload' }, dhcp: { op: 'request' },
+  dns: { profile: 'normal', types: new Set(['A', 'AAAA']), mode: null }, td: { scenario: 'mixed-workload', mode: null }, dhcp: { op: 'request' },
+  insights: null, devFilter: '',
 };
 
 async function api(path, { method = 'GET', body } = {}) {
@@ -243,6 +253,7 @@ function go(step) {
   try { history.replaceState(null, '', `#${step}`); } catch { /* sandboxed */ }
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (step === 'params' && !S.cfgDirty) loadConfig();
+  if (['discovery', 'services', 'traffic'].includes(step)) loadInsights().then(() => render());
 }
 function recommendedStep(x) {
   if (S.mode === 'portal' && !S.ws) return 'install';
@@ -259,6 +270,8 @@ function stepStates(x) {
   st.params = x.cfgExists ? 'done' : '';
   st.provision = x.ready ? 'done' : x.deploying ? 'running' : x.d ? 'attention' : '';
   st.status = x.ready ? 'done' : x.attention ? 'attention' : x.deploying ? 'running' : (x.d || x.s.cleanup_pending) ? 'attention' : '';
+  const disc = S.insights?.discovery;
+  st.discovery = x.running && /discover|prepare|tide/i.test(x.j.label || '') ? 'running' : disc?.assets ? 'done' : '';
   st.services = x.ready && x.s.data?.assets != null ? 'done' : '';
   st.traffic = x.running && x.j.kind === 'traffic' ? 'running' : '';
   return st;
@@ -268,7 +281,7 @@ function stepStates(x) {
 function render() {
   const x = derive();
   renderTop(x); renderRail(x); renderInstall(x); renderAccess(x); renderProvision(x);
-  renderStatus(x); renderServices(x); renderTraffic(x); renderConsole(x);
+  renderStatus(x); renderDiscovery(x); renderServices(x); renderTraffic(x); renderConsole(x);
 }
 function renderTop(x) {
   const ws = S.mode === 'portal' ? (S.ws || 'No workspace') : (S.health?.customer || 'Workspace');
@@ -684,7 +697,61 @@ async function cleanup() {
   try { await runAction('cleanup', { confirm_deployment_id: d.deployment_id }); } catch (e) { reportError(e, 'Cleanup: '); }
 }
 
-/* ------------------------------------------------------------------ 6 services */
+/* ------------------------------------------------------------------ 6 discovery */
+async function loadInsights() {
+  if (!base() || !derive().authed) { S.insights = null; return; }
+  try { const r = await wsApi('/insights'); S.insights = r.locked ? null : r; } catch { /* keep the last view */ }
+}
+const when = iso => { if (!iso) return '—'; const t = new Date(iso); return isNaN(t) ? String(iso) : t.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+function bars(rows) {
+  if (!rows?.length) return '<div class="empty">Nothing yet</div>';
+  const max = Math.max(...rows.map(r => r[1]), 1);
+  return rows.map(([k, n]) => `<div class="bar"><b title="${esc(k)}">${esc(k)}</b><span>${num(n)}</span><i><em style="width:${Math.max(2, n / max * 100)}%"></em></i></div>`).join('');
+}
+function renderDiscovery(x) {
+  const ins = S.insights, d = ins?.discovery, t = ins?.tide, ban = $('#discBanner');
+  const why = !x.ready ? 'Requires a DEMO READY deployment' : x.running ? 'Another operation is running' : '';
+  ['discoverBtn', 'tideBtn', 'prepareBtn'].forEach(id => gate($('#' + id), !!why, why));
+  if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
+  else if (!x.authed) ban.innerHTML = banner('warn', 'key', 'API key required', 'The inventory is shown once the API key is validated for this session.', '<button class="btn sm" data-goto="access">Go to step 2</button>');
+  else if (!x.ready) ban.innerHTML = banner('warn', 'rocket', 'Discovery runs against a DEMO READY deployment', 'It uses the deployment\'s portal and traffic settings. Finish provisioning first.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (d?.error) ban.innerHTML = banner('bad', 'alert', 'Device inventory unreadable', esc(d.error));
+  else if (!d) ban.innerHTML = banner('', 'db', 'No devices discovered yet', 'Select <b>Refresh devices</b> to pull the tenant\'s Asset Insights inventory, or <b>Prepare both</b> to also snapshot TIDE threat domains.');
+  else ban.innerHTML = banner('ok', 'users', `${num(d.assets)} devices from Asset Insights`, `Inventory updated ${esc(when(d.updated_at))}. ${num(d.with_ip)} have a usable IP, so DNS and Threat Defense queries can be sent on their behalf.${d.synthetic ? ` ${num(d.synthetic)} synthetic DHCP clients are kept separate.` : ''}`);
+  const stat = (k, v, tone = '') => `<div class="stat ${tone}"><div class="k">${k}</div><div class="v">${v}</div></div>`;
+  setHTML($('#discStats'), stat('Devices', d ? num(d.assets) : '—', d?.assets ? 'ok' : '') + stat('With a usable IP', d ? num(d.with_ip) : '—')
+    + stat('Distinct IPs', d ? num(d.distinct_ips) : '—') + stat('With a MAC', d ? num(d.with_mac) : '—'));
+  setHTML($('#discSources'), bars(d?.by_source)); setHTML($('#discTypes'), bars(d?.by_type));
+  const f = S.devFilter.toLowerCase();
+  const devs = (d?.devices || []).filter(r => !f || [r.hostname, r.asset_id, r.ip, r.mac, r.type, r.vendor, r.os, r.source].some(v => String(v || '').toLowerCase().includes(f)));
+  const shown = devs.slice(0, 100);
+  setHTML($('#devTable'), d?.devices?.length
+    ? `<thead><tr><th>Device</th><th>IP</th><th class="hide-sm">MAC</th><th>Type</th><th class="hide-sm">Vendor / OS</th><th class="hide-sm">Seen by</th><th>DNS</th></tr></thead><tbody>${shown.map(r => `<tr><td><b>${esc(r.hostname || r.asset_id)}</b></td><td class="num mono">${esc(r.ip || '—')}${r.ips > 1 ? ` <small class="faint">+${r.ips - 1}</small>` : ''}</td><td class="num mono hide-sm">${esc(r.mac || '—')}</td><td>${esc(r.type || '—')}</td><td class="hide-sm">${esc([r.vendor, r.os].filter(Boolean).join(' · ') || '—')}</td><td class="hide-sm">${esc(r.source || '—')}</td><td class="${r.dns ? 'ok' : 'bad'}">${r.dns ? 'yes' : 'no IP'}</td></tr>`).join('')}</tbody>`
+      + `<tfoot><tr><td colspan="7" class="tbl-foot">Showing ${num(shown.length)} of ${num(devs.length)}${f ? ' matching' : ''} device(s)${d.truncated ? `; the table lists the first ${num(d.devices.length)} of ${num(d.assets)}` : ''}.</td></tr></tfoot>`
+    : '<tbody><tr><td class="tbl-foot">No devices yet.</td></tr></tbody>');
+  const pill = $('#tidePill');
+  pill.className = `pill ${t?.count ? 'ok' : ''}`; pill.textContent = t ? `${num(t.count)} domains` : 'Not fetched';
+  $('#tideSub').textContent = t ? `Snapshot taken ${when(t.fetched_at)}; used by Threat Defense scenarios` : 'Snapshot used by Threat Defense scenarios';
+  setHTML($('#tideCats'), bars(t?.by_category));
+  setHTML($('#tideSample'), t?.sample?.length ? t.sample.map(s => `<li>${esc(s.name)}<small>${esc(s.category || '')}</small></li>`).join('') : '<li class="faint">Fetch TIDE domains to see the snapshot.</li>');
+}
+/* Run results (shared by the traffic tabs). Spoof mode is send-only: no answers are observed locally. */
+function runCards(kind) {
+  const runs = (S.insights?.runs || []).filter(r => r.kind === kind).slice(0, 6);
+  if (!runs.length) return `<div class="empty" style="grid-column:1/-1"><b>No runs yet</b>Results appear here after each run, as well as in the Infoblox Portal.</div>`;
+  return runs.map(r => {
+    const sendOnly = r.source_mode === 'spoof';
+    const rc = Object.entries(r.rcodes || {}).sort((a, b) => b[1] - a[1]).slice(0, 5)
+      .map(([k, n]) => `<span class="rc ${/NXDOMAIN|REFUSED|SERVFAIL/.test(k) ? 'bad' : ''}">${esc(k)} ${num(n)}</span>`).join('');
+    const err = (r.errors || []).map(([k, n]) => `${esc(k)} (${num(n)})`).join('; ');
+    return `<div class="run"><div class="run-head"><b>${esc(r.label)}</b><time>${esc(when(r.started))}</time></div>
+      <div class="run-figs"><div><b>${num(r.total || 0)}</b><span>${sendOnly ? 'sent' : 'queries'}</span></div>${sendOnly ? '' : `<div><b>${num(r.answered || 0)}</b><span>answered</span></div>`}<div><b>${num(r.failed || 0)}</b><span>failed</span></div><div><b>${num(r.devices || 0)}</b><span>devices</span></div><div><b>${num(r.achieved_qps || 0)}</b><span>q/s</span></div></div>
+      <div class="chips"><span class="rc">${esc(modeLabel(r.source_mode))}</span>${r.dry_run ? '<span class="rc">dry run</span>' : ''}${sendOnly ? '' : rc}</div>
+      ${sendOnly && !r.dry_run ? '<p>Send-only: check Security Activity / DNS reports in the portal for the outcome.</p>' : ''}${err ? `<p>Errors: ${err}</p>` : ''}</div>`;
+  }).join('');
+}
+
+/* ------------------------------------------------------------------ 7 services */
 const SVC = [
   { id: 'dns', key: 'services.dns_enabled', ico: 'globe', title: 'DNS', desc: 'Resolution and authoritative answers on the NIOS-XaaS service IP.' },
   { id: 'dhcp', key: 'services.dhcp_enabled', ico: 'plug', title: 'DHCP', desc: 'Leases for the demo scope, relayed through the VPN.' },
@@ -703,8 +770,8 @@ function renderServices(x) {
 
   const d = x.d, data = x.s.data || {};
   const svcActs = {
-    dns: [['zones', { operation: 'apply' }, 'Create demo zone', 'primary'], ['zones', { operation: 'verify' }, 'Verify answers'], ['zones', { operation: 'status' }, 'Zone status']],
-    dhcp: [['ipam', { operation: 'apply' }, 'Create DHCP network', 'primary'], ['ipam', { operation: 'status' }, 'IPAM status']],
+    dns: [['zones', { operation: 'apply' }, 'Create demo zone', 'primary'], ['zones', { operation: 'verify' }, 'Verify answers'], ['zones', { operation: 'test', limit: 5 }, 'Query it as devices'], ['zones', { operation: 'status' }, 'Zone status']],
+    dhcp: [['ipam', { operation: 'apply' }, 'Create DHCP network', 'primary'], ['ipam', { operation: 'status' }, 'IPAM status'], ['ipam', { operation: 'leases' }, 'Read leases']],
     td: [['tide', {}, 'Fetch TIDE domains', 'primary']],
   };
   const kv = {
@@ -733,7 +800,6 @@ function renderServices(x) {
   gate($('#svcApply'), !changed || lockToggles, !changed ? 'No changes to apply' : 'Wait for the running operation');
   $('#dataAssets').textContent = data.assets ?? '—';
   $('#dataTide').textContent = data.tide_domains ?? '—';
-  gate($('#prepareBtn'), !!why, why);
 }
 async function serviceAction(btn) {
   await busy(btn, 'Starting…', async () => {
@@ -749,7 +815,7 @@ async function applyServices() {
   if (ok) deploy({}, btn);
 }
 
-/* ------------------------------------------------------------------ 7 traffic */
+/* ------------------------------------------------------------------ 8 traffic */
 function bindRange(id) { const el = $('#' + id), o = $('#' + id + 'O'); const f = () => { o.textContent = el.value; renderEstimates(); }; el.addEventListener('input', f); f(); }
 function seg(id, onPick) { $$(`#${id} button`).forEach(b => b.onclick = () => { $$(`#${id} button`).forEach(x => x.classList.toggle('on', x === b)); onPick(b.dataset.v); }); }
 function renderEstimates() {
@@ -770,6 +836,11 @@ function buildTraffic() {
   $('#tdScen').innerHTML = SCENARIOS.map(s => `<button data-s="${s.id}" class="${s.id === S.td.scenario ? 'on' : ''}"><b>${s.id}</b><p>${s.desc}</p><div class="meter"><span style="width:${Math.max(3, s.ratio * 100)}%"></span></div><div class="mrow"><span>threat ${Math.round(s.ratio * 100)}%</span><span>rate ×${s.mult}</span></div></button>`).join('');
   $$('#tdScen button').forEach(b => b.onclick = () => { S.td.scenario = b.dataset.s; $$('#tdScen button').forEach(x => x.classList.toggle('on', x === b)); renderEstimates(); });
   seg('dhcpOp', v => { S.dhcp.op = v; });
+  for (const [id, key] of [['dnsMode', 'dns'], ['tdMode', 'td']]) {
+    $('#' + id).innerHTML = MODES.map(m => `<button data-v="${m.v}">${m.label}</button>`).join('');
+    seg(id, v => { S[key].mode = v; renderTraffic(derive()); });
+  }
+  $('#qType').innerHTML = ['A', 'AAAA', 'TXT', 'MX', 'PTR', 'CNAME', 'NS', 'SRV'].map(q => `<option>${q}</option>`).join('');
   ['dnsLimit', 'dnsDur', 'dnsRate', 'tdLimit', 'tdDur', 'tdRate', 'dhcpCount'].forEach(bindRange);
   $$('.tab').forEach(t => t.onclick = () => { $$('.tab').forEach(x => x.classList.toggle('on', x === t)); $$('.tabpane').forEach(p => p.classList.toggle('on', p.id === `tab-${t.dataset.tab}`)); store.set('ib.tab', t.dataset.tab); });
   const saved = store.get('ib.tab'); if (saved) $(`.tab[data-tab="${saved}"]`)?.click();
@@ -782,13 +853,41 @@ function renderTraffic(x) {
   const ban = $('#trafficBanner'), data = x.s.data || {};
   if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
   else if (!x.ready) ban.innerHTML = banner('warn', 'rocket', 'Traffic needs a DEMO READY deployment', 'Queries go only to this deployment\'s NIOS-XaaS service IP. Finish provisioning first.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
-  else if (data.assets == null) ban.innerHTML = banner('warn', 'db', 'Prepare demo data first', 'DNS and Threat Defense runs send queries on behalf of Asset Insights devices. Run <b>Prepare data</b> once. The Full demo tab does this automatically.', '<button class="btn sm" data-goto="services">Go to step 6</button>');
+  else if (data.assets == null) ban.innerHTML = banner('warn', 'db', 'Discover devices first', 'DNS and Threat Defense runs send queries on behalf of Asset Insights devices. Run <b>Prepare both</b> once in step 6. The Full demo tab does this automatically.', '<button class="btn sm" data-goto="discovery">Go to step 6</button>');
   else if (!x.trafficReady) ban.innerHTML = banner('warn', 'info', 'Traffic APIs not fully verified', 'Asset Insights or TIDE did not pass the access check; some runs may fail.', '<button class="btn sm" data-goto="access">Review</button>');
   else ban.innerHTML = banner('ok', 'target', `Target: NIOS-XaaS ${esc(x.d.service_ip)}`, `${esc(data.assets)} devices and ${esc(data.tide_domains ?? 0)} threat domains are available.`);
   const why = !x.ready ? 'Requires a DEMO READY deployment' : x.running ? 'Another operation is running' : '';
-  ['dnsRun', 'tdRun', 'dhcpRun', 'fullRun'].forEach(id => gate($('#' + id), !!why, why));
-  const v = S.cfg?.values || {};
-  $('#dhcpFacts').innerHTML = fact('DHCP server', x.d?.service_ip || '—') + fact('Scope', v['telemetry_integration.dhcp.subnet'] ? `${v['telemetry_integration.dhcp.subnet']}/${v['telemetry_integration.dhcp.cidr']}` : '—') + fact('Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`);
+  ['dnsRun', 'tdRun', 'dhcpRun', 'fullRun', 'leasesBtn'].forEach(id => gate($('#' + id), !!why, why));
+  const v = S.cfg?.values || {}, ins = S.insights || {}, tr = ins.traffic || {}, hp = tr.helpers || {}, dh = tr.dhcp || {};
+  // Device identity: the deployment's configured mode until the SE picks one for this session.
+  const deflt = tr.dns_source_mode || v['telemetry_integration.dns_source_mode'] || 'spoof';
+  for (const [id, key] of [['dnsMode', 'dns'], ['tdMode', 'td']]) {
+    const cur = S[key].mode || deflt, m = MODES.find(z => z.v === cur);
+    $$(`#${id} button`).forEach(b => b.classList.toggle('on', b.dataset.v === cur));
+    const helper = cur !== 'spoof' ? '' : !hp.dnssend ? ' <b style="color:var(--bad)">The ibdemo-dnssend helper is not installed in this runtime; rebuild the image.</b>'
+      : hp.checked && !hp.ok ? ` <b style="color:var(--bad)">Helper check failed: ${esc(hp.detail)}</b>` : hp.ok ? ' <span style="color:var(--ok)">✓ Helper ready.</span>' : '';
+    $('#' + id + 'Help').innerHTML = `${esc(m?.help || '')}${S[key].mode ? '' : ' (configured default)'}${helper}`;
+  }
+  // One test query: devices with a usable IP from the discovered inventory.
+  const devs = (ins.discovery?.devices || []).filter(r => r.dns);
+  const sel = $('#qAsset'), keep = sel.value;
+  const opts = devs.length ? devs.map(r => `<option value="${esc(r.asset_id)}">${esc(r.hostname || r.asset_id)} · ${esc(r.ip)}</option>`).join('') : '<option value="">Discover devices first (step 6)</option>';
+  if (sel._opts !== opts) { sel._opts = opts; sel.innerHTML = opts; if (keep && devs.some(r => r.asset_id === keep)) sel.value = keep; }
+  gate($('#qRun'), !!why || !devs.length, why || 'Discover devices first');
+  setHTML($('#dnsRuns'), runCards('dns'));
+  setHTML($('#tdRuns'), runCards('threat-defense'));
+  const t = ins.tide;
+  $('#tdDomSub').textContent = t ? `${num(t.count)} domains from the TIDE snapshot taken ${when(t.fetched_at)}` : 'Fetch TIDE domains in step 6';
+  setHTML($('#tdDomains'), t?.sample?.length ? t.sample.slice(0, 10).map(s => `<li>${esc(s.name)}<small>${esc(s.category || '')}</small></li>`).join('') : '<li class="faint">No snapshot yet.</li>');
+  const provider = dh.provider === 'dras' ? 'dras (capability-scoped)' : dh.provider === 'built-in' ? 'built-in relay (needs root)' : (dh.provider || '—');
+  $('#dhcpFacts').innerHTML = fact('DHCP server', dh.server || x.d?.service_ip || '—') + fact('Relay (giaddr)', dh.relay || 'auto-detected')
+    + fact('Scope', (dh.subnets || []).join(', ') || (v['telemetry_integration.dhcp.subnet'] ? `${v['telemetry_integration.dhcp.subnet']}/${v['telemetry_integration.dhcp.cidr']}` : '—'))
+    + fact('Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`)
+    + fact('IP space', dh.ip_space || (x.d?.deployment_id ? `demo-${x.d.deployment_id}` : '—')) + fact('MAC prefix', dh.mac_prefix || '—') + fact('Sent by', provider);
+  const dr = (ins.runs || []).filter(r => r.kind === 'dhcp').slice(0, 20);
+  setHTML($('#dhcpRuns'), dr.length
+    ? `<thead><tr><th>Client</th><th>Exchange</th><th>Result</th><th>MAC</th><th>Lease / offer</th><th class="hide-sm">Detail</th><th class="hide-sm">When</th></tr></thead><tbody>${dr.map(r => `<tr><td><b>${esc(r.asset_id)}</b></td><td>${esc(r.operation)}${r.dry_run ? ' <small class="faint">dry run</small>' : ''}</td><td class="${r.ok ? 'ok' : 'bad'}">${r.ok ? 'ok' : 'failed'}</td><td class="num mono">${esc(r.mac || '—')}</td><td class="num mono">${esc(r.ip || '—')}</td><td class="hide-sm">${esc(r.message || '')}</td><td class="hide-sm num">${esc(when(r.timestamp))}</td></tr>`).join('')}</tbody>`
+    : '<tbody><tr><td class="tbl-foot">No DHCP clients yet. Results appear here after each run.</td></tr></tbody>');
   const skip = $('#fullSkipDhcp').checked;
   $('#fullSteps').innerHTML = [
     ['db', 'Asset Insights discovery', 'Refresh the device inventory'], ['plug', 'DHCP network + synthetic leases', skip ? 'Skipped' : 'IPAM scope, then DORA from synthetic clients'],
@@ -800,9 +899,10 @@ async function runTraffic(kind, btn) {
   const body = {};
   if (kind === 'dns') {
     Object.assign(body, { profile: S.dns.profile, query_types: [...S.dns.types], limit: +$('#dnsLimit').value, duration: +$('#dnsDur').value, rate: +$('#dnsRate').value, dry_run: $('#dnsDry').checked,
-      domains: $('#dnsDomains').value.split(/[\s,]+/).map(s => s.trim()).filter(Boolean) });
+      domains: $('#dnsDomains').value.split(/[\s,]+/).map(s => s.trim()).filter(Boolean), ...(S.dns.mode ? { source_mode: S.dns.mode } : {}) });
   } else if (kind === 'td') {
-    Object.assign(body, { scenario: S.td.scenario, limit: +$('#tdLimit').value, duration: +$('#tdDur').value, rate: +$('#tdRate').value, dry_run: $('#tdDry').checked });
+    Object.assign(body, { scenario: S.td.scenario, limit: +$('#tdLimit').value, duration: +$('#tdDur').value, rate: +$('#tdRate').value, dry_run: $('#tdDry').checked,
+      ...(S.td.mode ? { source_mode: S.td.mode } : {}) });
   } else if (kind === 'dhcp') {
     Object.assign(body, { count: +$('#dhcpCount').value, operation: S.dhcp.op, dry_run: $('#dhcpDry').checked });
   } else {
@@ -811,6 +911,12 @@ async function runTraffic(kind, btn) {
   await busy(btn, 'Starting…', async () => {
     try { await runAction(kind === 'full' ? 'traffic' : kind, body); } catch (e) { reportError(e, 'Traffic: '); }
   });
+}
+
+async function sendTestQuery() {
+  const body = { asset_id: $('#qAsset').value, name: $('#qName').value.trim(), qtype: $('#qType').value, ...(S.dns.mode ? { source_mode: S.dns.mode } : {}) };
+  if (!body.asset_id) { toast('Discover devices first (step 6).', 'warn'); return; }
+  await busy($('#qRun'), 'Sending…', async () => { try { await runAction('dnsquery', body); } catch (e) { reportError(e, 'Test query: '); } });
 }
 
 /* ------------------------------------------------------------------ jobs + console */
@@ -871,6 +977,7 @@ function trackJob() {
     const attnMsg = j.action === 'cleanup' ? 'AWS cleaned; the NIOS-XaaS service still needs removing (see step 5)' : 'stopped in a resumable attention state; state preserved (see step 4)';
     toast(`${esc(j.label || j.action)} ${ok ? 'completed' : attn ? attnMsg : `finished with exit code ${esc(j.returncode)}`}`, ok ? '' : attn ? 'warn' : 'bad');
     if ((j.action === 'deploy' || j.action === 'cleanup') && j.kind !== 'plan') { reverify(); loadConfig(); }
+    if (j.action === 'telemetry' || j.action === 'traffic') S.insightsDue = true;   // new inventory or run results
   } else if ((!prev || prev.id !== j.id) && j.running) openConsole(true);
   S.lastJob = { id: j.id, running: j.running };
 }
@@ -884,6 +991,8 @@ async function refresh() {
     catch (e) { S.state = null; S.stateErr = e.message; }
   } else { S.state = null; }
   trackJob();
+  // Inventory and run results matter only on the discovery / services / traffic steps.
+  if (['discovery', 'services', 'traffic'].includes(S.active) || S.insightsDue) { S.insightsDue = false; await loadInsights(); }
   render();
 }
 function schedule(ms) {
@@ -914,6 +1023,11 @@ function bindStatic() {
   $('#cleanupBtn').onclick = cleanup;
   $('#svcApply').onclick = applyServices;
   $('#prepareBtn').onclick = () => busy($('#prepareBtn'), 'Starting…', () => runAction('prepare').catch(e => reportError(e, 'Prepare: ')));
+  $('#discoverBtn').onclick = () => busy($('#discoverBtn'), 'Starting…', () => runAction('discover').catch(e => reportError(e, 'Discovery: ')));
+  $('#tideBtn').onclick = () => busy($('#tideBtn'), 'Starting…', () => runAction('tide').catch(e => reportError(e, 'TIDE: ')));
+  $('#leasesBtn').onclick = () => busy($('#leasesBtn'), 'Starting…', () => runAction('ipam', { operation: 'leases' }).catch(e => reportError(e, 'Leases: ')));
+  $('#qRun').onclick = sendTestQuery;
+  $('#devFilter').addEventListener('input', e => { S.devFilter = e.target.value.trim(); renderDiscovery(derive()); });
   $('#dnsRun').onclick = () => runTraffic('dns', $('#dnsRun'));
   $('#tdRun').onclick = () => runTraffic('td', $('#tdRun'));
   $('#dhcpRun').onclick = () => runTraffic('dhcp', $('#dhcpRun'));

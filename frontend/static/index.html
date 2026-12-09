@@ -194,11 +194,36 @@
       </div>
     </section>
 
-    <!-- ============================================================ 6 SERVICES -->
+    <!-- ============================================================ 6 DISCOVERY -->
+    <section class="panel" id="p-discovery">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Step 6 · Discover devices</div>
+          <h1>See the devices the demo will speak for</h1>
+          <p class="lead">Asset Insights finds the customer's devices; DNS and Threat Defense traffic is then sent on their behalf so the portal attributes activity to real assets. TIDE supplies the live threat domains used in Threat Defense scenarios.</p>
+        </div>
+        <div class="actions row"><button class="btn" id="discoverBtn">Refresh devices</button><button class="btn" id="tideBtn">Fetch TIDE domains</button><button class="btn primary" id="prepareBtn">Prepare both</button></div>
+      </div>
+      <div id="discBanner"></div>
+      <div class="grid g4" id="discStats" style="margin-top:16px"></div>
+      <div class="split" style="margin-top:16px">
+        <div class="card"><div class="card-head"><div><h3>By discovery source</h3><div class="sub">An asset can be seen by several sources</div></div></div><div class="bars" id="discSources"></div></div>
+        <div class="card"><div class="card-head"><div><h3>By device type</h3><div class="sub">Top types in the inventory</div></div></div><div class="bars" id="discTypes"></div></div>
+      </div>
+      <div class="section-title"><h2>Devices</h2><span class="line"></span><input type="search" id="devFilter" class="filter" placeholder="Filter by name, IP, MAC, type…" autocomplete="off"></div>
+      <div class="card" style="padding:0"><div class="scroll"><table class="tbl" id="devTable"></table></div></div>
+      <div class="section-title"><h2>Threat intelligence (TIDE)</h2><span class="line"></span><span class="pill" id="tidePill">Not fetched</span></div>
+      <div class="split">
+        <div class="card"><div class="card-head"><div><h3>Threat categories</h3><div class="sub" id="tideSub">Snapshot used by Threat Defense scenarios</div></div></div><div class="bars" id="tideCats"></div></div>
+        <div class="card"><div class="card-head"><div><h3>Sample domains</h3><div class="sub">First entries of the snapshot; queried only by Threat Defense runs</div></div></div><ul class="domlist mono small" id="tideSample"></ul></div>
+      </div>
+    </section>
+
+    <!-- ============================================================ 7 SERVICES -->
     <section class="panel" id="p-services">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 6 · Enable services</div>
+          <div class="eyebrow">Step 7 · Enable services</div>
           <h1>Enable DNS, DHCP and Threat Defense</h1>
           <p class="lead">Turn NIOS-XaaS capabilities on or off, then prepare each service for the demo: an authoritative DNS zone, a DHCP network, and live threat intelligence for Threat Defense.</p>
         </div>
@@ -206,23 +231,19 @@
       </div>
       <div id="svcBanner"></div>
       <div class="grid g3" id="svcCards" style="margin-top:16px"></div>
-      <div class="section-title"><h2>Demo data</h2><span class="line"></span></div>
-      <div class="card">
+      <div class="card" style="margin-top:16px">
         <div class="row">
-          <div class="spacer">
-            <b>Prepare Asset Insights inventory and TIDE threat domains</b>
-            <p class="small muted">Pulls the tenant's discovered devices, which DNS and Threat Defense queries are sent on behalf of. Also takes a snapshot of active threat domains. Run this once before individual traffic runs.</p>
-          </div>
-          <div class="row"><div class="stat" style="padding:10px 14px"><div class="k">Assets</div><div class="v" id="dataAssets">—</div></div><div class="stat" style="padding:10px 14px"><div class="k">Threat domains</div><div class="v" id="dataTide">—</div></div><button class="btn dark" id="prepareBtn">Prepare data</button></div>
+          <div class="spacer"><b>Demo data</b><p class="small muted">Devices: <b id="dataAssets">—</b> · Threat domains: <b id="dataTide">—</b>. Refresh both in step 6.</p></div>
+          <button class="btn sm" data-goto="discovery">Go to step 6</button>
         </div>
       </div>
     </section>
 
-    <!-- ============================================================ 7 TRAFFIC -->
+    <!-- ============================================================ 8 TRAFFIC -->
     <section class="panel" id="p-traffic">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 7 · Generate traffic</div>
+          <div class="eyebrow">Step 8 · Generate traffic</div>
           <h1>Generate DNS, Threat Defense and DHCP queries</h1>
           <p class="lead">Send controlled, rate-limited traffic to the deployed NIOS-XaaS service IP, so the customer sees real activity in the Infoblox Portal. Every run can be previewed first as a dry run.</p>
         </div>
@@ -239,6 +260,7 @@
         <div class="split">
           <div class="card stack">
             <div><div class="field"><span>Traffic profile</span></div><div class="seg" id="dnsProfile"><button class="on" data-v="normal">Normal</button><button data-v="security-demo">Security demo</button></div><p class="small faint" style="margin-top:6px" id="dnsProfileHelp"></p></div>
+            <div><div class="field"><span>Device identity</span></div><div class="seg" id="dnsMode"></div><p class="small faint" style="margin-top:6px" id="dnsModeHelp"></p></div>
             <div><div class="field"><span>Query types</span></div><div class="chips" id="dnsTypes"></div></div>
             <label class="field"><span>Devices (Asset Insights)</span><div class="range"><input type="range" id="dnsLimit" min="1" max="100" value="10"><output id="dnsLimitO">10</output></div></label>
             <label class="field"><span>Duration (seconds)</span><div class="range"><input type="range" id="dnsDur" min="5" max="300" step="5" value="30"><output id="dnsDurO">30</output></div></label>
@@ -249,16 +271,19 @@
           <div class="stack">
             <div class="estimate" id="dnsEst"></div>
             <button class="btn primary lg" id="dnsRun" data-ico-btn="play">Send DNS queries</button>
-            <div class="explain">
-              <h4>What happens</h4>
-              <div class="stack" style="gap:10px">
-                <div class="ex"><div class="ex-ico" data-ico="users"></div><div><b>Sent as real devices</b><span>Queries carry the identity of devices discovered by Asset Insights, so the portal attributes activity to the right asset.</span></div></div>
-                <div class="ex"><div class="ex-ico" data-ico="target"></div><div><b>Only to your NIOS-XaaS</b><span>The safety allow-list permits only this deployment's service IP. Public resolvers are refused.</span></div></div>
-                <div class="ex"><div class="ex-ico" data-ico="gauge"></div><div><b>Rate-limited</b><span>Hard caps of 200 queries/sec in total and 900 seconds per run protect the tenant.</span></div></div>
+            <div class="card stack" style="gap:12px">
+              <div class="card-head" style="margin:0"><div><h3>Send one test query</h3><div class="sub">One device, one name; useful to show a single entry appearing in the portal</div></div></div>
+              <label class="field"><span>Device</span><select id="qAsset"></select></label>
+              <div class="row" style="gap:10px;align-items:flex-end">
+                <label class="field spacer"><span>Name</span><input type="text" id="qName" value="www.infoblox.com" spellcheck="false" autocomplete="off"></label>
+                <label class="field"><span>Type</span><select id="qType"></select></label>
               </div>
+              <button class="btn" id="qRun">Send test query</button>
             </div>
           </div>
         </div>
+        <div class="section-title"><h2>Recent DNS runs</h2><span class="line"></span></div>
+        <div class="runs" id="dnsRuns"></div>
       </div>
 
       <div class="tabpane" id="tab-td">
@@ -268,14 +293,18 @@
             <label class="field"><span>Devices</span><div class="range"><input type="range" id="tdLimit" min="1" max="100" value="5"><output id="tdLimitO">5</output></div></label>
             <label class="field"><span>Duration (seconds)</span><div class="range"><input type="range" id="tdDur" min="5" max="300" step="5" value="30"><output id="tdDurO">30</output></div></label>
             <label class="field"><span>Base rate per device (queries/sec)</span><div class="range"><input type="range" id="tdRate" min="0.5" max="5" step="0.5" value="1"><output id="tdRateO">1</output></div></label>
+            <div><div class="field"><span>Device identity</span></div><div class="seg" id="tdMode"></div><p class="small faint" style="margin-top:6px" id="tdModeHelp"></p></div>
             <label class="switch"><input type="checkbox" id="tdDry"><span class="track"></span>Dry run: plan only, send nothing</label>
           </div>
           <div class="stack">
             <div class="estimate" id="tdEst"></div>
             <button class="btn primary lg" id="tdRun">Run Threat Defense scenario</button>
+            <div class="card"><div class="card-head"><div><h3>Threat domains in play</h3><div class="sub" id="tdDomSub">From the TIDE snapshot (step 6)</div></div></div><ul class="domlist mono small" id="tdDomains"></ul></div>
             <div class="banner"><div class="b-ico" data-ico="info"></div><div><b>Where to show it</b><p>Blocked and logged queries appear under Security Activity / Threat Defense reports in the Infoblox Portal. Allow a few minutes for aggregation. Whether a domain is blocked depends on the feeds your security policy enables.</p></div></div>
           </div>
         </div>
+        <div class="section-title"><h2>Recent Threat Defense runs</h2><span class="line"></span></div>
+        <div class="runs" id="tdRuns"></div>
       </div>
 
       <div class="tabpane" id="tab-dhcp">
@@ -293,13 +322,16 @@
                 <div class="msg"><i>REQUEST</i><span class="arrow">client → server</span></div><div class="msg"><i>ACK</i><span class="arrow">server → client</span></div>
               </div>
               <div class="facts" id="dhcpFacts" style="margin-top:12px"></div>
+              <div class="row" style="margin-top:12px"><span class="spacer small muted">Check the portal's record of what was handed out.</span><button class="btn sm" id="leasesBtn">Read leases back</button></div>
             </div>
             <div class="explain"><h4>Isolation</h4><div class="stack" style="gap:10px">
               <div class="ex"><div class="ex-ico" data-ico="users"></div><div><b>Synthetic identities</b><span>Generated hostnames and locally administered MACs from a per-workspace prefix. Asset Insights inventory is never touched.</span></div></div>
-              <div class="ex"><div class="ex-ico" data-ico="eye"></div><div><b>Verify leases</b><span>Leases appear in the Infoblox Portal under this deployment's own IP space (<code>demo-&lt;deployment id&gt;</code>), created in step 6.</span></div></div>
+              <div class="ex"><div class="ex-ico" data-ico="eye"></div><div><b>Verify leases</b><span>Leases appear in the Infoblox Portal under this deployment's own IP space (<code>demo-&lt;deployment id&gt;</code>), created in step 7.</span></div></div>
             </div></div>
           </div>
         </div>
+        <div class="section-title"><h2>Recent DHCP clients</h2><span class="line"></span></div>
+        <div class="card" style="padding:0"><div class="scroll"><table class="tbl" id="dhcpRuns"></table></div></div>
       </div>
 
       <div class="tabpane" id="tab-full">

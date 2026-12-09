@@ -9,8 +9,11 @@ One browser UI, styled on the Infoblox green and black palette, guides an SE thr
 | 3 Deployment parameters | Edits non-secret `config.yaml` keys. The realm selects the canonical portal URL; it is fixed when the installer pinned it and locked while a deployment is active, like the other footprint keys | `GET/POST /config` |
 | 4 Provision NIOS-XaaS | Dry-run plan, Deploy new, Resume; six-phase live pipeline | `POST /run/deploy` |
 | 5 Deployment status | Topology, tunnel/BGP telemetry, owned resources and portal. Cleanup is shown as disabled in this release (`cleanup_enabled: false`; the backend answers 409) | `GET /state`, `POST /run/status` |
-| 6 Enable services | DNS/DHCP/TD toggles (applied by reconcile), demo zone, DHCP network, TIDE fetch, data prepare | `POST /run/zones`, `/run/ipam`, `/run/tide`, `/run/prepare` |
-| 7 Generate traffic | DNS queries, Threat Defense scenarios, synthetic DHCP, full demo | `POST /run/dns`, `/run/td`, `/run/dhcp`, `/run/traffic` |
+| 6 Discover devices | Asset Insights inventory: totals, breakdown by discovery source and device type, filterable device table. Also the TIDE snapshot: categories and sample domains. Refresh devices, fetch TIDE, or prepare both | `GET /insights`, `POST /run/discover`, `/run/tide`, `/run/prepare` |
+| 7 Enable services | DNS/DHCP/TD toggles (applied by reconcile), demo zone (create, verify, query it as devices), DHCP network (create, status, read leases back), TIDE fetch | `POST /run/zones`, `/run/ipam`, `/run/tide` |
+| 8 Generate traffic | **DNS:** device-identity mode (device IP via the `ibdemo-dnssend` helper, EDNS tag, controller, bind) with helper status, plus a one-device test query. **Threat Defense:** scenarios with the same identity choice and the threat domains in play. **DHCP:** synthetic DORA with the real path shown (`dras` or built-in, relay, IP space, MAC prefix) and lease read-back. **Full demo.** Each tab shows recent results from the run ledger; spoof runs read "sent", because they are send-only | `POST /run/dns`, `/run/dnsquery`, `/run/td`, `/run/dhcp`, `/run/ipam`, `/run/traffic`, `GET /insights` |
+
+`GET /api/insights` returns the inventory summary (from `state/assets.json`), the TIDE snapshot, the last 40 run-ledger entries (DHCP command lines and tool output are not included) and the traffic path. It answers `{"locked": true}` until an API key is configured for the session.
 
 ## Two servers, one UI
 
