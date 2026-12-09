@@ -507,6 +507,16 @@ async function reverify() {
   S.reverifying = true; render();
   try { await wsApi('/readiness', { method: 'POST', body: {} }); } catch { /* surfaced on next manual validate */ }
   S.reverifying = false; await refresh();
+  maybeAutoPrepare();
+}
+// Once a deployment is confirmed READY, collect Asset Insights devices and TIDE threat domains without a click
+// (read-only API calls; shown in the live console and interruptible). Once per deployment.
+async function maybeAutoPrepare() {
+  const x = derive(), id = x.d?.deployment_id;
+  if (!x.ready || x.running || !id || S.insights?.discovery || store.get('ib.prepared.' + id)) return;
+  store.set('ib.prepared.' + id, '1');
+  toast('Deployment ready: collecting devices (Asset Insights) and threat domains (TIDE) for the demo.');
+  try { await runAction('prepare', {}); } catch (e) { reportError(e, 'Discovery: '); }
 }
 
 /* ------------------------------------------------------------------ 3 params */
@@ -864,9 +874,9 @@ function renderServices(x) {
   const ban = $('#svcBanner');
   const changed = SVC.some(s => draft[s.key] !== !!v[s.key]) || (draft['services.security_policy'] ?? '') !== (v['services.security_policy'] || '');
   if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
-  else if (!x.ready) ban.innerHTML = banner('warn', 'info', 'Service toggles are saved now and applied during provisioning', 'Zone, DHCP network and TIDE setup unlock once the deployment is DEMO READY.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (!x.ready) ban.innerHTML = banner('warn', 'info', 'Nothing to switch on here: the deploy enables the services', 'DNS, DHCP and Threat Defense are turned on during provisioning, from your step 3 choices. Once the deployment is DEMO READY, devices and threat domains are collected automatically, and <b>Full demo</b> creates the demo zone and DHCP network for you. The buttons below are optional.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
   else if (changed) ban.innerHTML = banner('warn', 'sync', 'Unapplied service changes', 'Select <b>Apply service changes</b>. The parameters are saved, then the deployment is reconciled so NIOS-XaaS picks up the new capabilities.');
-  else ban.innerHTML = banner('ok', 'check', 'Services in sync with the saved configuration', `NIOS-XaaS <b class="mono">${esc(x.d?.service_ip)}</b> is delivering the enabled capabilities below.`);
+  else ban.innerHTML = banner('ok', 'check', 'Services are on: nothing to click here', `NIOS-XaaS <b class="mono">${esc(x.d?.service_ip)}</b> is delivering the enabled capabilities below. The buttons are optional: <b>Full demo</b> in step 8 creates the demo zone and DHCP network itself.`);
 
   const d = x.d, data = x.s.data || {};
   const svcActs = {
@@ -1005,7 +1015,7 @@ function renderTraffic(x) {
     : '<tbody><tr><td class="tbl-foot">No DHCP clients yet. Results appear here after each run.</td></tr></tbody>');
   const skip = $('#fullSkipDhcp').checked;
   $('#fullSteps').innerHTML = [
-    ['db', 'Asset Insights discovery', 'Refresh the device inventory'], ['plug', 'DHCP network + synthetic leases', skip ? 'Skipped' : 'IPAM scope, then DORA from synthetic clients'],
+    ['db', 'Asset Insights discovery', 'Refresh the device inventory'], ['bug', 'TIDE threat domains', 'Fetched if no snapshot exists yet'], ['plug', 'DHCP network + synthetic leases', skip ? 'Skipped' : 'IPAM scope, then DORA from synthetic clients'],
     ['globe', 'Baseline DNS', 'Realistic queries from discovered devices'], ['shield', 'Threat Defense scenarios', 'Blocked, suspicious and mixed workloads'],
     ['list', 'Demo zone + verification checklist', 'Authoritative answers and portal checklist'],
   ].map(([i, t, s], n) => `<li style="${skip && n === 1 ? 'opacity:.45' : ''}"><div class="si">${ico(i, 13)}</div><div class="st-body"><b>${t}</b><div class="det">${s}</div></div></li>`).join('');

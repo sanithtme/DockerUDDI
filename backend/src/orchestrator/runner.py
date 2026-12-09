@@ -17,6 +17,7 @@ from demo_core.models import Asset, utcnow_iso
 from generators.dhcp import build_dhcp_provider, run_dhcp_operation, synthetic_clients
 from generators.dns import DNSTrafficGenerator
 from generators.threat_defense import ThreatDefenseGenerator
+from generators.tide import TideClient, save_snapshot, snapshot_path
 from ddi_zones import IpamManager, ZoneManager
 from verification import ManualChecklistVerifier
 
@@ -126,6 +127,28 @@ class DemoOrchestrator:
                         r.status = "warn"
 
                 step(nm("Asset discovery"), discover)
+
+                def tide(r: StepResult) -> None:
+                    # Threat Defense scenarios need a TIDE snapshot: fetch one when TIDE is on and none exists yet,
+                    # so the full demo works without a separate "Fetch TIDE" click. A failure only warns.
+                    if opts.skip_td or not self.cfg.threat_defense.tide.enabled:
+                        r.status, r.detail = "skipped", "--skip-td" if opts.skip_td else "TIDE disabled"
+                        return
+                    if snapshot_path(self.cfg).exists():
+                        r.status, r.detail = "ok", "using the existing TIDE snapshot"
+                        return
+                    if opts.dry_run:
+                        r.status, r.detail = "skipped", "dry run: would fetch TIDE threat domains"
+                        return
+                    try:
+                        res = TideClient(self.cfg).fetch()
+                        save_snapshot(self.cfg, res)
+                        r.data = {"domains": len(res.domains), "by_class": res.by_class}
+                        r.detail = f"{len(res.domains)} threat domains fetched"
+                    except DemoError as exc:
+                        r.status, r.detail = "warn", f"TIDE fetch failed ({str(exc).splitlines()[0]}); Threat Defense scenarios will be skipped"
+
+                step(nm("Threat intelligence (TIDE)"), tide)
 
                 try:
                     assets = select_assets(store, limit=opts.limit, require="any")

@@ -79,7 +79,9 @@ p{margin:0}
 @keyframes pulse{50%{opacity:.25}}
 
 /* ---------------------------------------------------------------- layout */
-.shell{display:grid;grid-template-columns:288px minmax(0,1fr);min-height:calc(100vh - 60px)}
+/* Page on the left, Demo Workflow step rail on the right. */
+.shell{display:grid;grid-template-columns:minmax(0,1fr) 288px;min-height:calc(100vh - 60px)}
+.shell>.rail{order:2;border-left:1px solid #2F3942}
 .rail{position:sticky;top:60px;align-self:start;height:calc(100vh - 60px);overflow:auto;padding:22px 14px calc(var(--console-h) + 20px);background:var(--ib-charcoal);color:#C9D1D8}
 .rail-title{font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#8A949D;padding:0 10px 10px}
 .rail-progress{margin:0 10px 18px;height:4px;border-radius:4px;background:#323B44;overflow:hidden}
@@ -344,7 +346,7 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
 .ws b{font-size:13.5px} .ws span{display:block;font-size:12px;color:var(--text-3)}
 
 /* ---------------------------------------------------------------- console */
-.console{position:fixed;left:288px;right:0;bottom:0;z-index:25;background:var(--ib-black);color:#D7DEE4;border-top:3px solid var(--ib-green);box-shadow:0 -8px 30px rgba(0,0,0,.2);display:flex;flex-direction:column;max-height:var(--console-h);transition:max-height .25s ease}
+.console{position:fixed;left:0;right:288px;bottom:0;z-index:25;background:var(--ib-black);color:#D7DEE4;border-top:3px solid var(--ib-green);box-shadow:0 -8px 30px rgba(0,0,0,.2);display:flex;flex-direction:column;max-height:var(--console-h);transition:max-height .25s ease}
 .console.open{max-height:min(46vh,440px)}
 .console-head{display:flex;align-items:center;gap:12px;height:41px;padding:0 16px;flex:none;cursor:pointer}
 .console-head .title{font-weight:600;color:#fff;font-size:13px;white-space:nowrap}
@@ -414,6 +416,7 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
 @media (max-width:1100px){.g4{grid-template-columns:repeat(2,minmax(0,1fr))}.split{grid-template-columns:1fr}}
 @media (max-width:900px){
   .shell{grid-template-columns:minmax(0,1fr)}
+  .shell>.rail{order:0;border-left:0}
   #railSteps{display:flex;gap:6px}
   .rail{position:sticky;top:60px;z-index:20;height:auto;padding:10px 12px;display:flex;gap:6px;overflow-x:auto}
   .rail-title,.rail-progress,.rail-foot{display:none}
@@ -431,12 +434,11 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
 @media (max-width:560px){.g4{grid-template-columns:1fr}.panel-head{flex-direction:column}.topbar-meta .chip{display:none}.topbar .pill{max-width:170px;overflow:hidden;text-overflow:ellipsis}.topbar{padding:0 16px}.brand-sep{display:none}.console-head .label,.console-head #jobTime{display:none}}
 
 
-/* Preview layout: scenarios in their own left column, the page in the middle, the Demo Workflow rail on the right.
-   The product itself keeps the rail on the left; only the preview adds the scenario column. */
+/* Preview layout: the product puts the page left and the Demo Workflow rail right; the preview adds a scenario column on the left.
+   Only the scenario column is preview-specific. */
 .preview-bar{position:fixed;left:0;top:60px;bottom:0;width:240px;z-index:26;display:flex;flex-direction:column;gap:4px;padding:22px 14px;
   overflow:auto;background:#11161B;border-right:1px solid #2F3942;color:#C9D1D8;font-size:12.5px}
-.shell{grid-template-columns:minmax(0,1fr) 288px;margin-left:240px}
-.shell>.rail{order:2;border-left:1px solid #2F3942}
+.shell{margin-left:240px}
 .console{left:240px;right:288px}
 .preview-bar b{color:var(--ib-green);font-size:10.5px;letter-spacing:.12em}
 .preview-bar span{color:#8F9AA3;font-size:11.5px;margin-bottom:4px}
@@ -1654,6 +1656,16 @@ async function reverify() {
   S.reverifying = true; render();
   try { await wsApi('/readiness', { method: 'POST', body: {} }); } catch { /* surfaced on next manual validate */ }
   S.reverifying = false; await refresh();
+  maybeAutoPrepare();
+}
+// Once a deployment is confirmed READY, collect Asset Insights devices and TIDE threat domains without a click
+// (read-only API calls; shown in the live console and interruptible). Once per deployment.
+async function maybeAutoPrepare() {
+  const x = derive(), id = x.d?.deployment_id;
+  if (!x.ready || x.running || !id || S.insights?.discovery || store.get('ib.prepared.' + id)) return;
+  store.set('ib.prepared.' + id, '1');
+  toast('Deployment ready: collecting devices (Asset Insights) and threat domains (TIDE) for the demo.');
+  try { await runAction('prepare', {}); } catch (e) { reportError(e, 'Discovery: '); }
 }
 
 /* ------------------------------------------------------------------ 3 params */
@@ -2011,9 +2023,9 @@ function renderServices(x) {
   const ban = $('#svcBanner');
   const changed = SVC.some(s => draft[s.key] !== !!v[s.key]) || (draft['services.security_policy'] ?? '') !== (v['services.security_policy'] || '');
   if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
-  else if (!x.ready) ban.innerHTML = banner('warn', 'info', 'Service toggles are saved now and applied during provisioning', 'Zone, DHCP network and TIDE setup unlock once the deployment is DEMO READY.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (!x.ready) ban.innerHTML = banner('warn', 'info', 'Nothing to switch on here: the deploy enables the services', 'DNS, DHCP and Threat Defense are turned on during provisioning, from your step 3 choices. Once the deployment is DEMO READY, devices and threat domains are collected automatically, and <b>Full demo</b> creates the demo zone and DHCP network for you. The buttons below are optional.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
   else if (changed) ban.innerHTML = banner('warn', 'sync', 'Unapplied service changes', 'Select <b>Apply service changes</b>. The parameters are saved, then the deployment is reconciled so NIOS-XaaS picks up the new capabilities.');
-  else ban.innerHTML = banner('ok', 'check', 'Services in sync with the saved configuration', `NIOS-XaaS <b class="mono">${esc(x.d?.service_ip)}</b> is delivering the enabled capabilities below.`);
+  else ban.innerHTML = banner('ok', 'check', 'Services are on: nothing to click here', `NIOS-XaaS <b class="mono">${esc(x.d?.service_ip)}</b> is delivering the enabled capabilities below. The buttons are optional: <b>Full demo</b> in step 8 creates the demo zone and DHCP network itself.`);
 
   const d = x.d, data = x.s.data || {};
   const svcActs = {
@@ -2152,7 +2164,7 @@ function renderTraffic(x) {
     : '<tbody><tr><td class="tbl-foot">No DHCP clients yet. Results appear here after each run.</td></tr></tbody>');
   const skip = $('#fullSkipDhcp').checked;
   $('#fullSteps').innerHTML = [
-    ['db', 'Asset Insights discovery', 'Refresh the device inventory'], ['plug', 'DHCP network + synthetic leases', skip ? 'Skipped' : 'IPAM scope, then DORA from synthetic clients'],
+    ['db', 'Asset Insights discovery', 'Refresh the device inventory'], ['bug', 'TIDE threat domains', 'Fetched if no snapshot exists yet'], ['plug', 'DHCP network + synthetic leases', skip ? 'Skipped' : 'IPAM scope, then DORA from synthetic clients'],
     ['globe', 'Baseline DNS', 'Realistic queries from discovered devices'], ['shield', 'Threat Defense scenarios', 'Blocked, suspicious and mixed workloads'],
     ['list', 'Demo zone + verification checklist', 'Authoritative answers and portal checklist'],
   ].map(([i, t, s], n) => `<li style="${skip && n === 1 ? 'opacity:.45' : ''}"><div class="si">${ico(i, 13)}</div><div class="st-body"><b>${t}</b><div class="det">${s}</div></div></li>`).join('');

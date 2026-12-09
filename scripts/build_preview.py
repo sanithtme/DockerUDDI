@@ -19,12 +19,11 @@ for name, text in (('app.js', js), ('mock', mjs)):
     assert '</script' not in text.lower(), name
 
 bar_css = """
-/* Preview layout: scenarios in their own left column, the page in the middle, the Demo Workflow rail on the right.
-   The product itself keeps the rail on the left; only the preview adds the scenario column. */
+/* Preview layout: the product puts the page left and the Demo Workflow rail right; the preview adds a scenario column on the left.
+   Only the scenario column is preview-specific. */
 .preview-bar{position:fixed;left:0;top:60px;bottom:0;width:240px;z-index:26;display:flex;flex-direction:column;gap:4px;padding:22px 14px;
   overflow:auto;background:#11161B;border-right:1px solid #2F3942;color:#C9D1D8;font-size:12.5px}
-.shell{grid-template-columns:minmax(0,1fr) 288px;margin-left:240px}
-.shell>.rail{order:2;border-left:1px solid #2F3942}
+.shell{margin-left:240px}
 .console{left:240px;right:288px}
 .preview-bar b{color:var(--ib-green);font-size:10.5px;letter-spacing:.12em}
 .preview-bar span{color:#8F9AA3;font-size:11.5px;margin-bottom:4px}
