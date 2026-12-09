@@ -66,6 +66,8 @@ class DHCPResult:
     output_excerpt: str = ""
     dry_run: bool = False
     timestamp: str = field(default_factory=utcnow_iso)
+    # DORA message counts for this client: discover/request sent, offer/ack/nak received (empty when unknown).
+    dora: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -167,6 +169,10 @@ def _default_runner(cmd: list[str], timeout: float) -> "subprocess.CompletedProc
 
 
 _ACKS = re.compile(r"acks?\s+received\D*(\d+)", re.IGNORECASE)
+# dras prints per-run counters such as "Discoveries sent: 1", "Offers Received: 1", "Acks Received: 1".
+_DORA = {k: re.compile(rx, re.IGNORECASE) for k, rx in (
+    ("discover", r"discover(?:ies|y)?\s+sent\D*(\d+)"), ("offer", r"offers?\s+received\D*(\d+)"),
+    ("request", r"requests?\s+sent\D*(\d+)"), ("ack", r"acks?\s+received\D*(\d+)"), ("nak", r"naks?\s+received\D*(\d+)"))}
 
 
 def relay_for(asset: Asset, cfg: DraConfig) -> str | None:
@@ -269,6 +275,7 @@ class DRADHCPProvider(DHCPProvider):
         base.output_excerpt = out.strip()[-600:]
         low = out.lower()
         acks = _ACKS.search(out)
+        base.dora = {k: int(m.group(1)) for k, rx in _DORA.items() if (m := rx.search(out))}
         if "no replies received" in low:   # dras also exits 1 here; the reason is more useful than the code
             base.message = "no replies received from DHCP server"
         elif "must be run as root" in low:
@@ -481,18 +488,22 @@ class NativeDHCPProvider(DHCPProvider):
 
     def discover(self, asset: Asset) -> DHCPResult:
         def body(sock, relay, res):
+            res.dora = {"discover": 1}
             offer, _ = self._discover(sock, relay, asset)
             if offer is None:
                 raise _Fail("no replies received from DHCP server")
+            res.dora["offer"] = 1
             res.ok, res.ip = True, offer.yiaddr
             res.message = f"OFFER {offer.yiaddr} from {offer.server_id or self.server}"
         return self._run(asset, "discover", body)
 
     def request(self, asset: Asset) -> DHCPResult:
         def body(sock, relay, res):
+            res.dora = {"discover": 1}
             offer, _ = self._discover(sock, relay, asset)
             if offer is None:
                 raise _Fail("no replies received from DHCP server")
+            res.dora.update(offer=1, request=1)
             sid = offer.server_id or self.server
             xid = W.new_xid()
             pkt = W.build_packet(W.REQUEST, asset.mac or "", xid, giaddr=relay,
@@ -500,6 +511,7 @@ class NativeDHCPProvider(DHCPProvider):
             reply = self._exchange(sock, pkt, xid, asset.mac or "", {W.ACK, W.NAK})
             if reply is None:
                 raise _Fail("server sent no ACK")
+            res.dora["nak" if reply.msg_type == W.NAK else "ack"] = 1
             if reply.msg_type == W.NAK:
                 raise _Fail(f"server sent NAK for {offer.yiaddr} (is the range exhausted, or the "
                             "address reserved for another client?)")
@@ -578,3 +590,40 @@ def run_dhcp_operation(provider: DHCPProvider, operation: str, assets: list[Asse
             sleep(delay)
         results.append(provider.perform(operation, asset))
     return results
+
+
+# --------------------------------------------------------------------------- synthetic clients
+def default_mac_prefix() -> str:
+    """This runtime's synthetic MAC prefix: the one the Workspace Manager assigned (INFOBLOX_DEMO_DHCP_MAC_PREFIX), else a
+    locally administered prefix derived from the runtime ID. The GUI shows the same value."""
+    import hashlib
+    import os
+    env = os.environ.get("INFOBLOX_DEMO_DHCP_MAC_PREFIX")
+    if env:
+        return env
+    d = hashlib.sha256(os.environ.get("INFOBLOX_DEMO_RUNTIME_ID", "default").encode()).digest()[:2]
+    return "02:" + ":".join(f"{b:02x}" for b in d)
+
+
+def synthetic_mac(prefix: str, index: int) -> str:
+    parts = prefix.replace("-", ":").split(":")
+    if len(parts) != 3 or any(len(x) != 2 for x in parts):
+        raise ConfigError("--mac-prefix must contain exactly 3 octets, e.g. 02:dd:10")
+    try:
+        head = [int(x, 16) for x in parts]
+    except ValueError:
+        raise ConfigError("--mac-prefix must be hexadecimal, e.g. 02:dd:10") from None
+    if head[0] & 1:
+        raise ConfigError("--mac-prefix must be unicast (first octet must not have multicast bit set)")
+    if not 1 <= index <= 0xFFFFFF:
+        raise ConfigError("synthetic client index exceeds 24-bit MAC suffix")
+    tail = [(index >> 16) & 0xff, (index >> 8) & 0xff, index & 0xff]
+    return ":".join(f"{x:02x}" for x in head + tail)
+
+
+def synthetic_clients(count: int, start: int = 1, hostname_prefix: str = "demo-dhcp", mac_prefix: str | None = None) -> list[Asset]:
+    """Generated DHCP client identities, independent of Asset Insights (same rule for the CLI and the full demo)."""
+    prefix = mac_prefix or default_mac_prefix()
+    return [Asset(asset_id=f"{hostname_prefix}-{i:04d}", hostname=f"{hostname_prefix}-{i:04d}", mac=synthetic_mac(prefix, i),
+                  macs=[synthetic_mac(prefix, i)], device_type="synthetic-dhcp-client", source="synthetic", tags=["demo-synthetic"])
+            for i in range(start, start + count)]

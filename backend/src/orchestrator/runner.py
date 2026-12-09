@@ -14,7 +14,7 @@ from typing import Any, Callable
 from demo_core.config import Config
 from demo_core.errors import ConfigError, DemoError, NotVerifiedError, SafetyError
 from demo_core.models import Asset, utcnow_iso
-from generators.dhcp import build_dhcp_provider, run_dhcp_operation
+from generators.dhcp import build_dhcp_provider, run_dhcp_operation, synthetic_clients
 from generators.dns import DNSTrafficGenerator
 from generators.threat_defense import ThreatDefenseGenerator
 from ddi_zones import IpamManager, ZoneManager
@@ -34,6 +34,7 @@ class DemoOptions:
     skip_ipam: bool = False  # even when ipam.enabled
     skip_discovery: bool = False  # reuse the asset store as-is
     dhcp_operation: str = "renew"
+    dhcp_clients: int = 5  # synthetic DHCP clients in the full demo (never Asset Insights devices)
     limit: int | None = None
     duration: float | None = None
     rate: float | None = None
@@ -188,7 +189,8 @@ class DemoOrchestrator:
                         r.status, r.detail = "skipped", "--skip-dhcp"
                         return
                     prov = build_dhcp_provider(self.cfg, dry_run=opts.dry_run)
-                    eligible = [a for a in assets if a.dhcp_eligible]
+                    # Synthetic identities only: the demo must not send DHCP as real, discovered devices.
+                    eligible = synthetic_clients(opts.dhcp_clients)
                     ops = ["request", opts.dhcp_operation] if opts.dhcp_operation != "request" else ["request"]
                     results = []
                     for op in ops:

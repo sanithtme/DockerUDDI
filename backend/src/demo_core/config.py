@@ -217,6 +217,9 @@ class TideConfig:
     properties: list[str] = field(default_factory=list)  # e.g. [Phishing_Generic]
     profile: str | None = None  # e.g. IID
     category: str = "blocked"  # which scenario set these domains join
+    # TIDE classes whose domains join the "suspicious" scenario set instead (case-insensitive). Adjust to the
+    # class names your tenant returns; the defaults are not verified against every tenant.
+    suspicious_classes: list[str] = field(default_factory=lambda: ["Suspicious"])
     verify_tls: bool = True
     timeout: float = 30.0
     max_attempts: int = 4

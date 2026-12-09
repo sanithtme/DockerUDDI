@@ -135,7 +135,9 @@ class TideClient:
             classes[str(cls)] += 1
             note = f"TIDE {cls}/{prop}" + (f" level {row['threat_level']}" if "threat_level" in row else "")
             res.notes[entry.name] = note
-            res.domains.append(DomainEntry(entry.name, self.t.category.lower(), None, note))
+            susp = {c.lower() for c in self.t.suspicious_classes}
+            category = "suspicious" if str(cls).lower() in susp else self.t.category.lower()
+            res.domains.append(DomainEntry(entry.name, category, None, note))
         res.by_class = dict(classes)
         return res
 

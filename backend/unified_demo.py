@@ -88,6 +88,9 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
     zones = integ.get("zones", {})
     safety = integ.get("safety", {})
 
+    zone_list = zones.get("zones", [{"fqdn": "demo.internal.", "records": [{"name": "host1"}, {"name": "host2"}]}])
+    zone_names = [f"{r['name']}.{z['fqdn'].rstrip('.')}" for z in zone_list for r in (z.get("records") or []) if r.get("name")]
+    normal_domains = list(integ.get("normal_domains") or ["www.example.com", "api.example.com", "updates.example.com", "cdn.example.com"]) + zone_names
     cfg = {
         "asset_source": {
             "base_url": tenant_url,
@@ -101,7 +104,8 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
         "store": {"type": "json", "path": "state/assets.json"},
         "dns": {
             "server": dns_ip, "port": 53, "source_mode": integ.get("dns_source_mode", "spoof"),
-            "domains_file": "state/tide_domains.json", "query_types": ["A"],
+            # Normal traffic never uses the TIDE threat snapshot: configured benign names plus the demo zone's own records.
+            "normal_domains": normal_domains, "query_types": ["A"],
             "rate_per_asset": float(integ.get("rate_per_asset", 1.0)), "duration": float(integ.get("duration", 10)),
             "concurrency": int(integ.get("concurrency", 5)), "timeout": float(integ.get("dns_timeout", 2.0)),
         },

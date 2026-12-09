@@ -16,7 +16,7 @@ from asset_discovery import AssetInsightsClient, IPPolicy, dedupe_assets, normal
 from demo_core.config import Config, load_config
 from demo_core.errors import ConfigError, DemoError
 from demo_core.models import Asset
-from generators.dhcp import OPERATIONS, DRADHCPProvider, NativeDHCPProvider, build_dhcp_provider, run_dhcp_operation
+from generators.dhcp import OPERATIONS, DRADHCPProvider, NativeDHCPProvider, build_dhcp_provider, default_mac_prefix, run_dhcp_operation, synthetic_mac
 from generators.dns import DNSTrafficGenerator, RunSummary, edns_options_for, expand_ip_streams
 from generators.domains import StaticDomainSelector, parse_domain_entries
 from ddi_zones import DdiApiError, IpamManager, ZoneManager
@@ -384,19 +384,7 @@ def cmd_dhcp(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def _synthetic_mac(prefix: str, index: int) -> str:
-    parts = prefix.replace("-", ":").split(":")
-    if len(parts) != 3 or any(len(x) != 2 for x in parts):
-        raise ConfigError("--mac-prefix must contain exactly 3 octets, e.g. 02:dd:10")
-    try:
-        head = [int(x, 16) for x in parts]
-    except ValueError:
-        raise ConfigError("--mac-prefix must be hexadecimal, e.g. 02:dd:10") from None
-    if head[0] & 1:
-        raise ConfigError("--mac-prefix must be unicast (first octet must not have multicast bit set)")
-    if not 1 <= index <= 0xFFFFFF:
-        raise ConfigError("synthetic client index exceeds 24-bit MAC suffix")
-    tail = [(index >> 16) & 0xff, (index >> 8) & 0xff, index & 0xff]
-    return ":".join(f"{x:02x}" for x in head + tail)
+    return synthetic_mac(prefix, index)   # shared with the full demo (generators.dhcp)
 
 
 def cmd_dhcp_synthetic(cfg: Config, args: argparse.Namespace) -> int:
@@ -796,7 +784,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--count", type=int, default=5, help="number of synthetic clients (default 5)")
     p.add_argument("--start", type=int, default=1, help="starting client number (default 1)")
     p.add_argument("--hostname-prefix", default="demo-dhcp", help="hostname prefix")
-    p.add_argument("--mac-prefix", default="02:" + ":".join(f"{b:02x}" for b in hashlib.sha256(os.getenv("INFOBLOX_DEMO_RUNTIME_ID", "default").encode()).digest()[:2]), help="3-octet locally administered MAC prefix")
+    p.add_argument("--mac-prefix", default=default_mac_prefix(), help="3-octet locally administered MAC prefix")
     p.add_argument("--operation", dest="dhcp_operation", choices=["discover", "request"], default="request",
                    help="discover only, or full DORA request (default request)")
     p.add_argument("--state-dir", default="state/dhcp-synthetic", help="synthetic client state directory")

@@ -165,7 +165,6 @@ const SCENARIOS = [
   { id: 'blocked-domain', desc: 'Queries for domains your policy is expected to block.', ratio: 1, mult: 1 },
   { id: 'suspicious-domain', desc: 'Domains your policy flags as suspicious (A, AAAA, TXT).', ratio: 1, mult: 1 },
   { id: 'mixed-workload', desc: 'Mostly normal DNS with a minority of threat domains.', ratio: 0.2, mult: 1 },
-  { id: 'high-volume-dns', desc: 'Elevated rate across normal and threat domains.', ratio: 0.3, mult: 5 },
 ];
 const QTYPES = ['A', 'AAAA', 'PTR', 'TXT', 'MX', 'CNAME', 'SRV', 'NS'];
 const MAX_QPS = 200;
@@ -947,6 +946,13 @@ function renderTraffic(x) {
   setHTML($('#tdRuns'), runCards('threat-defense'));
   const t = ins.tide;
   $('#tdDomSub').textContent = t ? `${num(t.count)} domains from the TIDE snapshot taken ${when(t.fetched_at)}` : 'Fetch TIDE domains in step 6';
+  // A scenario that needs blocked or suspicious domains is offered only when the TIDE snapshot has some.
+  const sets = t?.scenario_sets, need = { 'blocked-domain': 'blocked', 'suspicious-domain': 'suspicious' };
+  $$('#tdScen button').forEach(b => {
+    const k = need[b.dataset.s], none = !!(sets && k && !sets[k]);
+    b.disabled = none; b.title = none ? `The TIDE snapshot has no ${k} domains for this scenario` : '';
+    if (none && S.td.scenario === b.dataset.s) { S.td.scenario = 'mixed-workload'; $$('#tdScen button').forEach(x => x.classList.toggle('on', x.dataset.s === 'mixed-workload')); }
+  });
   setHTML($('#tdDomains'), t?.sample?.length ? t.sample.slice(0, 10).map(s => `<li>${esc(s.name)}<small>${esc(s.category || '')}</small></li>`).join('') : '<li class="faint">No snapshot yet.</li>');
   const provider = dh.provider === 'dras' ? 'dras (capability-scoped)' : dh.provider === 'built-in' ? 'built-in relay (needs root)' : (dh.provider || '—');
   $('#dhcpFacts').innerHTML = fact('DHCP server', dh.server || x.d?.service_ip || '—') + fact('Relay (giaddr)', dh.relay || 'auto-detected')
@@ -954,8 +960,13 @@ function renderTraffic(x) {
     + fact('Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`)
     + fact('IP space', dh.ip_space || (x.d?.deployment_id ? `demo-${x.d.deployment_id}` : '—')) + fact('MAC prefix', dh.mac_prefix || '—') + fact('Sent by', provider);
   const dr = (ins.runs || []).filter(r => r.kind === 'dhcp').slice(0, 20);
+  // DORA per client: Discover and Request sent, Offer and ACK (or NAK) received. Older results have no counts.
+  const dora = r => { const d = r.dora || {}; if (!Object.keys(d).length) return '—';
+    return `D${d.discover ?? 0} · O${d.offer ?? 0} · R${d.request ?? 0} · ${d.nak ? `NAK${d.nak}` : `A${d.ack ?? 0}`}`; };
+  const tot = dr.reduce((t, r) => { for (const k of ['discover', 'offer', 'request', 'ack', 'nak']) t[k] += (r.dora || {})[k] || 0; return t; }, { discover: 0, offer: 0, request: 0, ack: 0, nak: 0 });
+  $('#dhcpFacts').innerHTML += fact('Recent DORA', dr.length ? `${tot.discover} Discover · ${tot.offer} Offer · ${tot.request} Request · ${tot.ack} ACK${tot.nak ? ` · ${tot.nak} NAK` : ''} · ${dr.filter(r => !r.ok).length} failed` : '—');
   setHTML($('#dhcpRuns'), dr.length
-    ? `<thead><tr><th>Client</th><th>Exchange</th><th>Result</th><th>MAC</th><th>Lease / offer</th><th class="hide-sm">Detail</th><th class="hide-sm">When</th></tr></thead><tbody>${dr.map(r => `<tr><td><b>${esc(r.asset_id)}</b></td><td>${esc(r.operation)}${r.dry_run ? ' <small class="faint">dry run</small>' : ''}</td><td class="${r.ok ? 'ok' : 'bad'}">${r.ok ? 'ok' : 'failed'}</td><td class="num mono">${esc(r.mac || '—')}</td><td class="num mono">${esc(r.ip || '—')}</td><td class="hide-sm">${esc(r.message || '')}</td><td class="hide-sm num">${esc(when(r.timestamp))}</td></tr>`).join('')}</tbody>`
+    ? `<thead><tr><th>Client</th><th>Exchange</th><th>Result</th><th>DORA</th><th>MAC</th><th>Lease / offer</th><th class="hide-sm">Detail</th><th class="hide-sm">When</th></tr></thead><tbody>${dr.map(r => `<tr><td><b>${esc(r.asset_id)}</b></td><td>${esc(r.operation)}${r.dry_run ? ' <small class="faint">dry run</small>' : ''}</td><td class="${r.ok ? 'ok' : 'bad'}">${r.ok ? 'ok' : 'failed'}</td><td class="num mono">${esc(dora(r))}</td><td class="num mono">${esc(r.mac || '—')}</td><td class="num mono">${esc(r.ip || '—')}</td><td class="hide-sm">${esc(r.message || '')}</td><td class="hide-sm num">${esc(when(r.timestamp))}</td></tr>`).join('')}</tbody>`
     : '<tbody><tr><td class="tbl-foot">No DHCP clients yet. Results appear here after each run.</td></tr></tbody>');
   const skip = $('#fullSkipDhcp').checked;
   $('#fullSteps').innerHTML = [

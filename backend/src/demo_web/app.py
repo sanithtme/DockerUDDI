@@ -469,7 +469,8 @@ def save_config(values):
     return get_config_view()
 
 # ---------------------------------------------------------------- post-deployment operations
-TD_SCENARIOS={"normal-dns","blocked-domain","suspicious-domain","high-volume-dns","mixed-workload"}
+# high-volume-dns is not offered: the generated config leaves it disabled for safety (it would be refused).
+TD_SCENARIOS={"normal-dns","blocked-domain","suspicious-domain","mixed-workload"}
 QTYPES={"A","AAAA","PTR","TXT","CNAME","MX","SRV","NS","SOA","CAA"}
 DOMAIN_RE=re.compile(r"^(?=.{1,253}$)([A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}\.?$")
 
@@ -599,9 +600,14 @@ def _tide_view():
     t=_load_json(WORKSPACE/"state"/"tide_domains.json")
     if not t: return None
     doms=t.get("domains") or []
+    # The TIDE class (from the note "TIDE <class>/<property>") is what an SE recognises; the category is the scenario set
+    # (blocked or suspicious) that decides which Threat Defense scenarios have domains to query.
+    cls=lambda d: (d.get("note") or "").split(" ",1)[1].split("/")[0] if (d.get("note") or "").startswith("TIDE ") else (d.get("category") or "unknown")
+    sets=Counter((d.get("category") or "blocked") for d in doms)
     return {"fetched_at":t.get("fetched_at"),"count":len(doms),
-            "by_category":Counter((d.get("category") or "unknown") for d in doms).most_common(8),
-            "sample":[{"name":d.get("name"),"category":d.get("category")} for d in doms[:15]]}
+            "by_category":Counter(cls(d) for d in doms).most_common(8),
+            "scenario_sets":{"blocked":sets.get("blocked",0)+sets.get("default",0),"suspicious":sets.get("suspicious",0)+sets.get("default",0)},
+            "sample":[{"name":d.get("name"),"category":cls(d)} for d in doms[:15]]}
 
 def _runs_view(limit=40):
     """Most recent DNS / Threat Defense run summaries and DHCP client results from the run ledger."""
@@ -609,7 +615,7 @@ def _runs_view(limit=40):
     out=[]
     for e in reversed(RunLedger(WORKSPACE/"state"/"run_ledger.jsonl").read_all()[-limit:]):
         if e.get("kind")=="dhcp":
-            out.append({k:e.get(k) for k in ("kind","asset_id","operation","ok","mac","ip","message","dry_run","timestamp")})
+            out.append({k:e.get(k) for k in ("kind","asset_id","operation","ok","mac","ip","message","dry_run","timestamp","dora")})
         elif e.get("kind") in ("dns","threat-defense"):
             out.append({k:e.get(k) for k in ("kind","label","started","finished","total","answered","failed","rcodes","by_qtype",
                                                "source_mode","planned_qps","achieved_qps","duration_s","dry_run","dns_server")}

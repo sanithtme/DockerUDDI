@@ -95,6 +95,21 @@ New in 1.3.0:
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
 - **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend (only the headless run above), concurrent runtimes, the image on the Amazon Linux controller.
 
+## Traffic correctness (architecture review, batch 5)
+
+Fixes blocker B10: the demo traffic told the wrong story.
+
+- **Normal DNS no longer queries threat domains.** The generated config used the TIDE threat snapshot as the domain file for normal traffic. Normal DNS now uses `telemetry_integration.normal_domains` (default: reserved `example.com` names) plus the demo zone's own records, such as `host1.demo.internal`, which NIOS-XaaS answers authoritatively.
+- **suspicious-domain works.** TIDE domains whose class is in `threat_defense.tide.suspicious_classes` (default `Suspicious`, case-insensitive) join the `suspicious` scenario set; the rest stay `blocked`. The class names are not verified against every tenant, so the list is configurable.
+- **Scenarios offered match the config.**
+  - `high-volume-dns` is no longer offered: the generated config disables it for safety, so it was always refused.
+  - The GUI disables `blocked-domain` or `suspicious-domain` when the TIDE snapshot has no domains for it.
+  - The TIDE view groups domains by their TIDE class, not by the internal scenario set.
+- **Full-demo DHCP uses synthetic clients.** It used Asset Insights devices' MACs. It now uses five generated clients with this runtime's MAC prefix, the same rule as `demo dhcp synthetic`.
+- **One MAC prefix rule.** `demo dhcp synthetic` now defaults to the prefix the Workspace Manager assigned (`INFOBLOX_DEMO_DHCP_MAC_PREFIX`), which is also what the GUI shows. Before, the CLI ignored it.
+- **DORA counts.** Every DHCP result records Discover and Request sent, and Offer and ACK or NAK received. The counts come from the built-in client step by step, and from `dras`'s own counters. The GUI shows them per client, plus a "Recent DORA" summary.
+- **Tests:** `tests/test_traffic_correctness.py` (12); the full-demo test now expects synthetic DHCP clients.
+
 ## Honest readiness, stored service location and UNKNOWN REALM (architecture review, batch 4, part 2)
 
 Fixes blocker B8 and the service-location and legacy-realm gaps.

@@ -28,7 +28,10 @@ class Orchestrator(ApiCase):
         self.assertEqual(summary["status"], "warn")  # warn = bad IP/MAC in the data, as designed
         self.assertEqual(st["Infrastructure preflight"]["status"], "ok")
         self.assertEqual(st["Asset discovery"]["data"]["assets"], 17)
-        self.assertEqual(st["DHCP activity"]["data"]["ok"], 30)  # 15 DHCP-eligible x (request, renew)
+        # DHCP uses 5 synthetic clients x (request, renew), never the Asset Insights devices.
+        self.assertEqual(st["DHCP activity"]["data"]["ok"], 10)
+        led = [json.loads(l) for l in next(self.tmp.rglob("run_ledger.jsonl")).read_text().splitlines() if '"kind": "dhcp"' in l]
+        self.assertTrue(led and all(e["asset_id"].startswith("demo-dhcp-") for e in led))
         self.assertGreater(st["Normal DNS activity"]["data"]["total"], 20)
         self.assertEqual(len(st["Threat Defense scenarios"]["data"]["scenarios"]), 4)
         report = next((self.tmp / "reports").glob("demo-*"))
