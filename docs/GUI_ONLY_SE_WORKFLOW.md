@@ -13,7 +13,7 @@ demo-portal --host 127.0.0.1 --port 8787
 
 Keep port 8787 private. SEs reach it through the approved AWS SSM port-forward workflow.
 
-The portal automatically builds `infoblox-nios-xaas-demo:2.2.0` from the repository if the image is not present.
+The portal automatically builds `infoblox-nios-xaas-demo-backend-mvp:1.3.0` from the repository if the image is not present.
 
 ## Sales engineer
 

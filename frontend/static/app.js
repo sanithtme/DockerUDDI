@@ -168,7 +168,8 @@ const S = {
 };
 
 async function api(path, { method = 'GET', body } = {}) {
-  const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' });
+  // X-Infoblox-Demo: required by both servers on POST; a foreign page cannot send it without a CORS preflight.
+  const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-Infoblox-Demo': '1' }, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' });
   let j = {};
   try { j = await r.json(); } catch { /* non-JSON */ }
   if (!r.ok) { const e = new Error(j.error || `${r.status} ${r.statusText}`); e.status = r.status; e.data = j; throw e; }

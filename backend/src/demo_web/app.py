@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from demo_identity import identity, secure_workspace, secure_file
 from demo_realm import REALMS, LABELS, portal, check_runtime, pinned_realm, realm_for_url, describe
+import web_guard
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,6 +25,7 @@ CLEANUP_ENABLED=False                       # mirrors demo_tool.CLEANUP_ENABLED 
 CLEANUP_DISABLED=("Cleanup is disabled in this release until the CSP deletion contract and AWS ownership checks are validated. "
                   "The deployment record and PSKs are preserved; ask the controller administrator for a reviewed cleanup.")
 REALM_CHOICES=[{"realm":k,"label":LABELS[k],"url":v} for k,v in REALMS.items()]
+RUNTIME_ID=os.environ.get("INFOBLOX_DEMO_RUNTIME_ID","")
 
 def _portal_view(cfg=None):
     """Portal the workspace uses: {'realm','label','url','pinned','error'}."""
@@ -548,9 +550,19 @@ class H(BaseHTTPRequestHandler):
         b=json.dumps(obj,default=str).encode(); self.send_response(status); self.send_header("Content-Type","application/json"); self.send_header("Cache-Control","no-store"); self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
     def _body(self):
         n=int(self.headers.get("Content-Length","0") or 0); return json.loads(self.rfile.read(n) or b"{}")
+    def _refused(self,method):
+        """Send an error and return True when the request fails the shared CSRF/Host guard, or names another runtime."""
+        why=web_guard.rejection(self.headers,method)
+        if why: self._json({"error":why},403); return True
+        want=self.headers.get(web_guard.RUNTIME_HEADER)
+        if want and want!=RUNTIME_ID:
+            # Workspace Manager reached the wrong container (for example, a port collision): never act on it.
+            self._json({"error":f"This is runtime {RUNTIME_ID or 'unknown'}, not {want}","runtime_id":RUNTIME_ID},409); return True
+        return False
     def do_GET(self):
         path=urlparse(self.path).path
-        if path=="/api/health": return self._json({"ok":True,"bind":"localhost","mode":"workspace","product":"Infoblox NIOS-XaaS Demo","se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"workspace":str(WORKSPACE),"portal":_portal_view(),"realms":REALM_CHOICES})
+        if self._refused("GET"): return
+        if path=="/api/health": return self._json({"ok":True,"runtime_id":RUNTIME_ID,"bind":"localhost","mode":"workspace","product":"Infoblox NIOS-XaaS Demo","se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"workspace":str(WORKSPACE),"portal":_portal_view(),"realms":REALM_CHOICES})
         if path=="/api/config": return self._json(get_config_view())
         if path=="/api/insights":
             # Tenant inventory and run results: shown only once an API key is configured for this session.
@@ -572,6 +584,7 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Type",c); self.send_header("Cache-Control","no-store"); self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_POST(self):
         path=urlparse(self.path).path
+        if self._refused("POST"): return
         try:
             if path=="/api/job/stop": return self._json({"stopped":stop_job()})
             if path=="/api/credentials":

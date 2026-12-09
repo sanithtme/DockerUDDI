@@ -122,7 +122,7 @@ class WebBackend(unittest.TestCase):
         try:
             base = f"http://127.0.0.1:{srv.server_address[1]}"
             req = urllib.request.Request(base + "/api/run/cleanup", data=b'{"confirm_deployment_id":"demo-1"}',
-                                         headers={"Content-Type": "application/json"}, method="POST")
+                                         headers={"Content-Type": "application/json", "X-Infoblox-Demo": "1"}, method="POST")
             with self.assertRaises(urllib.error.HTTPError) as cm:
                 urllib.request.urlopen(req, timeout=5)
             self.assertEqual(cm.exception.code, 409)

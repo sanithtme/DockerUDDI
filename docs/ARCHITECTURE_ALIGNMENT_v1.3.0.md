@@ -8,6 +8,13 @@ Repository assessment against the "Architecture Review and Implementation Alignm
 
 Classifications: **Verified** (implemented and covered by a test), **Unverified** (implemented, no test), **Partial**, **Missing**, **Defective**.
 
+## Progress
+
+| Batch | State | Notes |
+|---|---|---|
+| 1 Portal isolation | Fixed in the working tree | B1, B2, B4 and the image tag. 14 new tests; 363 offline tests passed; checked against real containers in WSL. See the release notes. B3 (authentication) remains for batch 7. |
+| 2-8 | Not started | – |
+
 ## 1. Summary
 
 The deployment engine is the strongest part of the codebase. It has:

@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 import demo_workspace as dw
 from demo_workspace import create, get_record, list_records, sanitize, container_status
 from demo_realm import REALMS, LABELS
+import web_guard
 
 STATIC=Path(__file__).resolve().parent/'static'
 PRODUCT='Infoblox NIOS-XaaS Demo'
@@ -55,7 +56,7 @@ def _run_install(job):
             if p.returncode!=0: raise RuntimeError('Docker daemon is unavailable to the portal account')
             return f'Docker {p.stdout.strip()}'
         step('docker',docker_ok)
-        step('runtime',lambda: str(dw.ensure_dirs(r)))
+        step('runtime',lambda: f"{dw.ensure_dirs(r)} · port {dw.claim_port(r)['port']}")
         def image():
             if dw.image_current(): return f'{dw.IMAGE} is current (source {dw.source_fingerprint()})'
             dockerfile=dw.SOURCE_ROOT/'Dockerfile'
@@ -79,6 +80,9 @@ def _run_install(job):
                     r['customer']=customer or old.get('customer','')
                     sh(['docker','rm','-f',r['container']]); sh(dw.docker_args(r)); return f"Recreated {r['container']}: {'; '.join(drift)}"
                 if customer and old.get('customer')!=customer:
+                    if dw.job_running(old):
+                        sh(['docker','start',r['container']],check=False); r['customer']=old.get('customer') or customer
+                        return "Customer label change pending: an operation is running, so the container was not recreated"
                     sh(['docker','rm','-f',r['container']]); sh(dw.docker_args(r)); return f"Recreated {r['container']} for new customer label"
                 sh(['docker','start',r['container']],check=False); r['customer']=old.get('customer') or customer
                 return f"Reusing existing {r['container']}"
@@ -119,7 +123,7 @@ def _target(name):
 def _proxy(name, method, path, body=None, timeout=30):
     r,base=_target(name)
     if container_status(r)!='running': raise RuntimeError(f"Workspace {name} is not running")
-    q=requests.request(method,base+path,json=body,timeout=timeout)
+    q=requests.request(method,base+path,json=body,headers=dw.runtime_headers(r),timeout=timeout)
     try: payload=q.json()
     except Exception: payload={'error':q.text[:1000]}
     return q.status_code,payload
@@ -133,8 +137,13 @@ class H(BaseHTTPRequestHandler):
         b=json.dumps(obj,default=str).encode(); self.send_response(status); self.send_header('Content-Type','application/json'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
     def _body(self):
         n=int(self.headers.get('Content-Length','0') or 0); return json.loads(self.rfile.read(n) or b'{}')
+    def _refused(self,method):
+        why=web_guard.rejection(self.headers,method)
+        if why: self._json({'error':why},403); return True
+        return False
     def do_GET(self):
         p=urlparse(self.path).path
+        if self._refused('GET'): return
         if p=='/api/health': return self._json({'ok':True,'product':PRODUCT,'mode':'workspace-manager','bind':'localhost','realms':REALM_CHOICES,'install_steps':[{'key':k,'label':l,'command':c} for k,l,c in INSTALL_STEPS]})
         if p=='/api/workspaces':
             rows=list_records()
@@ -156,6 +165,7 @@ class H(BaseHTTPRequestHandler):
         b=f.read_bytes(); self.send_response(200); self.send_header('Content-Type',ct); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_POST(self):
         p=urlparse(self.path).path
+        if self._refused('POST'): return
         try: body=self._body()
         except Exception as e: return self._json({'error':f'Invalid JSON: {e}'},400)
         if p=='/api/workspaces/install':

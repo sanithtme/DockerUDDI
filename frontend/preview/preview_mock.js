@@ -196,7 +196,7 @@
 
   function portalInstall(body) {
     const steps = [['docker', 'Docker daemon accessible', 'docker info', 'Docker 25.0.14'], ['runtime', 'Isolated runtime directory ready', 'mkdir -m 700 <users-root>/<workspace>', '/var/lib/infoblox-nios-xaas-demo/users/' + body.workspace],
-      ['image', 'Demo image current', 'docker build (only when missing or the source changed)', 'infoblox-nios-xaas-demo:2.2.0 is current'],
+      ['image', 'Demo image current', 'docker build (only when missing or the source changed)', 'infoblox-nios-xaas-demo-backend-mvp:1.3.0 is current'],
       ['container', 'Isolated container started', 'docker run --network host --user <uid:gid> --cap-drop ALL --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e INFOBLOX_DEMO_REALM=<realm>', 'Started infoblox-demo-' + body.workspace + ' on 127.0.0.1:18412'],
       ['health', 'Backend API healthy', 'GET /api/health inside the container', 'Healthy · identity ' + body.workspace], ['setup', 'Demo workspace initialized', 'demo setup (creates config.yaml for the selected Infoblox realm)', 'Workspace and config.yaml ready · ' + ((REALMS.find(r => r.realm === body.realm) || {}).label || 'US') + ' portal']];
     M.install = { workspace: body.workspace, customer: body.customer, realm: body.realm, started: now(), steps, done: false };

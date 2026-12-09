@@ -95,6 +95,30 @@ New in 1.3.0:
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
 - **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend (only the headless run above), concurrent runtimes, the image on the Amazon Linux controller.
 
+## Isolation between SE runtimes (architecture review, batch 1)
+
+Fixes blockers B1, B2 and B4 from `docs/ARCHITECTURE_ALIGNMENT_v1.3.0.md`.
+
+- **Unique workspace ports.** Ports were `sha256(name) % 1000` with no uniqueness check, and the portal never confirmed which container answered. Two colliding workspaces could send one SE's API key and deploy requests to another SE's runtime. Now:
+  - A new workspace takes the first free port at or after its hash, under a registry file lock. Ports held by other workspaces or already bound are skipped.
+  - Existing workspaces keep their port. The registry refuses a duplicate port, and is written atomically.
+- **Runtime identity on every portal call.** The Workspace Manager names the runtime it expects (`X-Infoblox-Demo-Runtime`). A container answering for a different runtime refuses with 409.
+  - `/api/health` reports `runtime_id`, and the portal's health check refuses a mismatch.
+  - The running-job check treats a mismatch as busy, so the wrong container is never recreated.
+- **CSRF and DNS-rebinding guard on both web servers** (`backend/src/web_guard.py`):
+  - Every POST needs the `X-Infoblox-Demo` header (a foreign page can't send it without a CORS preflight, which these servers never answer) and a JSON body.
+  - `Host` must be a loopback name; any port is accepted, because SSM forwarding may use a different local port.
+  - A cross-origin `Origin` is refused.
+  - Before this, any web page open in the SE's browser could POST a deploy to `127.0.0.1`. This is still not authentication: per-SE authentication needs the broker (batch 7).
+- **No container recreate while a job runs.** Changing the customer label used to run `docker rm -f` even mid-deployment. It is now deferred while a job is running, in both the installer job and `create()`.
+- **One image.** The Workspace Manager defaulted to `infoblox-nios-xaas-demo:2.2.0`. It now uses `infoblox-nios-xaas-demo-backend-mvp:1.3.0`, like `install-demo.sh`, and a test keeps them in step.
+- **Tests:** `tests/test_web_guard.py` (14 tests). Full offline suite: 363 passed.
+- **Checked in WSL with real containers** (no API key, no cloud calls):
+  - Two portal workspaces in a two-port range got distinct ports and verified identities.
+  - A cross-site `text/plain` POST, a rebinding `Host` and a foreign `Origin` were refused (403).
+  - A portal call naming the wrong runtime was refused (409).
+  - The real UI, run headless, still loads with no script errors.
+
 ## Fixed after the Docker test
 
 - **`demo web` never reached the web server.** The launcher defined the browser-UI commands but never routed `web` to them; this dates back to the first MVP commit. `demo web start` therefore failed with "invalid choice: 'web'", and portal-created containers (command `demo web foreground`) could not start. It is now routed, the help text lists it, and a regression test covers it.

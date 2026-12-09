@@ -1,12 +1,18 @@
 from __future__ import annotations
-import hashlib, json, os, re, subprocess, time
+import contextlib, hashlib, json, os, re, socket, subprocess, time
 from pathlib import Path
 import requests
 from demo_realm import REALMS, LABELS, ENV as REALM_ENV
+import web_guard
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - the portal runs on Linux
+    fcntl = None
 
 BASE = Path(os.environ.get('INFOBLOX_DEMO_USERS_ROOT','/var/lib/infoblox-nios-xaas-demo/users'))
 REGISTRY = Path(os.environ.get('INFOBLOX_DEMO_REGISTRY','/var/lib/infoblox-nios-xaas-demo/workspaces.json'))
-IMAGE = os.environ.get('INFOBLOX_DEMO_IMAGE','infoblox-nios-xaas-demo:2.2.0')
+# Same image and tag as install-demo.sh (tests keep the two in step).
+IMAGE = os.environ.get('INFOBLOX_DEMO_IMAGE','infoblox-nios-xaas-demo-backend-mvp:1.3.0')
 PORT_BASE = int(os.environ.get('INFOBLOX_DEMO_PORT_BASE','18000'))
 PORT_SPAN = int(os.environ.get('INFOBLOX_DEMO_PORT_SPAN','1000'))
 SOURCE_ROOT = Path(os.environ.get('INFOBLOX_DEMO_SOURCE_ROOT', str(Path(__file__).resolve().parents[2])))
@@ -35,9 +41,59 @@ def check_realm(realm):
 
 
 def record(name:str, customer:str='', realm=None)->dict:
+    """Workspace record. A registered workspace keeps its allocated port; a new one gets its hash candidate until
+    claim_port() reserves a free one."""
     name=sanitize(name); p=BASE/name
+    port=(_registry_data().get(name) or {}).get('port') or port_for(name)
     return {'workspace':name,'customer':customer.strip(),'container':f'infoblox-demo-{name}',
-            'path':str(p),'port':port_for(name),'mac_prefix':mac_prefix_for(name),'realm':check_realm(realm)}
+            'path':str(p),'port':port,'mac_prefix':mac_prefix_for(name),'realm':check_realm(realm)}
+
+
+@contextlib.contextmanager
+def _registry_lock():
+    """Serialize registry read-modify-write across portal threads and processes."""
+    REGISTRY.parent.mkdir(parents=True,exist_ok=True)
+    with open(REGISTRY.parent/(REGISTRY.name+'.lock'),'a+') as fp:
+        if fcntl: fcntl.flock(fp.fileno(),fcntl.LOCK_EX)
+        try: yield
+        finally:
+            if fcntl: fcntl.flock(fp.fileno(),fcntl.LOCK_UN)
+
+
+def _port_bound(port):
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as s:
+        try: s.bind(('127.0.0.1',port)); return False
+        except OSError: return True
+
+
+def claim_port(r):
+    """Reserve a loopback port unique among registered workspaces and record the workspace (atomic under the lock).
+
+    The port is the hash candidate or the next free one after it. A registered workspace keeps its port unless it
+    collides with another workspace's and its own container does not exist yet. Returns the record."""
+    with _registry_lock():
+        data=_registry_data(); name=r['workspace']
+        others={int(v.get('port')) for k,v in data.items() if k!=name and v.get('port')}
+        have=(data.get(name) or {}).get('port')
+        if have and (int(have) not in others or container_status(data[name])!='not-created'):
+            r['port']=int(have)
+        else:
+            start=port_for(name)-PORT_BASE
+            for i in range(PORT_SPAN):
+                cand=PORT_BASE+(start+i)%PORT_SPAN
+                if cand not in others and not _port_bound(cand): r['port']=cand; break
+            else: raise RuntimeError(f'No free workspace port in {PORT_BASE}-{PORT_BASE+PORT_SPAN-1}')
+        # Reserve the port only. An existing entry keeps its customer, realm and other fields: the caller decides later
+        # whether the container is recreated and then records the final state with save_registry().
+        fresh={k:v for k,v in r.items() if k not in ('health','status')}
+        data[name]={**fresh,**(data.get(name) or {}),'port':r['port']}
+        _write_registry(data)
+    return r
+
+
+def runtime_headers(r):
+    """Headers for portal-to-container calls: pass the CSRF guard and name the runtime we expect to reach."""
+    return {web_guard.HEADER:'workspace-manager',web_guard.RUNTIME_HEADER:r['workspace']}
 
 
 def resolve_realm(name, requested, existing):
@@ -149,7 +205,8 @@ def container_drift(r):
 def job_running(r):
     """True if the workspace backend reports a running job (never recreate a container mid-operation)."""
     try:
-        q=requests.get(f"http://127.0.0.1:{r['port']}/api/state",timeout=3)
+        q=requests.get(f"http://127.0.0.1:{r['port']}/api/state",headers=runtime_headers(r),timeout=3)
+        if q.status_code==409: return True     # another runtime answers on this port: never treat it as idle
         return bool(((q.json() or {}).get('job') or {}).get('running'))
     except Exception:
         return False
@@ -160,10 +217,18 @@ def _registry_data():
     except Exception: return {}
 
 
+def _write_registry(data):
+    tmp=REGISTRY.with_name(REGISTRY.name+'.tmp')
+    tmp.write_text(json.dumps(data,indent=2)+'\n'); os.chmod(tmp,0o600); os.replace(tmp,REGISTRY)
+
+
 def save_registry(r):
-    REGISTRY.parent.mkdir(parents=True,exist_ok=True)
-    data=_registry_data(); data[r['workspace']]=r
-    REGISTRY.write_text(json.dumps(data,indent=2)+'\n'); os.chmod(REGISTRY,0o600)
+    with _registry_lock():
+        data=_registry_data()
+        clash=[k for k,v in data.items() if k!=r['workspace'] and v.get('port')==r.get('port')]
+        if clash: raise RuntimeError(f"Port {r.get('port')} is already allocated to workspace {clash[0]}; refusing to record {r['workspace']}")
+        data[r['workspace']]={k:v for k,v in r.items() if k not in ('health','status')}
+        _write_registry(data)
 
 
 def registered(name):
@@ -185,8 +250,13 @@ def wait_health(r, timeout=45):
     url=f"http://127.0.0.1:{r['port']}/api/health"; end=time.time()+timeout; last=''
     while time.time()<end:
         try:
-            q=requests.get(url,timeout=2)
-            if q.ok: return q.json()
+            q=requests.get(url,headers=runtime_headers(r),timeout=2)
+            if q.ok:
+                h=q.json(); got=h.get('runtime_id')
+                if got is not None and got!=r['workspace']:
+                    raise RuntimeError(f"Port {r['port']} is answered by runtime {got!r}, not {r['workspace']!r}; refusing to use it")
+                return h
+            if q.status_code==409: raise RuntimeError(f"Port {r['port']} is answered by another runtime: {(q.json() or {}).get('error')}")
             last=f'HTTP {q.status_code}'
         except requests.RequestException as e: last=str(e)
         time.sleep(1)
@@ -194,7 +264,7 @@ def wait_health(r, timeout=45):
 
 
 def create(name,customer='', build_if_missing=True, realm=None):
-    r=record(name,customer,resolve_realm(sanitize(name),realm,registered(name))); ensure_dirs(r)
+    r=record(name,customer,resolve_realm(sanitize(name),realm,registered(name))); ensure_dirs(r); claim_port(r)
     if build_if_missing: ensure_image()
     inspect=subprocess.run(['docker','inspect',r['container']],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     if inspect.returncode==0:
@@ -205,7 +275,7 @@ def create(name,customer='', build_if_missing=True, realm=None):
             subprocess.run(['docker','rm','-f',r['container']],check=True,stdout=subprocess.DEVNULL)
             r['customer']=customer or old.get('customer','')
             subprocess.run(docker_args(r),check=True,stdout=subprocess.DEVNULL)
-        elif customer and old.get('customer') != customer:
+        elif customer and old.get('customer') != customer and not job_running(old):
             subprocess.run(['docker','rm','-f',r['container']],check=True,stdout=subprocess.DEVNULL)
             subprocess.run(docker_args(r),check=True,stdout=subprocess.DEVNULL)
         else:
