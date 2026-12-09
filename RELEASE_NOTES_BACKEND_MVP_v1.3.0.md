@@ -95,6 +95,35 @@ New in 1.3.0:
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
 - **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend (only the headless run above), concurrent runtimes, the image on the Amazon Linux controller.
 
+## Honest readiness, stored service location and UNKNOWN REALM (architecture review, batch 4, part 2)
+
+Fixes blocker B8 and the service-location and legacy-realm gaps.
+
+- **PASS, FAIL or UNVERIFIED.** Every readiness check now has a state: `pass`, `fail`, `unverified` (could not be checked) or `skipped` (not applicable). Only a FAIL blocks deployment; UNVERIFIED is shown, but does not block.
+  - **HTTP codes:** 401 means a rejected key. 403 means access denied, which is not proof of a missing licence: it is a FAIL where the API is needed to deploy, otherwise UNVERIFIED. 404, 5xx and network errors are UNVERIFIED.
+- **No fake licence check.** The old "NIOS-XaaS" card repeated the authentication request. It is replaced by:
+  - "NIOS-XaaS API access", from the same request, which never claims a licence;
+  - "Licences and entitlements", always UNVERIFIED, because no verified licensing API is used.
+- **Separate transport checks:** portal DNS resolution, and HTTPS with TLS certificate verification (no API key sent), alongside authentication.
+- **Disabled services don't block.** DNS and DHCP/IPAM API checks are skipped when the service is off, and they now count as traffic prerequisites. The Threat Defense policy check runs only when Threat Defense is on.
+- **Controller capacity:** at least 0.5 GiB disk free for the workspace, and at least 0.25 GiB memory available.
+- **AWS checks, one card each** (`demo readiness` / `doctor`; read-only apart from EC2 DryRun):
+  - AWS identity;
+  - the shared VPC, subnet and route table: FAIL if missing, because the administrator manages them;
+  - the shared VGW attached to the VPC;
+  - free service networks and tunnel pairs, across all realms;
+  - EC2 permissions, by dry-running CreateCustomerGateway and CreateSecurityGroup;
+  - VPN and customer-gateway quotas versus use, which is UNVERIFIED without `servicequotas:ListServiceQuotas`.
+  - `doctor` prints one line per check and a final `DOCTOR-JSON` line, which the Demo Center turns into cards. It exits 1 when any check fails, and no longer stops with an error when the API key is missing.
+- **Service location stored and locked.** New plans and checkpoints record `service_location`. Deploy and resume refuse when config.yaml names a different location, and a new deployment must use a location from the realm's administrator list.
+- **UNKNOWN REALM.** A checkpoint or saved plan without `portal_url` is no longer assumed to be US: every action is refused until the realm is verified.
+  - `demo migrate-realm --deployment-id ID` records the workspace's portal only when that portal lists the deployment's own NIOS-XaaS endpoint, or when no CSP resource was ever created.
+  - The Demo Center shows the record's realm as unknown and refuses a legacy plan.
+  - **Migration:** run `demo migrate-realm` once for each legacy record, in a workspace pinned to the realm that record belongs to.
+- **GUI:** step 2 shows Pass, Fail, Unverified and Skipped on every card, with counts such as "14 / 16 · 2 unverified". The deploy gate lists only failed checks.
+- **Tests:** `tests/test_readiness_honest.py` (15), plus the updated legacy-realm tests. Full offline suite: 414 passed.
+- **Checked in a container:** `demo setup` for a Stage runtime writes the Stage location, and `demo readiness` reports a missing key and credentials as separate failed checks.
+
 ## Deployment parameters: administrator-managed AWS values and per-realm service locations (architecture review, batch 4, part 1)
 
 - **AWS-side values are read-only for the SE.** These are fixed by the shared AWS environment, so changing them in the GUI could only break the deployment:

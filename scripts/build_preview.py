@@ -36,7 +36,10 @@ def swap(old, new):
     assert html.count(old) == 1, old
     html = html.replace(old, new)
 
-swap('<title>NIOS-XaaS Demo Center</title>', '<title>NIOS-XaaS Demo Center (preview)</title>')
+swap('<title>NIOS-XaaS Demo Center</title>', '<title>NIOS-XaaS Demo Center (preview)</title>'
+     '<meta name="claude:search" content="An offline, clickable preview of the NIOS-XaaS Demo Center, a step-by-step web console for '
+     'sales engineers. It walks through installing a workspace, validating an API key, setting parameters, provisioning, status, '
+     'device discovery, services and traffic, using sample data and a simulated backend. Looks like an admin dashboard with a step rail.">')
 swap('<link rel="icon" href="favicon.svg" type="image/svg+xml">', f'<link rel="icon" href="data:image/svg+xml;base64,{fav}" type="image/svg+xml">')
 swap('<link rel="stylesheet" href="style.css">', f'<style>\n{css}\n{bar_css}</style>')
 swap('<script src="app.js"></script>', f'<script>\n{mjs}\n</script>\n<script>\n{js}\n</script>')

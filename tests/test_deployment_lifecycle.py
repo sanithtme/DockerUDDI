@@ -240,7 +240,7 @@ class Discovery(ToolCase):
 
 
 class Realms(ToolCase):
-    CFG = "platform: {aws_region: eu-north-1}\ninfoblox: {realm: %s, service_location: X}\nvpn: {}\nservices: {}\n"
+    CFG = "platform: {aws_region: eu-north-1}\ninfoblox: {realm: %s, service_location: 'AWS US East (N. Virginia)'}\nvpn: {}\nservices: {}\n"
 
     def tearDown(self):
         os.environ.pop("INFOBLOX_DEMO_REALM", None)
@@ -259,12 +259,14 @@ class Realms(ToolCase):
         with self.assertRaisesRegex(RuntimeError, "realm mismatch"):
             self.t.deploy(args())
 
-    def test_legacy_record_without_portal_is_treated_as_us(self):
-        Path("config.yaml").write_text(self.CFG % "eu")
-        self.state("demo-legacy", "bgp-attention")
-        self.t.Platform = lambda *a: self.fail("no AWS call may happen on a realm mismatch")
-        with self.assertRaisesRegex(RuntimeError, "realm mismatch"):
-            self.t.deploy(args())
+    def test_legacy_record_without_portal_is_unknown_realm(self):
+        # Not assumed US any more: the realm must be verified (demo migrate-realm) before any action, in every realm.
+        for realm in ("us", "eu"):
+            Path("config.yaml").write_text(self.CFG % realm)
+            self.state("demo-legacy", "bgp-attention")
+            self.t.Platform = lambda *a: self.fail("no AWS call may happen for an unknown realm")
+            with self.assertRaisesRegex(RuntimeError, "UNKNOWN REALM: demo-legacy.*migrate-realm"):
+                self.t.deploy(args())
 
 
 class VpnReuse(ToolCase):
@@ -294,7 +296,7 @@ class VpnReuse(ToolCase):
 
 class SharedAllocation(ToolCase):
     """All realms share one AWS account, VPC and VGW, so network allocation must ignore the Infoblox realm."""
-    CFG = "platform: {aws_region: eu-north-1}\ninfoblox: {realm: stage, service_location: X}\nvpn: {}\nservices: {}\n"
+    CFG = "platform: {aws_region: eu-north-1}\ninfoblox: {realm: stage, service_location: 'AWS US East (N. Virginia)'}\nvpn: {}\nservices: {}\n"
 
     def tearDown(self):
         os.environ.pop("INFOBLOX_DEMO_REALM", None)
@@ -467,7 +469,7 @@ class CspSafety(ToolCase):
         self.assertEqual(len(c.posts), 1); self.assertEqual(seen, [None])
 
     def test_resume_after_recorded_create_never_creates_again(self):
-        Path("config.yaml").write_text("platform: {aws_region: eu-north-1}\ninfoblox: {realm: stage, service_location: X}\nvpn: {}\nservices: {}\n")
+        Path("config.yaml").write_text("platform: {aws_region: eu-north-1}\ninfoblox: {realm: stage, service_location: 'AWS US East (N. Virginia)'}\nvpn: {}\nservices: {}\n")
         self.state(self.DEP, "planned", portal_url="https://stage.csp.infoblox.com", csp_create_posted_at="2026-12-09T09:00:00Z",
                    service_network={"cidr": "10.20.9.0/24", "dns": "10.20.9.3", "neighbours": []}, tunnel_inside_cidrs=["169.254.40.0/30", "169.254.41.0/30"])
         p = object.__new__(self.t.Platform)
@@ -647,7 +649,7 @@ class Cleanup(ToolCase):
             sgs=[{"GroupId": "sg-1"}], **kw)
 
     def st(self):
-        return {"deployment_id": self.DEP, "phase": "ready", "vpn_connection_ids": ["vpn-1"],
+        return {"deployment_id": self.DEP, "phase": "ready", "vpn_connection_ids": ["vpn-1"], "portal_url": "https://csp.infoblox.com",
                 "customer_gateway_ids": ["cgw-1"], "client_instance_id": "i-1"}
 
     def test_owned_resources_deleted_and_verified(self):
@@ -667,7 +669,7 @@ class Cleanup(ToolCase):
         self.t.save(self.DEP, self.st())
         self.t.SECRETS.mkdir()
         self.t.kpath(self.DEP).write_text('{"psks":["a","b"]}')
-        Path("config.yaml").write_text("platform: {aws_region: eu-north-1}\ninfoblox: {service_location: X}\nvpn: {}\nservices: {}\n")
+        Path("config.yaml").write_text("platform: {aws_region: eu-north-1}\ninfoblox: {service_location: 'AWS US East (N. Virginia)'}\nvpn: {}\nservices: {}\n")
         self.t.Platform = lambda cfg, vpn: types.SimpleNamespace(ec2=ec2)
         self.t.cleanup_aws.__defaults__ = (0, 0)
         self.t.CSP.owned_endpoint = lambda self_, strict=False: csp_result

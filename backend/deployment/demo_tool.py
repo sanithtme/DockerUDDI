@@ -2,7 +2,8 @@
 import argparse, hashlib, ipaddress, json, os, secrets, socket, string, struct, time, sys, threading, fcntl
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from demo_realm import portal, check_runtime, check_state, describe
+from demo_realm import portal, check_runtime, check_state, describe, realm_for_url
+import demo_locations
 import boto3, requests, yaml
 from botocore.exceptions import ClientError
 
@@ -554,13 +555,92 @@ def reserved_states():
     """Deployments whose networks must stay reserved: anything not fully cleaned (a CSP service may still exist)."""
     return [x for x in _all_states() if x.get('phase')!='cleaned']
 
+def _chk(name,state,detail,scope='deployment'):
+    return {'name':name,'state':state,'detail':detail,'scope':scope}
+
+def _csp_state(e,required=True):
+    """PASS/FAIL/UNVERIFIED for a CSP error. 401 is a rejected key; 403 is access denied, which is not proof that a
+    licence is missing; anything else (404, 5xx, network) cannot be judged."""
+    st=getattr(e,'status',None)
+    if st==401: return 'fail','API key rejected (HTTP 401)'
+    if st==403: return ('fail' if required else 'unverified'),'access denied (HTTP 403): the key lacks permission or the tenant is not entitled; the API cannot tell which'
+    if st: return 'unverified',f'HTTP {st} from the portal'
+    return 'unverified',f'portal not reachable: {type(e).__name__}'
+
+def _dry_run(fn,**kw):
+    """EC2 DryRun: proves IAM permission for an action without creating anything."""
+    try: fn(DryRun=True,**kw); return 'unverified','dry run returned without the expected DryRunOperation response'
+    except ClientError as e:
+        code=_aws_code(e)
+        if code=='DryRunOperation': return 'pass','permitted'
+        if code in ('UnauthorizedOperation','AccessDenied','AccessDeniedException'): return 'fail','not permitted for the controller role'
+        return 'unverified',f'could not be checked ({code})'
+
+def _vpn_quotas(p):
+    """VPN connection and customer gateway quotas from Service Quotas versus current use. UNVERIFIED when the quota
+    cannot be read (no permission, or the quota is not listed under the names searched)."""
+    want={'vpn connections per region':'VPN connections','customer gateways per region':'Customer gateways'}; got={}
+    try:
+        sq=p.s.client('service-quotas')
+        for code in ('ec2','vpc'):
+            for page in sq.get_paginator('list_service_quotas').paginate(ServiceCode=code):
+                for q in page.get('Quotas',[]):
+                    n=(q.get('QuotaName') or '').lower()
+                    for k,label in want.items():
+                        if k in n and label not in got: got[label]=int(q.get('Value') or 0)
+    except Exception as e:
+        return 'unverified',f'quotas not readable ({_aws_code(e) or type(e).__name__}); grant servicequotas:ListServiceQuotas to check'
+    if len(got)<2: return 'unverified','VPN quotas not found in Service Quotas; check them in the AWS console'
+    used={'VPN connections':len([x for x in p.ec2.describe_vpn_connections().get('VpnConnections',[]) if x.get('State')!='deleted']),
+          'Customer gateways':len([x for x in p.ec2.describe_customer_gateways().get('CustomerGateways',[]) if x.get('State')!='deleted'])}
+    short=[f'{k} {used[k]}/{got[k]}' for k in got if used[k]+2>got[k]]
+    detail=', '.join(f'{k} {used[k]}/{got[k]}' for k in got)
+    return ('fail',f'not enough headroom for 2 more ({", ".join(short)})') if short else ('pass',f'{detail} in use; room for this deployment')
+
 def doctor(a):
-    c=cfgload(a.config);validate(c)
-    csp=CSP(c['infoblox'],'doctor'); csp.get('/api/universalinfra/v1/endpoints/')   # API key authenticates against the selected portal
-    p=Platform(c['platform'],c['vpn']);ident=p.sts.get_caller_identity();env=p.shared(dry=True)
-    if c['services'].get('threat_defense_enabled',True): csp.policy(c['services'].get('security_policy'))
-    r=describe(csp.base)
-    print(f"DOCTOR OK portal={r['label']} {r['url']} AWS={ident['Account']} region={p.region} shared_vpc={env['vpc_id']} CSP=Token DNS={c['services'].get('dns_enabled',True)} DHCP={c['services'].get('dhcp_enabled',True)} TD={c['services'].get('threat_defense_enabled',True)}")
+    """Prerequisite checks, one result each: PASS, FAIL or UNVERIFIED (could not be checked). Prints a human report and a
+    final 'DOCTOR-JSON {...}' line for the Demo Center. Exit 1 if any check fails."""
+    c=cfgload(a.config);validate(c); checks=[]; add=lambda *x,**k: checks.append(_chk(*x,**k))
+    svc=c.get('services') or {}
+    try:
+        csp=CSP(c['infoblox'],'doctor'); csp.get('/api/universalinfra/v1/endpoints/')
+        add('Infoblox API (NIOS-XaaS endpoints)','pass',f'authenticated at {describe(csp.base)["url"]}')
+        if svc.get('threat_defense_enabled',True):
+            try: csp.policy(svc.get('security_policy')); add('Threat Defense security policy','pass','policy found')
+            except CSPHTTPError as e: add('Threat Defense security policy',*_csp_state(e))
+            except RuntimeError as e: add('Threat Defense security policy','fail',str(e))
+        else: add('Threat Defense security policy','skipped','Threat Defense is disabled',scope='info')
+    except (CSPHTTPError,requests.RequestException) as e: add('Infoblox API (NIOS-XaaS endpoints)',*_csp_state(e))
+    except RuntimeError as e: add('Infoblox API (NIOS-XaaS endpoints)','fail',str(e))   # e.g. INFOBLOX_API_KEY not set
+    try:
+        p=Platform(c['platform'],c['vpn']); ident=p.sts.get_caller_identity()
+        add('AWS identity','pass',f"account {ident['Account']} in {p.region}")
+    except Exception as e:
+        add('AWS identity','fail',f'no usable AWS credentials ({_aws_code(e) or type(e).__name__})'); p=None
+    if p:
+        env=p.shared(dry=True); missing=[k for k,v in (('VPC',env['vpc_id']),('client subnet',env['subnet_id']),('route table',env['route_table_ids'][0])) if str(v).startswith('<')]
+        add('Shared VPC, subnet and route table','fail' if missing else 'pass',
+            f"missing: {', '.join(missing)}; the administrator must create the shared network" if missing else f"{env['vpc_id']} · {env['subnet_id']} · {env['route_table_ids'][0]}")
+        if not missing:
+            vgw=AWS(p,c['vpn'],env).vgw(dry=True)
+            add('Shared VGW attached to the VPC','fail' if vgw.startswith('<') else 'pass',
+                'no managed VGW attached; the administrator must attach one' if vgw.startswith('<') else vgw)
+        pool=ipaddress.ip_network(c['platform']['service_network_pool']['cidr']); prefix=int(c['platform']['service_network_pool'].get('prefix',24))
+        used=p.used_service_networks(); free=sum(1 for n in pool.subnets(new_prefix=prefix) if str(n) not in used)
+        tused=p.used_tunnel_cidrs(); tfree=sum(1 for t in range(21,255) if f'169.254.{t}.0/30' not in tused)//2
+        add('Free service networks and tunnel ranges','pass' if free and tfree else 'fail',
+            f'{free} free /{prefix} service network(s), {tfree} free tunnel pair(s) (shared by every realm; not reserved until deploy)')
+        r1=_dry_run(p.ec2.create_customer_gateway,BgpAsn=int(c['vpn'].get('customer_gateway_asn',65500)),PublicIp='198.51.100.10',Type='ipsec.1')
+        r2=_dry_run(p.ec2.create_security_group,GroupName='infoblox-demo-dry-run',Description='permission check',VpcId=env['vpc_id']) if not missing else ('unverified','skipped: no shared VPC')
+        worst='fail' if 'fail' in (r1[0],r2[0]) else 'pass' if (r1[0],r2[0])==('pass','pass') else 'unverified'
+        add('EC2 permissions (dry run)',worst,f'CreateCustomerGateway: {r1[1]}; CreateSecurityGroup: {r2[1]}')
+        add('VPN and customer gateway quotas',*_vpn_quotas(p))
+    icon={'pass':'✓','fail':'✗','unverified':'?','skipped':'–'}
+    for x in checks: print(f"{icon[x['state']]} {x['name']}: {x['detail']}",flush=True)
+    failed=[x for x in checks if x['state']=='fail']
+    if not failed: print('DOCTOR OK: no prerequisite failed'+(' (some could not be verified)' if any(x['state']=='unverified' for x in checks) else ''),flush=True)
+    print('DOCTOR-JSON '+json.dumps({'checks':checks}),flush=True)
+    if failed: raise SystemExit(1)
 
 def _load_state(depid):
     if not depid or not spath(depid).exists(): return None
@@ -648,6 +728,14 @@ def deploy(a):
     existing_state=_load_state(depid)
     # Never act on a deployment or plan created against a different Infoblox portal.
     url=check_state(c['infoblox'],existing_state or plan)
+    # The service location is part of the footprint: a recorded deployment or plan keeps the one it was created with.
+    loc=c['infoblox']['service_location']; saved_loc=(existing_state or plan or {}).get('service_location')
+    if saved_loc and saved_loc!=loc:
+        raise RuntimeError(f"Service location mismatch: {depid} was created at {saved_loc!r} but config.yaml now says {loc!r}. "
+                           'Restore the original service location; no changes were made.')
+    if is_new and not saved_loc:
+        try: demo_locations.check(realm_for_url(url),loc)
+        except ValueError as e: raise RuntimeError(str(e)) from None     # clean CLI error, not a traceback
     # Lock before touching any shared infrastructure.
     lockfp=_lock_for(depid) if not a.dry_run else None  # noqa: F841 - holds the flock for the whole run
     p=Platform(c['platform'],c['vpn']); env=p.shared(dry=a.dry_run)
@@ -673,7 +761,7 @@ def deploy(a):
                                    'Refusing to recreate it automatically; investigate in the Infoblox Portal.')
     if a.dry_run and (is_new or plan):      # a dry run of an existing deployment previews it but never becomes a saved plan
         _atomic_write(PLAN,json.dumps({'deployment_id':depid,'service_network':svc,'tunnel_inside_cidrs':tunnel_cidrs,'region':p.region,'vpc_id':env['vpc_id'],
-                                      'portal_url':url,'created_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())},indent=2))
+                                      'portal_url':url,'service_location':loc,'created_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())},indent=2))
     keys=load_psks(depid,c['vpn'],a.dry_run)
     r=describe(url)
     print('Deployment ID:',depid); print('Mode:','NEW' if is_new else 'RECONCILE/RESUME'); print('Infoblox portal:',r['label'],r['url']); print('Shared VPC:',env['vpc_id']); print('Shared subnet:',env['subnet_id']); print('Route table(s):',', '.join(env['route_table_ids'])); print('Allocated service network:',svc['cidr'],'DNS:',svc['dns']); print('Tunnel inside CIDRs:',', '.join(tunnel_cidrs))
@@ -681,7 +769,7 @@ def deploy(a):
         ep,al,pops,created=cs.ensure(p.region,vpn_cfg,keys,svc,True); aw=AWS(p,vpn_cfg,env); vgw=aw.vgw(True); aw.propagate(vgw,True); aw.client(depid,(ep or {}).get('service_ip',svc['dns']),True)
         print('PLAN: NIOS-XaaS + DNS/DHCP/TD + CGWs/VPNs/BGP + dedicated client; no changes made'); print('PLAN SAVED: deploy it with "Deploy this plan" in the GUI (CLI: demo deploy). It reuses this deployment ID, service network and tunnel CIDRs.'); return
     st=_checkpoint(depid,'planned' if _phase_index((existing_state or {}).get('phase'))<0 else existing_state['phase'],existing_state,
-                   portal_url=url,region=p.region,vpc_id=env['vpc_id'],subnet_id=env['subnet_id'],route_table_ids=env['route_table_ids'],service_network=svc,tunnel_inside_cidrs=tunnel_cidrs,
+                   portal_url=url,service_location=saved_loc or (loc if is_new else None),region=p.region,vpc_id=env['vpc_id'],subnet_id=env['subnet_id'],route_table_ids=env['route_table_ids'],service_network=svc,tunnel_inside_cidrs=tunnel_cidrs,
                    created_at=(existing_state or {}).get('created_at') or time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
     # The deployment is now recorded; a saved plan for it (or a stale one discarded by --new) must not be replayed.
     if PLAN.exists() and (is_new or (plan and plan['deployment_id']==depid)): PLAN.unlink()
@@ -768,6 +856,26 @@ def _verify_connectivity(depid,st,aw,vpns,outs,vgw,cfg,dns_check=service_dns_che
     for k,v in checks.items(): print(f'  OK {k}: {v["detail"]}', flush=True)
     return _checkpoint(depid,'ready',st,vpn_telemetry=telemetry,service_checks=checks,last_error=None)
 
+def migrate_realm(a):
+    """Record the realm of a legacy checkpoint (no portal_url) after verifying it: the deployment's own NIOS-XaaS endpoint
+    must be listed by this workspace's portal (read-only GET). A record that never created CSP resources is accepted
+    with that as its evidence. Nothing in the cloud is changed."""
+    c=cfgload(a.config);validate(c); depid=a.deployment_id; st=_load_state(depid)
+    if not st: raise RuntimeError(f'Deployment {depid} is not recorded in this workspace.')
+    if st.get('portal_url'): print(f"{depid} already records {st['portal_url']}; nothing to migrate."); return
+    url=portal(c['infoblox']); lockfp=_lock_for(RUNTIME_LOCK)  # noqa: F841
+    created=st.get('csp_created') or st.get('csp_create_posted_at') or _phase_index(st.get('phase'))>=PHASE_ORDER.index('csp-ready')
+    if created:
+        ep,complete=CSP(c['infoblox'],depid).owned_endpoint()
+        if not ep:
+            raise RuntimeError(f"{depid}'s NIOS-XaaS endpoint {ownership_name(depid)!r} is not listed by {url}"
+                               +('' if complete else ' (the list could not be proven complete)')
+                               +'. It may belong to another realm: open a workspace for that realm and migrate it there. No changes were made.')
+        evidence=f"owned endpoint {ep.get('name') or ep.get('id')} listed by {url}"
+    else: evidence='no NIOS-XaaS resources were recorded for this deployment'
+    _checkpoint(depid,st['phase'],st,portal_url=url,realm_migrated_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),realm_migration_evidence=evidence)
+    print(f'✓ {depid} recorded as {describe(url)["label"]} ({url}): {evidence}')
+
 def status(a):
     xs=reserved_states()
     if a.deployment_id:xs=[x for x in xs if x.get('deployment_id')==a.deployment_id]
@@ -777,8 +885,9 @@ def status(a):
         phase=x.get('phase','unknown'); running,pid=_deployment_running(x.get('deployment_id'))
         print('Infoblox NIOS-XaaS Demo Status'); print('-'*52)
         print('Deployment :',x.get('deployment_id')); print('Owner      :',os.environ.get('INFOBLOX_DEMO_OWNER','workspace'))
-        r=describe(x.get('portal_url') or 'https://csp.infoblox.com')
-        print('Portal     :',r['label'],r['url'],'' if x.get('portal_url') else '(legacy record, assumed US)')
+        if x.get('portal_url'): r=describe(x['portal_url']); print('Portal     :',r['label'],r['url'])
+        else: print('Portal     : UNKNOWN REALM (legacy record) — verify with: demo migrate-realm --deployment-id',x.get('deployment_id'))
+        if x.get('service_location'): print('Location   :',x['service_location'])
         print('Service IP :',x.get('service_ip') or (x.get('service_network') or {}).get('dns','pending'))
         print('Process    :',('RUNNING (PID '+str(pid)+')') if running else 'NOT RUNNING / resumable')
         print('Updated    :',x.get('last_updated_at') or 'unknown','(checkpoint, not a live cloud check)')
@@ -912,6 +1021,7 @@ def main():
     x=sp.add_parser('deploy');x.add_argument('--dry-run',action='store_true');x.add_argument('--deployment-id');x.add_argument('--new',action='store_true',help='intentionally create a new deployment instead of resuming/reconciling');x.set_defaults(fn=deploy)
     x=sp.add_parser('status');x.add_argument('--deployment-id');x.set_defaults(fn=status)
     x=sp.add_parser('cleanup');x.add_argument('--deployment-id');x.set_defaults(fn=cleanup)
+    x=sp.add_parser('migrate-realm',help='verify and record the realm of a legacy deployment record');x.add_argument('--deployment-id',required=True);x.set_defaults(fn=migrate_realm)
     a=ap.parse_args()
     try:
         a.fn(a)

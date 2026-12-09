@@ -15,7 +15,7 @@ REALMS = {
     'stage': 'https://stage.csp.infoblox.com',
 }
 LABELS = {'us': 'US', 'eu': 'EU', 'au': 'Sydney', 'stage': 'Stage'}
-DEFAULT = 'us'                    # legacy configs/checkpoints without realm metadata are US
+DEFAULT = 'us'                    # legacy configs without a realm default to US; legacy checkpoints are UNKNOWN REALM (see check_state)
 ENV = 'INFOBLOX_DEMO_REALM'       # realm pinned to a runtime by the installer / workspace portal
 
 
@@ -61,7 +61,12 @@ def check_state(cfg, state):
     """Portal URL for cfg, refusing to act on a deployment/plan created against a different portal."""
     url = portal(cfg)
     if state:
-        saved = (state.get('portal_url') or REALMS[DEFAULT]).rstrip('/')
+        if not state.get('portal_url'):
+            who = state.get('deployment_id') or 'saved plan'
+            raise RuntimeError(f'UNKNOWN REALM: {who} predates realm metadata, so the portal it belongs to is not recorded. '
+                               f'Verify and record it with: demo migrate-realm --deployment-id {who}  (checks that the deployment\'s '
+                               'NIOS-XaaS service exists in this workspace\'s portal). No changes were made.')
+        saved = state['portal_url'].rstrip('/')
         if saved != url:
             who = state.get('deployment_id') or 'saved plan'
             raise RuntimeError(f'Deployment realm mismatch: {who} was created against {saved} but config.yaml points at {url}. '

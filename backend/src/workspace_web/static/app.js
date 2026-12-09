@@ -87,17 +87,29 @@ const realmText = r => r ? `${r.label} · ${r.url.replace('https://', '')}` : '�
 const portalText = url => { const r = realmByUrl(url); return r ? realmText(r) : (url || '—'); };
 const ENT_META = {
   'Controller workspace': { ico: 'folder', api: 'Local workspace ownership and 0700 permissions', desc: 'Isolated per-SE workspace' },
+  'Controller disk': { ico: 'server', api: 'Free space for the workspace', desc: 'At least 0.5 GiB free' },
+  'Controller memory': { ico: 'server', api: '/proc/meminfo MemAvailable', desc: 'At least 0.25 GiB available' },
   'Infoblox portal': { ico: 'globe', api: 'infoblox.realm → one canonical HTTPS portal (redirects refused)', desc: 'The realm every API call goes to' },
+  'Portal DNS resolution': { ico: 'globe', api: 'getaddrinfo(portal host)', desc: 'The portal hostname resolves' },
+  'Portal HTTPS and TLS': { ico: 'shield', api: 'HTTPS GET / without the API key; certificate verified', desc: 'TLS to the portal is trusted' },
   'Infoblox authentication': { ico: 'key', api: 'GET /api/universalinfra/v1/endpoints/', desc: 'The Infoblox Portal accepts the API key' },
-  'NIOS-XaaS': { ico: 'cloud', api: 'GET /api/universalinfra/v1/endpoints/', desc: 'Universal service / NIOS-XaaS provisioning' },
-  'Threat Defense': { ico: 'shield', api: 'GET /api/atcfw/v1/security_policies', desc: 'Security policies (DNS firewall)' },
-  'DNS': { ico: 'globe', api: 'GET /api/ddi/v1/dns/view', desc: 'Universal DDI DNS configuration' },
-  'DHCP / IPAM': { ico: 'plug', api: 'GET /api/ddi/v1/ipam/ip_space', desc: 'IP spaces, subnets and ranges' },
-  'Asset Insights': { ico: 'users', api: 'POST /api/v1/assets/search', desc: 'Discovered device inventory' },
-  'TIDE': { ico: 'bug', api: 'GET /tide/api/data/threats/state', desc: 'Active threat intelligence indicators' },
+  'NIOS-XaaS API access': { ico: 'cloud', api: 'GET /api/universalinfra/v1/endpoints/', desc: 'The key may manage Universal Infrastructure (NIOS-XaaS)' },
+  'Licences and entitlements': { ico: 'list', api: 'No verified licensing API', desc: 'Shown as unverified: API access is not proof of a licence' },
+  'Threat Defense security policy': { ico: 'shield', api: 'GET /api/atcfw/v1/security_policies', desc: 'The selected security policy exists' },
+  'DNS API access': { ico: 'globe', api: 'GET /api/ddi/v1/dns/view', desc: 'Universal DDI DNS configuration' },
+  'DHCP / IPAM API access': { ico: 'plug', api: 'GET /api/ddi/v1/ipam/ip_space', desc: 'IP spaces, subnets and ranges' },
+  'Asset Insights API access': { ico: 'users', api: 'POST /api/v1/assets/search', desc: 'Discovered device inventory' },
+  'TIDE API access': { ico: 'bug', api: 'GET /tide/api/data/threats/state', desc: 'Active threat intelligence indicators' },
   'Traffic helpers': { ico: 'plug', api: 'dras (UDP 67) · ibdemo-dnssend (raw socket) — no packets sent', desc: 'Capability-scoped DHCP and spoof-DNS senders' },
-  'AWS deployment access': { ico: 'server', api: 'demo readiness → IAM role, shared VPC, security policy', desc: 'Controller IAM role and AWS APIs' },
+  'AWS identity': { ico: 'server', api: 'sts:GetCallerIdentity', desc: 'Controller IAM role' },
+  'Shared VPC, subnet and route table': { ico: 'server', api: 'ec2:DescribeVpcs / Subnets / RouteTables', desc: 'Administrator-managed shared network' },
+  'Shared VGW attached to the VPC': { ico: 'router', api: 'ec2:DescribeVpnGateways', desc: 'Shared virtual private gateway' },
+  'Free service networks and tunnel ranges': { ico: 'list', api: 'Tagged AWS resources across all realms', desc: 'Address space left for a new deployment' },
+  'EC2 permissions (dry run)': { ico: 'key', api: 'EC2 DryRun: CreateCustomerGateway, CreateSecurityGroup', desc: 'IAM allows the deployment actions' },
+  'VPN and customer gateway quotas': { ico: 'server', api: 'servicequotas:ListServiceQuotas', desc: 'Room for two more VPNs and gateways' },
 };
+const STATE_WORD = { pass: 'Pass', fail: 'Fail', unverified: 'Unverified', skipped: 'Skipped' };
+const cstate = c => c.state || (c.ok === true ? 'pass' : c.ok === false ? 'fail' : 'unverified');
 const PHASES = [
   { key: 'planned', title: 'Plan & allocate', desc: 'Reserve a dedicated service /24 and two tunnel inside /30s, then discover the shared VPC, subnet and route tables.', tech: 'deployment-state/<id>.json · phase=planned' },
   { key: 'csp-ready', title: 'NIOS-XaaS service', desc: 'Create the universal service, endpoint and Cloud VPN access location in the Infoblox Portal, then wait for the two PoP tunnel IPs.', tech: 'POST /api/universalinfra/v1/consolidated/configure' },
@@ -420,15 +432,17 @@ function renderAccess(x) {
     const checks = r.checks || [];
     const auth = checks.find(c => c.name === 'Infoblox authentication');
     const dep = checks.filter(c => c.scope === 'deployment'), trf = checks.filter(c => c.scope === 'traffic');
-    const okc = a => a.filter(c => c.ok === true).length;
+    const okc = a => a.filter(c => cstate(c) === 'pass').length;
+    const tally = a => { const u = a.filter(c => cstate(c) === 'unverified').length, f = a.filter(c => cstate(c) === 'fail').length;
+      return `${okc(a)}<small> / ${a.length}${u ? ` · ${u} unverified` : ''}${f ? ` · ${f} failed` : ''}</small>`; };
     const t = new Date((r.checked_at || 0) * 1000);
     sum.innerHTML = `<div class="grid g4">
-      <div class="stat ${auth?.ok ? 'ok' : 'bad'}"><div class="k">API key</div><div class="v">${auth?.ok ? 'Valid' : 'Rejected'}</div></div>
-      <div class="stat ${r.deployment_ready ? 'ok' : 'bad'}"><div class="k">Deploy prerequisites</div><div class="v">${okc(dep)}<small> / ${dep.length}</small></div></div>
-      <div class="stat ${r.traffic_verified ? 'ok' : 'warn'}"><div class="k">Traffic APIs</div><div class="v">${okc(trf)}<small> / ${trf.length}</small></div></div>
+      <div class="stat ${auth && cstate(auth) === 'pass' ? 'ok' : auth && cstate(auth) === 'fail' ? 'bad' : 'warn'}"><div class="k">API key</div><div class="v">${!auth ? '—' : cstate(auth) === 'pass' ? 'Valid' : cstate(auth) === 'fail' ? 'Rejected' : 'Unknown'}</div></div>
+      <div class="stat ${r.deployment_ready ? 'ok' : 'bad'}"><div class="k">Deploy prerequisites</div><div class="v">${tally(dep)}</div></div>
+      <div class="stat ${r.traffic_verified ? 'ok' : 'warn'}"><div class="k">Traffic APIs</div><div class="v">${tally(trf)}</div></div>
       <div class="stat"><div class="k">Checked</div><div class="v" style="font-size:17px">${t.toLocaleTimeString()}</div></div></div>`;
   }
-  if (!r) { pill.className = 'pill'; pill.textContent = 'Not checked'; setHTML($('#entGrid'), Object.entries(ENT_META).map(([n, m]) => entCard({ name: n, ok: null, detail: m.desc, scope: ['Asset Insights', 'TIDE', 'Traffic helpers'].includes(n) ? 'traffic' : 'deployment' })).join('')); }
+  if (!r) { pill.className = 'pill'; pill.textContent = 'Not checked'; setHTML($('#entGrid'), Object.entries(ENT_META).map(([n, m]) => entCard({ name: n, state: 'pending', detail: m.desc, scope: /^(Asset Insights|TIDE|DNS API|DHCP|Traffic helpers)/.test(n) ? 'traffic' : 'deployment' })).join('')); }
   else {
     pill.className = `pill ${r.deployment_ready ? 'ok' : 'bad'}`;
     pill.textContent = r.deployment_ready ? (r.traffic_ready ? 'Deploy + traffic ready' : 'Deploy ready') : 'Deployment blocked';
@@ -441,11 +455,13 @@ function renderAccess(x) {
 }
 function entCard(c) {
   const m = ENT_META[c.name] || { ico: 'info', api: '' };
-  const st = c.ok === true ? 'ok' : c.ok === false ? 'bad' : '';
+  // pass = confirmed; fail = blocks (deploy scope); unverified = could not be checked, shown but not blocking; skipped = not applicable.
+  const k = c.state === 'pending' ? '' : cstate(c), st = { pass: 'ok', fail: 'bad', unverified: 'warn', skipped: '' }[k] || '';
   const detail = String(c.detail ?? '').length > 220 ? String(c.detail).slice(-220) : c.detail;
+  const scope = c.scope === 'traffic' ? ['trf', 'Traffic'] : c.scope === 'info' ? ['trf', 'Info'] : ['dep', 'Deploy'];
   return `<div class="ent ${st}"><div class="ent-ico">${ico(m.ico, 20)}</div><div class="ent-body">
-    <div class="ent-top"><b>${esc(c.name)}</b><span class="tag ${c.scope === 'traffic' ? 'trf' : 'dep'}">${c.scope === 'traffic' ? 'Traffic' : 'Deploy'}</span><span class="spacer"></span>${si(st || '', '·')}</div>
-    <p title="${esc(c.detail)}">${esc(detail)}</p>${c.ok === false && c.action ? `<div class="fix">→ ${esc(c.action)}</div>` : ''}${m.api ? `<div class="api">${esc(m.api)}</div>` : ''}</div></div>`;
+    <div class="ent-top"><b>${esc(c.name)}</b><span class="tag ${scope[0]}">${scope[1]}</span><span class="spacer"></span>${k ? `<small class="ent-state">${STATE_WORD[k]}</small>` : ''}${si(st || '', '·')}</div>
+    <p title="${esc(c.detail)}">${esc(detail)}</p>${k === 'fail' && c.action ? `<div class="fix">→ ${esc(c.action)}</div>` : ''}${m.api ? `<div class="api">${esc(m.api)}</div>` : ''}</div></div>`;
 }
 async function validate() {
   const key = $('#apiKey').value.trim();
@@ -556,7 +572,7 @@ function provDecision(x) {
   if (!x.authed) return banner('warn', 'key', 'API key required', 'Validate the Infoblox API key and API access first.', goto('access', 'Go to step 2', 'primary'));
   if (!x.r) return banner('warn', 'shield', 'API access not checked', 'Run validation so the backend can confirm deployment prerequisites.', goto('access', 'Validate now', 'primary'));
   if (!x.depReady) {
-    const failed = (x.r.checks || []).filter(c => c.scope === 'deployment' && c.ok !== true).map(c => c.name);
+    const failed = (x.r.checks || []).filter(c => c.scope === 'deployment' && cstate(c) === 'fail').map(c => c.name);
     return banner('bad', 'alert', 'Deployment blocked', `These prerequisites did not pass: <b>${esc(failed.join(', '))}</b>.`, goto('access', 'Review access checks'));
   }
   if (x.rec === 'partial') return banner('bad', 'alert', 'Review required', 'Only part of the saved deployment could be verified. No deployment changes are allowed until the ownership/state issue is resolved.');
@@ -566,10 +582,11 @@ function provDecision(x) {
     const stale = x.rec === 'stale' ? ' A stale local record was found and will be ignored.' : '';
     const cp = x.s.cleanup_pending ? `<br><small>Previous deployment <b class="mono">${esc(x.s.cleanup_pending.deployment_id)}</b> still has a NIOS-XaaS service to remove (see step 5); its service network stays reserved.</small>` : '';
     const plan = x.s.pending_plan;
-    const planPortal = plan?.portal_url || 'https://csp.infoblox.com';
-    const planMismatch = plan && x.s.portal?.url && planPortal !== x.s.portal.url;
+    const planPortal = plan?.portal_url || '';
+    // A legacy plan without realm metadata is refused by the backend (UNKNOWN REALM), like one from another realm.
+    const planMismatch = plan && (!plan.portal_url || (x.s.portal?.url && planPortal !== x.s.portal.url));
     if (plan && planMismatch) return banner('bad', 'alert', `Saved plan ${esc(plan.deployment_id)} belongs to another realm`,
-      `It was planned against <b>${esc(portalText(planPortal))}</b>${plan.portal_url ? '' : ' (legacy plan, assumed US)'}, but this workspace uses <b>${esc(portalText(x.s.portal.url))}</b>. The backend refuses to deploy it. Restore the original realm in step 3, or plan again.${cp}`,
+      `It was planned against <b>${plan.portal_url ? esc(portalText(planPortal)) : 'an unknown realm (legacy plan)'}</b>, but this workspace uses <b>${esc(portalText(x.s.portal.url))}</b>. The backend refuses to deploy it. Restore the original realm in step 3, or plan again.${cp}`,
       '<button class="btn" id="dPlan">Discard &amp; plan again</button>');
     if (plan) return banner('ok', 'list', `Saved plan ${esc(plan.deployment_id)}`,
       `Previewed ${esc(plan.created_at || '')} against <b>${esc(portalText(planPortal))}</b>: service network <b class="mono">${esc(plan.service_network?.cidr)}</b>, tunnels <b class="mono">${esc((plan.tunnel_inside_cidrs || []).join(', '))}</b>. Deploying executes exactly this plan.${stale}${cp}`,
@@ -710,7 +727,7 @@ function renderStatus(x) {
     : '<div class="empty" style="grid-column:1/-1"><b>No tunnels yet</b>Tunnels appear after the AWS VPN stage.</div>');
 
   setHTML($('#statusFacts'), d ? [
-    ['Deployment ID', d.deployment_id], ['Phase', d.phase], ['Infoblox portal', d.portal_url ? portalText(d.portal_url) : `${portalText('https://csp.infoblox.com')} (legacy record, assumed)`],
+    ['Deployment ID', d.deployment_id], ['Phase', d.phase], ['Infoblox portal', d.portal_url ? portalText(d.portal_url) : `Unknown realm (legacy record): run demo migrate-realm --deployment-id ${d.deployment_id}`],
     ['Region', d.region], ['VPC', d.vpc_id], ['Subnet', d.subnet_id], ['Route tables', d.route_table_ids],
     ['Service network', d.service_network?.cidr], ['Service IP', d.service_ip || d.service_network?.dns], ['PoP IPs', d.pop_ips], ['VGW', d.vgw_id],
     ['Customer gateways', d.customer_gateway_ids], ['VPN connections', d.vpn_connection_ids], ['AWS outside IPs', d.aws_outside_ips], ['Tunnel inside CIDRs', d.tunnel_inside_cidrs],

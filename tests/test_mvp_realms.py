@@ -27,8 +27,9 @@ def test_reject_wrong_realm():
     with pytest.raises(RuntimeError): portal({'realm': 'apac'})
     with pytest.raises(RuntimeError): portal({'base_url': 'https://eu.csp.infoblox.com'})
     with pytest.raises(RuntimeError): portal({'base_url': 'http://csp.infoblox.com'})
-    with pytest.raises(RuntimeError): check_state({'realm': 'stage'}, {'deployment_id': 'legacy'})  # legacy = US
-    assert check_state({}, {'deployment_id': 'legacy'}) == REALMS['us']
+    # A legacy record (no portal_url) is UNKNOWN REALM in every realm until verified with demo migrate-realm.
+    for cfg in ({'realm': 'stage'}, {}):
+        with pytest.raises(RuntimeError, match='UNKNOWN REALM'): check_state(cfg, {'deployment_id': 'legacy'})
 
 
 def test_runtime_pin(monkeypatch):

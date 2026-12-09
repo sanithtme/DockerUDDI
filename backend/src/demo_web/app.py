@@ -1,5 +1,5 @@
 from __future__ import annotations
-import copy, ipaddress, json, os, re, signal, subprocess, sys, threading, time, uuid, requests
+import copy, ipaddress, json, os, re, shutil, signal, socket, subprocess, sys, threading, time, uuid, requests
 import yaml
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -91,24 +91,61 @@ def _config():
     try: return yaml.safe_load(p.read_text()) or {}
     except Exception: return {}
 
-def _check(name, scope, ok, detail, action=""):
-    return {"name":name,"scope":scope,"ok":ok if ok is None else bool(ok),"detail":detail,"action":action}
+STATE_OK={"pass":True,"fail":False,"unverified":None,"skipped":None}
 
-def _probe(method, base, path, key, *, json_body=None, params=None, timeout=12):
+def _check(name, scope, state, detail, action=""):
+    """One readiness result. state: pass | fail | unverified (could not be checked) | skipped (not applicable).
+    'ok' is kept for older clients: True, False, or None for unverified/skipped."""
+    if state in (True,False,None): state={True:"pass",False:"fail",None:"unverified"}[state]
+    return {"name":name,"scope":scope,"state":state,"ok":STATE_OK[state],"detail":detail,"action":action}
+
+def _probe(method, base, path, key, *, json_body=None, params=None, timeout=12, required=True, scheme="Token"):
+    """(state, detail, http_status) for one CSP API. 2xx proves API access only, never a licence. 401 is a rejected key.
+    403 is access denied (role, tenant scope or entitlement; the API cannot tell which): FAIL when the API is required
+    for the requested operation, otherwise UNVERIFIED. 404, 5xx and network errors cannot be judged: UNVERIFIED."""
     url=base.rstrip("/")+path
-    headers={"Authorization":f"Token {key}","Accept":"application/json","Content-Type":"application/json"}
+    headers={"Authorization":f"{scheme} {key}","Accept":"application/json","Content-Type":"application/json"}
     try:
         r=requests.request(method,url,headers=headers,json=json_body,params=params,timeout=timeout,allow_redirects=False)
-        if 300<=r.status_code<400: return False, f"HTTP {r.status_code}: redirect refused (the API key is never sent to another host)"
-        # 403 means access denied (role, tenant scope or entitlement) - it is not proof that a licence is missing.
-        if r.status_code==401: return False, "HTTP 401: API key rejected (authentication failed)"
-        if r.status_code==403: return False, "HTTP 403: access denied - the key's role, tenant access or entitlement does not allow this API"
-        if r.status_code==404: return False, "HTTP 404: API not available for this tenant/path"
-        if r.status_code>=500: return False, f"HTTP {r.status_code}: service unavailable - retry later"
-        if not r.ok: return False, f"HTTP {r.status_code}: unexpected response"
-        return True, "Available"
-    except requests.RequestException as e:
-        return False, f"Connectivity/API error: {e}"
+    except requests.exceptions.SSLError: return "fail","TLS certificate verification failed",None
+    except requests.RequestException as e: return "unverified",f"not reachable: {type(e).__name__}",None
+    c=r.status_code
+    if 300<=c<400: return "fail",f"HTTP {c}: redirect refused (the API key is never sent to another host)",c
+    if c==401: return "fail","HTTP 401: API key rejected",c
+    if c==403: return ("fail" if required else "unverified"),"HTTP 403: access denied (the key's role or tenant entitlement does not allow this API; not proof of a missing licence)",c
+    if c==404: return "unverified","HTTP 404: API not available at this portal",c
+    if c>=500: return "unverified",f"HTTP {c}: service unavailable, retry later",c
+    if not r.ok: return "unverified",f"HTTP {c}: unexpected response",c
+    return "pass",f"API access confirmed (HTTP {c})",c
+
+def _portal_transport(base):
+    """Separate DNS and HTTPS/TLS results for the portal host, without sending the API key."""
+    host=urlparse(base).hostname
+    try:
+        addrs=sorted({a[4][0] for a in socket.getaddrinfo(host,443,proto=socket.IPPROTO_TCP)})
+        dns=("pass",f"{host} resolves to {', '.join(addrs[:3])}")
+    except OSError as e:
+        return [("Portal DNS resolution","fail",f"{host} does not resolve ({e})"),("Portal HTTPS and TLS","unverified","not checked: DNS failed")]
+    try:
+        r=requests.get(base.rstrip("/")+"/",timeout=8,allow_redirects=False)
+        tls=("pass",f"TLS certificate verified; HTTPS answered (HTTP {r.status_code})")
+    except requests.exceptions.SSLError: tls=("fail","TLS certificate verification failed")
+    except requests.RequestException as e: tls=("fail",f"HTTPS connection failed: {type(e).__name__}")
+    return [("Portal DNS resolution",)+dns,("Portal HTTPS and TLS",)+tls]
+
+def _controller_capacity():
+    """Disk and memory of this controller as seen from the runtime (mandatory minimums), plus load as information."""
+    out=[]
+    try:
+        free=shutil.disk_usage(WORKSPACE).free
+        out.append(("Controller disk","pass" if free>=512*2**20 else "fail",f"{free/2**30:.1f} GiB free for the workspace (minimum 0.5 GiB)"))
+    except OSError as e: out.append(("Controller disk","unverified",f"not readable: {e}"))
+    try:
+        mem={l.split(":")[0]:int(l.split()[1]) for l in open("/proc/meminfo") if ":" in l}
+        avail=mem.get("MemAvailable",0)*1024
+        out.append(("Controller memory","pass" if avail>=256*2**20 else "fail",f"{avail/2**30:.1f} GiB available (minimum 0.25 GiB)"))
+    except (OSError,ValueError): out.append(("Controller memory","unverified","/proc/meminfo not readable"))
+    return out
 
 def _live_tunnels(st, vpns):
     """Live AWS view of each selected tunnel, matched by the recorded outside IP (same rule as the engine)."""
@@ -145,7 +182,9 @@ def _reconcile_state(st, cfg, key):
     inf=cfg.get("infoblox",{})
     csp_ok=False; csp_detail="Not verified"
     try:
-        saved=(st.get("portal_url") or REALMS["us"]).rstrip("/"); base=portal(inf)
+        if not st.get("portal_url"):
+            raise RuntimeError(f"UNKNOWN REALM: this record predates realm metadata; verify it with demo migrate-realm --deployment-id {depid}")
+        saved=st["portal_url"].rstrip("/"); base=portal(inf)
         if saved!=base: raise RuntimeError(f"deployment was created against {saved} but this workspace now uses {base}")
         r=requests.get(base+"/api/universalinfra/v1/endpoints/",headers={"Authorization":f"{inf.get('auth_scheme','Token')} {key}","Accept":"application/json"},timeout=12,allow_redirects=False)
         if r.ok:
@@ -185,59 +224,76 @@ def _status_view(local, authed):
     return {"visible":visible,"reconciliation":rec,"ready_verified":ready_verified,"status_source":source,
             "verified_at":(_readiness or {}).get("checked_at") if source=="live" else None,"live":live if source=="live" else None}
 
+def _doctor_checks(cp_out, returncode):
+    """Engine prerequisite results from the 'DOCTOR-JSON' line; one failing card if the engine gave none."""
+    for line in reversed(cp_out.splitlines()):
+        if line.startswith("DOCTOR-JSON "):
+            try: return [x for x in json.loads(line[12:]).get("checks",[]) if not x.get("name","").startswith("Infoblox API")]
+            except ValueError: break
+    tail=cp_out.strip()[-500:] or "no output"
+    return [{"name":"AWS deployment access","state":"pass" if returncode==0 else "fail","detail":tail,"scope":"deployment"}]
+
 def run_readiness():
     global _readiness
-    checks=[]; cfg=_config(); key=_session_api_key or os.environ.get("INFOBLOX_API_KEY")
-    try:
-        secure_workspace(create=True); checks.append(_check("Controller workspace","deployment",True,f"Isolated workspace for {identity()}"))
-    except Exception as e:
-        checks.append(_check("Controller workspace","deployment",False,str(e),"Use SSM Run As / a unique Linux user and correct workspace ownership"))
-    if not key:
-        checks.append(_check("Infoblox authentication","deployment",False,"API credential missing","Enter the API key for this web session"))
-        _readiness={"checked_at":time.time(),"deployment_ready":False,"traffic_ready":False,"traffic_verified":False,"checks":checks,"reconciliation":{"state":"unverified","verified":False,"detail":"Credential required"}}
+    checks=[]; cfg=_config(); key=_session_api_key or os.environ.get("INFOBLOX_API_KEY"); svc=(cfg or {}).get("services") or {}
+    add=lambda *a,**k: checks.append(_check(*a,**k))
+    def done(dep_ok=False,traffic_verified=False,rec=None):
+        global _readiness
+        _readiness={"checked_at":time.time(),"deployment_ready":dep_ok,"traffic_ready":dep_ok and traffic_verified,"traffic_verified":traffic_verified,
+                    "checks":checks,"reconciliation":rec or {"state":"unverified","verified":False,"detail":"Credential required"}}
         return _readiness
+    try:
+        secure_workspace(create=True); add("Controller workspace","deployment","pass",f"Isolated workspace for {identity()}")
+    except Exception as e:
+        add("Controller workspace","deployment","fail",str(e),"Use SSM Run As / a unique Linux user and correct workspace ownership")
+    for name,state,detail in _controller_capacity(): add(name,"deployment",state,detail,"Free disk or memory on the controller, or ask the administrator")
+    if not key:
+        add("Infoblox authentication","deployment","fail","API credential missing","Enter the API key for this web session")
+        return done()
     pv=_portal_view(cfg); base=pv["url"]
     if pv["error"]:
-        checks.append(_check("Infoblox portal","deployment",False,pv["error"],"Fix the realm in step 3 (or restore the workspace's original portal setting)"))
-        _readiness={"checked_at":time.time(),"deployment_ready":False,"traffic_ready":False,"traffic_verified":False,"checks":checks,"reconciliation":{"state":"unverified","verified":False,"detail":"Portal configuration invalid"}}
-        return _readiness
-    checks.append(_check("Infoblox portal","deployment",True,f"{pv['label']} · {base}"+(" (pinned by installer)" if pv["pinned"] else "")))
-    probes=[
-      ("NIOS-XaaS","deployment","GET","/api/universalinfra/v1/endpoints/",None,None),
-      ("Threat Defense","deployment","GET","/api/atcfw/v1/security_policies",None,{"_fields":"id,name,is_default"}),
-      ("DNS","deployment","GET","/api/ddi/v1/dns/view",None,{"_limit":1}),
-      ("DHCP / IPAM","deployment","GET","/api/ddi/v1/ipam/ip_space",None,{"_limit":1}),
-      ("Asset Insights","traffic","POST","/api/v1/assets/search",{"page_size":1,"sync":{"mode":"FULL"}},None),
-      ("TIDE","traffic","GET","/tide/api/data/threats/state",None,{"type":"host","rlimit":1,"data_format":"json"}),
-    ]
-    auth_ok,auth_detail=_probe("GET",base,"/api/universalinfra/v1/endpoints/",key)
-    checks.append(_check("Infoblox authentication","deployment",auth_ok,"Authenticated" if auth_ok else auth_detail,"Verify the API key and tenant access"))
+        add("Infoblox portal","deployment","fail",pv["error"],"Fix the realm in step 3 (or restore the workspace's original portal setting)")
+        return done(rec={"state":"unverified","verified":False,"detail":"Portal configuration invalid"})
+    add("Infoblox portal","deployment","pass",f"{pv['label']} · {base}"+(" (pinned by installer)" if pv["pinned"] else ""))
+    for name,state,detail in _portal_transport(base): add(name,"deployment",state,detail,"Check the controller's DNS, proxy and outbound HTTPS access")
+    scheme=(cfg.get("infoblox") or {}).get("auth_scheme","Token")
+    st,detail,code=_probe("GET",base,"/api/universalinfra/v1/endpoints/",key,scheme=scheme)
+    auth_ok=st=="pass" or code==403
+    add("Infoblox authentication","deployment","pass" if auth_ok else st,"Authenticated" if auth_ok else detail,"Verify the API key belongs to this realm's tenant")
     if auth_ok:
-        for name,scope,method,path,body,params in probes:
-            ok,detail=_probe(method,base,path,key,json_body=body,params=params)
-            checks.append(_check(name,scope,ok,detail,f"Verify {name} entitlement/API access for this tenant"))
+        add("NIOS-XaaS API access","deployment",st,detail,"The key needs access to Universal Infrastructure (NIOS-XaaS)")
+        add("Licences and entitlements","deployment","unverified",
+            "Not verifiable: no verified licensing API is used. API access is shown separately; a missing NIOS-XaaS entitlement surfaces as an error when the service is created.")
+        probes=[("DNS API access","dns_enabled","GET","/api/ddi/v1/dns/view",None,{"_limit":1}),
+                ("DHCP / IPAM API access","dhcp_enabled","GET","/api/ddi/v1/ipam/ip_space",None,{"_limit":1}),
+                ("Asset Insights API access",None,"POST","/api/v1/assets/search",{"page_size":1,"sync":{"mode":"FULL"}},None),
+                ("TIDE API access",None,"GET","/tide/api/data/threats/state",None,{"type":"host","rlimit":1,"data_format":"json"})]
+        for name,flag,method,path,body,params in probes:
+            if flag and not svc.get(flag,True):
+                add(name,"info","skipped",f"{name.split(' API')[0]} is disabled in step 3"); continue
+            pst,pdetail,_=_probe(method,base,path,key,json_body=body,params=params,required=False,scheme=scheme)
+            add(name,"traffic",pst,pdetail,"Needed for demo traffic; ask the tenant administrator for access")
     else:
-        for name,scope,*_ in probes: checks.append(_check(name,scope,None,"Not checked because authentication failed","Validate Infoblox authentication first"))
-    # Raw-socket / UDP 67 helpers (no packets sent). Traffic scope: a gap here does not block deployment.
+        add("NIOS-XaaS API access","deployment","unverified","Not checked because authentication failed")
     try:
         import traffic_helpers
         h_ok,h_detail=traffic_helpers.check()
     except Exception as e:
         h_ok,h_detail=False,f"helper check failed: {e}"
-    checks.append(_check("Traffic helpers","traffic",h_ok,"Available: "+h_detail if h_ok else h_detail,
-                         "Rebuild the demo image and recreate the runtime with --cap-add NET_RAW --cap-add NET_BIND_SERVICE"))
-    # AWS/control-plane probe remains read-only/validation oriented through the existing doctor path.
-    control_ok=False; detail="Not tested"
+    add("Traffic helpers","traffic","pass" if h_ok else "fail","Available: "+h_detail if h_ok else h_detail,
+        "Rebuild the demo image and recreate the runtime with --cap-add NET_RAW --cap-add NET_BIND_SERVICE")
+    # AWS and Threat Defense prerequisites come from the engine's doctor, one card each (read-only, EC2 dry runs only).
     try:
-        cp=subprocess.run([sys.executable,"-c","import sys; from demo_launcher import main; sys.exit(main())","readiness"],cwd=str(WORKSPACE),env=_env(),capture_output=True,text=True,timeout=45)
-        detail=(cp.stdout+"\n"+cp.stderr).strip()[-700:] or "Control-plane probe completed"; control_ok=cp.returncode==0
-    except subprocess.TimeoutExpired: detail="AWS/control-plane probe timed out"
-    checks.append(_check("AWS deployment access","deployment",control_ok,"Available" if control_ok else detail,"Verify controller IAM role and AWS connectivity"))
-    dep_ok=all(c.get("ok") is True for c in checks if c["scope"]=="deployment")
-    traffic_verified=all(c.get("ok") is True for c in checks if c["scope"]=="traffic")
-    rec=_reconcile_state(_active_state(),cfg,key) if auth_ok else {"state":"unverified","verified":False,"detail":"Credential required"}
-    _readiness={"checked_at":time.time(),"deployment_ready":dep_ok,"traffic_ready":dep_ok and traffic_verified,"traffic_verified":traffic_verified,"checks":checks,"reconciliation":rec}
-    return _readiness
+        cp=subprocess.run([sys.executable,"-c","import sys; from demo_launcher import main; sys.exit(main())","readiness"],cwd=str(WORKSPACE),env=_env(),capture_output=True,text=True,timeout=90)
+        for x in _doctor_checks(cp.stdout+"\n"+cp.stderr,cp.returncode):
+            add(x["name"],x.get("scope","deployment"),x["state"],x["detail"],"Ask the controller administrator" if x["name"].startswith(("Shared","EC2","VPN","AWS","Free")) else "")
+    except subprocess.TimeoutExpired:
+        add("AWS deployment access","deployment","unverified","AWS prerequisite checks timed out")
+    # Only a FAIL blocks deployment; UNVERIFIED is shown but does not block.
+    dep_ok=auth_ok and not any(c["state"]=="fail" for c in checks if c["scope"]=="deployment")
+    traffic_verified=all(c["state"] in ("pass","skipped") for c in checks if c["scope"]=="traffic")
+    rec=_reconcile_state(_active_state(),cfg,key) if auth_ok else None
+    return done(dep_ok,traffic_verified,rec)
 
 def start_job(action, args=None, *, label=None, kind=None):
     global _current
@@ -676,7 +732,7 @@ class H(BaseHTTPRequestHandler):
                     # Backend-authoritative gate: never trust a previous browser readiness result.
                     gate=run_readiness()
                     if not gate.get("deployment_ready"):
-                        blockers=[c for c in gate.get("checks",[]) if c.get("scope")=="deployment" and c.get("ok") is not True]
+                        blockers=[c for c in gate.get("checks",[]) if c.get("scope")=="deployment" and c.get("state")=="fail"]
                         return self._json({"error":"Deployment blocked by backend prerequisite check","blockers":blockers},412)
                     rec=gate.get("reconciliation") or {}
                     if body.get("new") and rec.get("state") in {"verified","partial"}:

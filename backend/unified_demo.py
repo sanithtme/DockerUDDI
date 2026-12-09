@@ -181,6 +181,7 @@ def main() -> int:
     p = sub.add_parser("deploy"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--new", action="store_true"); p.add_argument("--deployment-id")
     p = sub.add_parser("status"); p.add_argument("--deployment-id")
     p = sub.add_parser("cleanup"); p.add_argument("--deployment-id")
+    p = sub.add_parser("migrate-realm"); p.add_argument("--deployment-id", required=True)
     p = sub.add_parser("configure-telemetry"); p.add_argument("--deployment-id")
     p = sub.add_parser("prepare"); p.add_argument("--deployment-id")
     p = sub.add_parser("traffic"); p.add_argument("--deployment-id"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--skip-dhcp", action="store_true")
@@ -201,6 +202,7 @@ def main() -> int:
         return rc
     if a.cmd == "status": return deploy_cmd(config, ["status"] + (["--deployment-id", a.deployment_id] if a.deployment_id else []))
     if a.cmd == "cleanup": return deploy_cmd(config, ["cleanup"] + (["--deployment-id", a.deployment_id] if a.deployment_id else []))
+    if a.cmd == "migrate-realm": return deploy_cmd(config, ["migrate-realm", "--deployment-id", a.deployment_id])
 
     generated = write_telemetry_config(config, getattr(a, "deployment_id", None))
     if a.cmd == "configure-telemetry": return 0

@@ -3,7 +3,9 @@
 (function () {
   'use strict';
   const qs = new URLSearchParams(location.search);
-  const SC = qs.get('scenario') || 'ready';
+  // Scenario: ?scenario=… when opened as a local file; remembered in this tab when hosted where query strings are dropped.
+  let stored = null; try { stored = sessionStorage.getItem('ib.preview.scenario'); } catch { /* storage unavailable */ }
+  const SC = qs.get('scenario') || stored || 'ready';
   const now = () => Date.now() / 1000;
   const DEP = 'demo-20261204-101500-a1b2c3';
   const iso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
@@ -44,13 +46,22 @@
     return d;
   }
   const checks = () => [
-    ['Controller workspace', 'deployment', true, 'Isolated workspace for sanith'], ['Infoblox portal', 'deployment', true, 'EU · https://csp.eu.infoblox.com (pinned by installer)'], ['Infoblox authentication', 'deployment', true, 'Authenticated'],
-    ['NIOS-XaaS', 'deployment', true, 'Available'], ['Threat Defense', 'deployment', true, 'Available'], ['DNS', 'deployment', true, 'Available'],
-    ['DHCP / IPAM', 'deployment', true, 'Available'], ['Asset Insights', 'traffic', true, 'Available'],
-    ['TIDE', 'traffic', false, "HTTP 403: access denied - the key's role, tenant access or entitlement does not allow this API"],
-    ['Traffic helpers', 'traffic', true, 'Available: dras (DHCP) ok; ibdemo-dnssend (DNS spoof) ok'],
-    ['AWS deployment access', 'deployment', true, 'Available'],
-  ].map(([name, scope, ok, detail]) => ({ name, scope, ok, detail, action: `Verify ${name} entitlement/API access for this tenant` }));
+    // Mirrors the backend's readiness: pass / fail / unverified / skipped. Only a fail would block deployment.
+    ['Controller workspace', 'deployment', 'pass', 'Isolated workspace for sanith'], ['Controller disk', 'deployment', 'pass', '18.4 GiB free for the workspace (minimum 0.5 GiB)'],
+    ['Controller memory', 'deployment', 'pass', '2.9 GiB available (minimum 0.25 GiB)'], ['Infoblox portal', 'deployment', 'pass', 'EU · https://csp.eu.infoblox.com (pinned by installer)'],
+    ['Portal DNS resolution', 'deployment', 'pass', 'csp.eu.infoblox.com resolves to 203.0.113.20'], ['Portal HTTPS and TLS', 'deployment', 'pass', 'TLS certificate verified; HTTPS answered (HTTP 200)'],
+    ['Infoblox authentication', 'deployment', 'pass', 'Authenticated'], ['NIOS-XaaS API access', 'deployment', 'pass', 'API access confirmed (HTTP 200)'],
+    ['Licences and entitlements', 'deployment', 'unverified', 'Not verifiable: no verified licensing API is used. API access is shown separately; a missing NIOS-XaaS entitlement surfaces as an error when the service is created.'],
+    ['DNS API access', 'traffic', 'pass', 'API access confirmed (HTTP 200)'], ['DHCP / IPAM API access', 'traffic', 'pass', 'API access confirmed (HTTP 200)'],
+    ['Asset Insights API access', 'traffic', 'pass', 'API access confirmed (HTTP 200)'],
+    ['TIDE API access', 'traffic', 'unverified', "HTTP 403: access denied (the key's role or tenant entitlement does not allow this API; not proof of a missing licence)"],
+    ['Traffic helpers', 'traffic', 'pass', 'Available: dras (DHCP) ok; ibdemo-dnssend (DNS spoof) ok'],
+    ['Threat Defense security policy', 'deployment', 'pass', 'policy found'], ['AWS identity', 'deployment', 'pass', 'account 123456789012 in eu-north-1'],
+    ['Shared VPC, subnet and route table', 'deployment', 'pass', 'vpc-0abc · subnet-0def · rtb-0123'], ['Shared VGW attached to the VPC', 'deployment', 'pass', 'vgw-0456'],
+    ['Free service networks and tunnel ranges', 'deployment', 'pass', '251 free /24 service network(s), 112 free tunnel pair(s) (shared by every realm; not reserved until deploy)'],
+    ['EC2 permissions (dry run)', 'deployment', 'pass', 'CreateCustomerGateway: permitted; CreateSecurityGroup: permitted'],
+    ['VPN and customer gateway quotas', 'deployment', 'unverified', 'quotas not readable (AccessDeniedException); grant servicequotas:ListServiceQuotas to check'],
+  ].map(([name, scope, state, detail]) => ({ name, scope, state, ok: state === 'pass' ? true : state === 'fail' ? false : null, detail, action: '' }));
   const readiness = () => ({ checked_at: now(), deployment_ready: true, traffic_ready: false, traffic_verified: false, checks: checks(),
     reconciliation: M.dep ? { state: 'verified', verified: true, detail: '2/2 recorded VPN connections found; Owned CSP endpoint found' } : { state: 'none', verified: true, detail: 'No local active deployment record' } });
 
@@ -267,7 +278,11 @@
     const bar = document.createElement('div');
     bar.className = 'preview-bar';
     const items = [['ready', 'Demo ready'], ['deploying', 'Deploy from scratch'], ['plan', 'Saved plan'], ['cleanup', 'Cleanup pending'], ['portal', 'Portal install']];
-    bar.innerHTML = '<b>PREVIEW · sample data</b><span>Pick a scenario. Buttons work against a fake backend.</span>' + items.map(([k, l]) => `<a href="?scenario=${k}" class="${k === SC ? 'on' : ''}">${l}</a>`).join('');
+    bar.innerHTML = '<b>PREVIEW · sample data</b><span>Pick a scenario. Buttons work against a fake backend.</span>' + items.map(([k, l]) => `<a href="?scenario=${k}" data-sc="${k}" class="${k === SC ? 'on' : ''}">${l}</a>`).join('');
+    bar.addEventListener('click', e => {
+      const a = e.target.closest('[data-sc]'); if (!a) return;
+      try { sessionStorage.setItem('ib.preview.scenario', a.dataset.sc); e.preventDefault(); location.hash = ''; location.reload(); } catch { /* fall back to the ?scenario= link */ }
+    });
     document.body.appendChild(bar);
   });
 })();

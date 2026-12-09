@@ -9,7 +9,7 @@ from demo_identity import identity, secure_workspace, secure_file
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE = Path(os.environ.get("INFOBLOX_DEMO_WORKSPACE", str(Path.home() / ".infoblox-demo"))).expanduser().resolve()
-DEPLOY_COMMANDS = {"readiness", "doctor", "deploy", "status", "cleanup", "configure-telemetry", "traffic", "telemetry"}
+DEPLOY_COMMANDS = {"readiness", "doctor", "deploy", "status", "cleanup", "migrate-realm", "configure-telemetry", "traffic", "telemetry"}
 WEB_PID = WORKSPACE / "web-server.pid"
 WEB_LOG = WORKSPACE / "logs" / "web-server.log"
 
