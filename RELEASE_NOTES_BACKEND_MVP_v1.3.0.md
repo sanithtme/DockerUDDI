@@ -95,6 +95,25 @@ New in 1.3.0:
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
 - **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend (only the headless run above), concurrent runtimes, the image on the Amazon Linux controller.
 
+## CSP and AWS reconciliation safety (architecture review, batch 3)
+
+Fixes blockers B6 and B7, plus the client and VPN reuse defects.
+
+- **Paged CSP listing** (`CSP.list_all`): endpoint and access-location lists are read with `_limit`/`_offset` (page size 1000). A list counts as complete only when the last page is short and no page repeats.
+  - When the deployment's endpoint is absent and the list can't be proven complete, deploy refuses instead of creating a second universal service.
+  - If the API rejects the paging parameters (HTTP 400), discovery falls back to the previous single GET with a warning.
+  - Cleanup's "verified absent" (`strict=True`) needs a list proven complete by paging, so neither the fallback nor a single-object `result` response can record a service as gone.
+  - **Unverified:** whether the `universalinfra` APIs honour `_limit`/`_offset`; this needs a read-only check against a Stage tenant.
+- **CREATE recorded immediately.** `csp_create_posted_at`, and the endpoint ID when already listed, are checkpointed right after the CREATE POST, before the provisioning wait of up to 15 minutes. A run interrupted in that window now resumes as "created", waiting for the service or refusing to recreate it, and never POSTs again.
+- **UPDATE keeps ownership.** The universal service keeps its `managed-by` and `deployment-id` tags (previously sent as `{}`) plus any other tags it had. The endpoint keeps its tags. The service keeps its current name when the API reports it, so it is never renamed silently.
+- **Retry-safe demo client.**
+  - The security group is reused when it already exists for this deployment, and is created with its tags in the same call. A same-named group that isn't ours blocks.
+  - A stopped or stopping client of this deployment is started, not duplicated. Two tagged clients block.
+  - The example controller IAM policy now lists `ec2:StartInstances`. The deployed role needs it too.
+- **CIDR check on every VPN reuse path.** The customer-gateway/VGW fallback lookup and the `InvalidCidr.InUse` rediscovery now apply the same CGW, VGW and inside-CIDR verification as the primary path.
+- **No reviving cleaned deployments.** A leftover saved plan whose deployment is `cleaned` or `aws-cleaned` is refused. A dry run of an existing deployment no longer writes a saved plan.
+- **Tests:** `CspSafety` (6) and `AwsReconcile` (6) in `tests/test_deployment_lifecycle.py`. Full offline suite: 389 passed. Image rebuilt and smoke-tested.
+
 ## Status truth (architecture review, batch 2)
 
 Fixes blocker B5: the GUI could show "Demo ready" for a deployment that wasn't working.

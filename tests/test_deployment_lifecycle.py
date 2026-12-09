@@ -163,7 +163,8 @@ class Discovery(ToolCase):
             f.csp.discover(allow_partial=True)
         ep, complete = f.csp.owned_endpoint()
         self.assertIsNone(ep)
-        self.assertFalse(complete, "a single-object response cannot prove absence")
+        self.assertTrue(complete, "discovery accepts a single-object response as the whole list")
+        self.assertFalse(f.csp.owned_endpoint(strict=True)[1], "cleanup never treats a single-object response as proof of absence")
         f2 = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints/": {"results": [self.ep("demo-x")]}})
         self.assertEqual(f2.csp.owned_endpoint(), (None, True))
 
@@ -414,6 +415,151 @@ class Telemetry(ToolCase):
         self.assertEqual(tel[0]["status"], "DOWN")
 
 
+class CspSafety(ToolCase):
+    """Paging, CREATE recorded before the provisioning wait, ownership tags kept on UPDATE (no network calls)."""
+    DEP = "demo-20261209-090000-c0ffee"
+
+    def csp(self, pages=None, status400=False):
+        c = self.t.CSP({"realm": "stage", "base_url": "https://stage.csp.infoblox.com"}, self.DEP)
+        c.calls, c.posts = [], []
+        def get(path):
+            c.calls.append(path)
+            if "_limit=" in path and status400: raise self.t.CSPHTTPError("GET", path, 400, "bad param")
+            off = int(path.split("_offset=")[1]) if "_offset=" in path else 0
+            return pages(off) if callable(pages) else pages
+        c.get = get; c.post = lambda p, x: c.posts.append(x) or {}
+        return c
+
+    def eps(self, n, start=0):
+        return [{"id": f"ep-{i}", "name": f"Infoblox-Sales-demo-other-{i}-Endpoint"} for i in range(start, start + n)]
+
+    def test_list_pages_until_a_short_page(self):
+        with mock.patch.object(self.t.CSP, "PAGE", 2):
+            c = self.csp(lambda off: {"results": self.eps(2, off) if off < 4 else self.eps(1, off)})
+            items, complete = c.list_all("/api/universalinfra/v1/endpoints/")
+        self.assertEqual((len(items), complete), (5, True))
+        self.assertEqual([p.split("?")[1] for p in c.calls], ["_limit=2&_offset=0", "_limit=2&_offset=2", "_limit=2&_offset=4"])
+
+    def test_ignored_offset_cannot_prove_completeness(self):
+        with mock.patch.object(self.t.CSP, "PAGE", 2):
+            c = self.csp(lambda off: {"results": self.eps(2)})           # same page every time
+            items, complete = c.list_all("/api/universalinfra/v1/endpoints/")
+            self.assertEqual((len(items), complete), (2, False))
+            with self.assertRaisesRegex(RuntimeError, "absence cannot be proven"):
+                c.discover()
+            with self.assertRaisesRegex(RuntimeError, "absence cannot be proven"):
+                c.ensure("eu-north-1", {"tunnel_inside_cidrs": ["169.254.21.0/30", "169.254.22.0/30"]}, ["k1", "k2"],
+                         {"dns": "10.20.9.3", "neighbours": ["10.20.9.4", "10.20.9.5"]})
+            self.assertEqual(c.posts, [], "no CREATE when absence is unprovable")
+
+    def test_paging_rejected_falls_back_but_never_proves_absence_for_cleanup(self):
+        c = self.csp({"results": self.eps(3)}, status400=True)
+        self.assertEqual(c.list_all("/api/universalinfra/v1/endpoints/")[1], True)
+        self.assertEqual(c.list_all("/api/universalinfra/v1/endpoints/", strict=True)[1], False)
+
+    def test_create_is_recorded_before_the_provisioning_wait(self):
+        seen = []
+        c = self.csp({"results": []})
+        c.cfg = {**c.cfg, "service_location": "AWS US East (N. Virginia)", "provision_timeout_seconds": 0}
+        with self.assertRaisesRegex(RuntimeError, "Timed out"):
+            c.ensure("eu-north-1", {"tunnel_inside_cidrs": ["169.254.21.0/30", "169.254.22.0/30"]}, ["k1", "k2"],
+                     {"dns": "10.20.9.3", "neighbours": ["10.20.9.4", "10.20.9.5"]}, on_created=seen.append)
+        self.assertEqual(len(c.posts), 1); self.assertEqual(seen, [None])
+
+    def test_resume_after_recorded_create_never_creates_again(self):
+        Path("config.yaml").write_text("platform: {aws_region: eu-north-1}\ninfoblox: {realm: stage, service_location: X}\nvpn: {}\nservices: {}\n")
+        self.state(self.DEP, "planned", portal_url="https://stage.csp.infoblox.com", csp_create_posted_at="2026-12-09T09:00:00Z",
+                   service_network={"cidr": "10.20.9.0/24", "dns": "10.20.9.3", "neighbours": []}, tunnel_inside_cidrs=["169.254.40.0/30", "169.254.41.0/30"])
+        p = object.__new__(self.t.Platform)
+        p.shared = lambda dry=False: {"vpc_id": "vpc-1", "subnet_id": "s-1", "route_table_ids": ["rtb-1"]}
+        self.t.Platform = lambda cfg, vpn: p
+        fake = types.SimpleNamespace(discover=lambda **kw: (_ for _ in ()).throw(self.t.Missing()),
+                                     ensure=lambda *a, **kw: self.fail("must not create again"))
+        self.t.CSP = lambda *a, **kw: fake
+        with self.assertRaisesRegex(RuntimeError, "recorded its NIOS-XaaS endpoint .* as created"):
+            self.t.deploy(args())
+
+    def test_update_keeps_ownership_tags_and_service_name(self):
+        c = self.csp({"results": [{"id": 1, "is_default": True}]})
+        phys = lambda path, bid: [{"path": path, "credential_id": f"c-{path}", "bgp_configs": [{"id": bid, "asn": "64512"}]}]
+        al = {"id": "al/1", "name": "site", "cloud_type": "AWS", "cloud_region": "eu-north-1",
+              "tunnel_configs": [{"id": "t-pri", "name": "Pri", "physical_tunnels": phys("primary", "b1")},
+                                 {"id": "t-sec", "name": "Sec", "physical_tunnels": phys("secondary", "b2")}]}
+        ep = {"id": "ep/1", "universal_service_id": "us/1", "name": self.t.ownership_name(self.DEP), "tags": {"team": "tme"},
+              "universal_service": {"name": f"Infoblox-Sales-{self.DEP}", "tags": {"cost-center": "x"}}}
+        c.update(ep, al, ["1.1.1.1", "2.2.2.2"], {"dns_enabled": True, "dhcp_enabled": False, "threat_defense_enabled": False})
+        us, e = c.posts[0]["universal_service"], c.posts[0]["endpoints"]["update"][0]
+        self.assertEqual(us["tags"], {"cost-center": "x", "managed-by": self.t.MANAGED, "deployment-id": self.DEP})
+        self.assertEqual(us["name"], f"Infoblox-Sales-{self.DEP}")
+        self.assertEqual(e["tags"], {"team": "tme"})
+
+
+class AwsReconcile(ToolCase):
+    """Demo client and VPN reuse never adopt or duplicate the wrong resource (no AWS calls)."""
+    DEP = "demo-c-1"
+
+    def aws(self, **ec2):
+        return self.t.AWS(types.SimpleNamespace(ec2=types.SimpleNamespace(**ec2), region="eu-north-1", cfg={}), {}, {"vpc_id": "vpc-1", "subnet_id": "s-1"})
+
+    def own(self, **kw):
+        return {"Tags": [{"Key": "ManagedBy", "Value": self.t.MANAGED}, {"Key": "DeploymentId", "Value": self.DEP}], **kw}
+
+    def test_retry_reuses_the_deployments_security_group(self):
+        a = self.aws(describe_security_groups=lambda **kw: {"SecurityGroups": [self.own(GroupId="sg-1")]},
+                     create_security_group=lambda **kw: self.fail("must not create a duplicate group"))
+        self.assertEqual(a.client_sg(self.DEP), "sg-1")
+
+    def test_foreign_group_with_the_same_name_blocks(self):
+        a = self.aws(describe_security_groups=lambda **kw: {"SecurityGroups": [{"GroupId": "sg-x", "Tags": []}]})
+        with self.assertRaisesRegex(RuntimeError, "not tagged for this deployment"):
+            a.client_sg(self.DEP)
+
+    def test_new_group_is_tagged_at_creation(self):
+        made = {}
+        a = self.aws(describe_security_groups=lambda **kw: {"SecurityGroups": []},
+                     create_security_group=lambda **kw: made.update(kw) or {"GroupId": "sg-new"})
+        self.assertEqual(a.client_sg(self.DEP), "sg-new")
+        tags = {t["Key"]: t["Value"] for t in made["TagSpecifications"][0]["Tags"]}
+        self.assertEqual((tags["DeploymentId"], tags["ManagedBy"]), (self.DEP, self.t.MANAGED))
+
+    def test_stopped_client_is_started_not_duplicated_and_two_clients_block(self):
+        started = []
+        inst = lambda iid, state: {"InstanceId": iid, "State": {"Name": state}}
+        a = self.aws(describe_instances=lambda **kw: {"Reservations": [{"Instances": [inst("i-1", "stopped")]}]},
+                     start_instances=lambda **kw: started.append(kw["InstanceIds"]))
+        self.assertEqual(a.client(self.DEP, "10.20.9.3"), "i-1"); self.assertEqual(started, [["i-1"]])
+        two = self.aws(describe_instances=lambda **kw: {"Reservations": [{"Instances": [inst("i-1", "running"), inst("i-2", "running")]}]})
+        with self.assertRaisesRegex(RuntimeError, "2 demo clients"):
+            two.client(self.DEP, "10.20.9.3")
+
+    def test_every_vpn_reuse_path_checks_the_cidr(self):
+        wrong = {"VpnConnectionId": "vpn-w", "State": "available", "CustomerGatewayId": "cgw-1", "VpnGatewayId": "vgw-1",
+                 "Tags": [{"Key": "ManagedBy", "Value": self.t.MANAGED}, {"Key": "DeploymentId", "Value": self.DEP}],
+                 "Options": {"TunnelOptions": [{"TunnelInsideCidr": "169.254.50.0/30"}]}}
+        # Not found by tag (eventual consistency), then found by the CGW/VGW lookup with the wrong CIDR.
+        def describe(**kw):
+            f = kw.get("Filters", [{}])[0].get("Name")
+            return {"VpnConnections": [] if f == "tag:DeploymentId" else [wrong]}
+        a = self.aws(describe_vpn_connections=describe, create_vpn_connection=lambda **kw: self.fail("must not create"))
+        with self.assertRaisesRegex(RuntimeError, "RECONCILIATION BLOCKED.*customer gateway/VGW lookup"):
+            a.vpn("cgw-1", "vgw-1", "169.254.21.0/30", "k", self.DEP, 1)
+        # InvalidCidr.InUse, then the rediscovered same-named VPN carries a different CIDR.
+        named = {**wrong, "Tags": wrong["Tags"] + [{"Key": "Name", "Value": f"{self.DEP}-vpn1"}]}
+        calls = []
+        def describe2(**kw):
+            calls.append(1); f = kw.get("Filters", [{}])[0].get("Name")
+            return {"VpnConnections": [named] if (f == "tag:DeploymentId" and len(calls) > 2) else []}
+        b = self.aws(describe_vpn_connections=describe2, create_vpn_connection=lambda **kw: (_ for _ in ()).throw(aws_error("InvalidCidr.InUse")))
+        with self.assertRaisesRegex(RuntimeError, "RECONCILIATION BLOCKED.*InvalidCidr.InUse"):
+            b.vpn("cgw-1", "vgw-1", "169.254.21.0/30", "k", self.DEP, 1)
+
+    def test_leftover_plan_cannot_revive_a_cleaned_deployment(self):
+        self.state("demo-old", "cleaned")
+        self.t.PLAN.write_text(json.dumps({"deployment_id": "demo-old", "service_network": {"cidr": "10.20.9.0/24"}}))
+        with self.assertRaisesRegex(RuntimeError, "is cleaned; it cannot be executed again"):
+            self.t._select_deployment(args())
+
+
 class ReadyGate(ToolCase):
     """READY only after BGP, VPC routes to the service IP and a DNS answer from it (no AWS/CSP/network calls)."""
     VGW, SIP = "vgw-1", "10.20.7.3"
@@ -524,7 +670,7 @@ class Cleanup(ToolCase):
         Path("config.yaml").write_text("platform: {aws_region: eu-north-1}\ninfoblox: {service_location: X}\nvpn: {}\nservices: {}\n")
         self.t.Platform = lambda cfg, vpn: types.SimpleNamespace(ec2=ec2)
         self.t.cleanup_aws.__defaults__ = (0, 0)
-        self.t.CSP.owned_endpoint = lambda self_: csp_result
+        self.t.CSP.owned_endpoint = lambda self_, strict=False: csp_result
         self.t.CLEANUP_ENABLED = True   # these tests cover the verified-cleanup path kept for re-enabling
         return args(deployment_id=self.DEP)
 
@@ -555,7 +701,7 @@ class Cleanup(ToolCase):
         self.assertEqual((st["phase"], st["csp_cleanup"]), ("aws-cleaned", "manual-required"))
         self.assertTrue(self.t.kpath(self.DEP).exists())
         # Operator removes the CSP service in the portal, then the GUI re-runs cleanup: AWS is not touched again.
-        self.t.CSP.owned_endpoint = lambda self_: (None, True)
+        self.t.CSP.owned_endpoint = lambda self_, strict=False: (None, True)
         self.t.Platform = lambda cfg, vpn: self.fail("AWS must not be re-cleaned")
         self.t.cleanup(a)
         st = json.loads(self.t.spath(self.DEP).read_text())

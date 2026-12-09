@@ -130,15 +130,42 @@ class CSP:
             if isinstance(v,list): return [x for x in v if isinstance(x,dict)],True
             if isinstance(v,dict): return ([v] if v else []),(not v)
         return [],True
-    def owned_endpoint(self):
+    PAGE=1000
+    def list_all(self,path,strict=False):
+        """Every object of a CSP list API, paged with _limit/_offset. Returns (items, complete).
+
+        complete=True only when the last page is shorter than the page size and no page repeats, so absence of an
+        object can be proven. If the API rejects the paging parameters (HTTP 400) this falls back to one plain GET:
+        complete is then assumed (the pre-paging behaviour) unless strict=True, which cleanup uses so it never
+        records a service as verified absent from an unprovable list."""
+        out=[]; seen=set(); offset=0; sep='&' if '?' in path else '?'
+        for _ in range(100):
+            try: resp=self.get(f'{path}{sep}_limit={self.PAGE}&_offset={offset}')
+            except CSPHTTPError as e:
+                if e.status!=400 or offset: raise
+                items,complete=self.items(self.get(path))
+                print(f'WARNING: {path} does not accept paging parameters; completeness of the {len(items)} listed object(s) '
+                      'cannot be proven.',flush=True)
+                return items,(complete and not strict)
+            items,complete=self.items(resp)
+            # A single-object "result" response (an observed shape) lists one object. Discovery has always accepted it
+            # as the whole list; cleanup (strict) never treats it as proof that anything else is absent.
+            if not complete: return out+items,(not strict)
+            keys=[str(x.get('id') or json.dumps(x,sort_keys=True)) for x in items]
+            if any(k in seen for k in keys): return out,False      # the API ignored _offset: cannot prove completeness
+            seen.update(keys); out+=items
+            if len(items)<self.PAGE: return out,True
+            offset+=len(items)
+        return out,False
+    def owned_endpoint(self,strict=False):
         """Exactly the endpoint owned by this deployment (by name/tag), never 'the first one'."""
-        items,complete=self.items(self.get('/api/universalinfra/v1/endpoints/'))
+        items,complete=self.list_all('/api/universalinfra/v1/endpoints/',strict=strict)
         owned=[e for e in items if endpoint_owned_by(e,self.depid)]
         if len(owned)>1:
             raise RuntimeError(f'AMBIGUOUS CSP STATE: {len(owned)} endpoints claim deployment {self.depid}. No CSP modification was attempted.')
         return (owned[0] if owned else None),complete
     def owned_access_location(self,ep):
-        items,_=self.items(self.get('/api/universalinfra/v1/accesslocations'))
+        items,_=self.list_all('/api/universalinfra/v1/accesslocations')
         site=f'Infoblox-Sales-{safe(self.depid)}-SITE'; epid=_rid((ep or {}).get('id'))
         # Attached to the owned endpoint, or carrying this deployment's site name and not attached to any other endpoint.
         m=[a for a in items if (epid and _rid(a.get('endpoint_id'))==epid) or (a.get('name')==site and not a.get('endpoint_id'))]
@@ -146,7 +173,10 @@ class CSP:
             raise RuntimeError(f'AMBIGUOUS CSP STATE: {len(m)} access locations match deployment {self.depid}. No CSP modification was attempted.')
         return m[0] if m else None
     def discover(self,allow_partial=False):
-        ep,_=self.owned_endpoint()
+        ep,complete=self.owned_endpoint()
+        if not ep and not complete:
+            raise RuntimeError(f'CSP endpoint list for deployment {self.depid} could not be read completely, so its absence cannot be '
+                               'proven. No NIOS-XaaS service was created; retry later.')
         if not ep: raise Missing()
         al=self.owned_access_location(ep)
         if not al and not allow_partial: raise RuntimeError('NIOS-XaaS endpoint exists but Cloud VPN access location is not ready')
@@ -171,7 +201,7 @@ class CSP:
           {'name':'Sec','physical_tunnels':[{'path':'secondary','credential_id':'ref_c2','index':0,'access_ip':'1.2.3.4','bgp_configs':[{'asn':str(vpn.get('aws_bgp_asn',64512)),'hop_limit':2,'neighbour_ips':[neigh[1]]}]}]}]}],'update':[],'delete':[]},
         'endpoints':{'create':[{'id':'ref_ep','name':f'{name}-Endpoint','size':self.cfg.get('endpoint_size','S'),'service_location':self.cfg['service_location'],'service_ip':svc['dns'],'neighbour_ips':svc['neighbours'],'preferred_provider':'AWS','routing_type':'dynamic','routing_config':{'bgp_config':{'asn':str(vpn.get('customer_gateway_asn',65500)),'hold_down':90,'keep_alive':30}}}],'update':[]},
         'credentials':{'create':[{'id':'ref_c1','type':'psk','name':creds[0],'value':psks[0],'cred_data':{}},{'id':'ref_c2','type':'psk','name':creds[1],'value':psks[1],'cred_data':{}}],'update':[]},'locations':{'create':[],'update':[]}}
-    def ensure(self,region,vpn,psks,svc,dry=False):
+    def ensure(self,region,vpn,psks,svc,dry=False,on_created=None):
         # Always look for this deployment's own endpoint first (exact name/tag match; unrelated services are
         # ignored), also for a new deployment: a retried plan must never POST a second universal service.
         provisioning=False
@@ -195,6 +225,11 @@ class CSP:
                 suf=secrets.token_hex(3)
                 for c in x['credentials']['create']: c['name']+='-'+suf
                 self.post('/api/universalinfra/v1/consolidated/configure',x)
+            # Record the CREATE before the long provisioning wait: an interrupted run must resume as "created", never POST again.
+            if on_created:
+                try: ep0,_=self.owned_endpoint()
+                except Exception: ep0=None
+                on_created(ep0)
         deadline=time.time()+int(self.cfg.get('provision_timeout_seconds',900))
         while time.time()<deadline:
             try:
@@ -230,8 +265,12 @@ class CSP:
         if services.get('dns_enabled',True):caps.append({'type':'dns','profile_id':''})
         if services.get('dhcp_enabled',True):caps.append({'type':'dhcp','profile_id':''})
         if services.get('threat_defense_enabled',True):caps.append({'type':'dfp','profile_id':self.policy(services.get('security_policy'))})
-        e={k:ep[k] for k in ('name','size','service_location','service_ip','neighbour_ips','preferred_provider','routing_type','routing_config') if k in ep};e['id']=ep['id'].split('/')[-1];e['tags']={}
-        p={'universal_service':{'operation':'UPDATE','id':ep['universal_service_id'],'name':ep.get('name','Sales-Demo'),'description':'','capabilities':caps,'tags':{}},'access_locations':{'create':[],'update':[alc],'delete':[]},'endpoints':{'create':[],'update':[e],'delete':[]},'credentials':{'create':[],'update':[]},'locations':{'create':[],'update':[]}}
+        # Keep ownership: the universal service keeps the tags CREATE gave it, the endpoint keeps whatever tags it has,
+        # and the service keeps its current name when the API reports it (never renamed silently).
+        us=ep.get('universal_service') or {}
+        e={k:ep[k] for k in ('name','size','service_location','service_ip','neighbour_ips','preferred_provider','routing_type','routing_config') if k in ep};e['id']=ep['id'].split('/')[-1];e['tags']=dict(ep.get('tags') or {})
+        us_tags={**(us.get('tags') or {}),'managed-by':MANAGED,'deployment-id':self.depid}
+        p={'universal_service':{'operation':'UPDATE','id':ep['universal_service_id'],'name':us.get('name') or ep.get('name','Sales-Demo'),'description':us.get('description',''),'capabilities':caps,'tags':us_tags},'access_locations':{'create':[],'update':[alc],'delete':[]},'endpoints':{'create':[],'update':[e],'delete':[]},'credentials':{'create':[],'update':[]},'locations':{'create':[],'update':[]}}
         self.post('/api/universalinfra/v1/consolidated/configure',p)
 
 class Platform:
@@ -386,7 +425,7 @@ class AWS:
         # Backward-compatible exact CGW/VGW lookup.
         for x in self.ec2.describe_vpn_connections(Filters=[{'Name':'customer-gateway-id','Values':[cgw]},{'Name':'vpn-gateway-id','Values':[vgw]}]).get('VpnConnections',[]):
             t=tags(x.get('Tags'))
-            if x.get('State')!='deleted' and t.get('DeploymentId')==depid and t.get('ManagedBy')==MANAGED:return x['VpnConnectionId']
+            if x.get('State')!='deleted' and t.get('DeploymentId')==depid and t.get('ManagedBy')==MANAGED:return verified(x,'customer gateway/VGW lookup')
         if dry:return '<new-vpn>'
         for attempt in range(4):
             try:return self.ec2.create_vpn_connection(CustomerGatewayId=cgw,VpnGatewayId=vgw,Type='ipsec.1',Options={'StaticRoutesOnly':False,'TunnelOptions':[{'TunnelInsideCidr':cidr,'PreSharedKey':key,'StartupAction':'start'}]},TagSpecifications=[{'ResourceType':'vpn-connection','Tags':[{'Key':'ManagedBy','Value':MANAGED},{'Key':'DeploymentId','Value':depid},{'Key':'Name','Value':expected_name},{'Key':'Owner','Value':os.environ.get('INFOBLOX_DEMO_OWNER',os.environ.get('USER','unknown'))}]}])['VpnConnection']['VpnConnectionId']
@@ -397,7 +436,7 @@ class AWS:
                     again=self.ec2.describe_vpn_connections(Filters=[{'Name':'tag:DeploymentId','Values':[depid]}]).get('VpnConnections',[])
                     for x in again:
                         if x.get('State')!='deleted' and tags(x.get('Tags')).get('ManagedBy')==MANAGED:
-                            if tags(x.get('Tags')).get('Name')==expected_name:return x['VpnConnectionId']
+                            if tags(x.get('Tags')).get('Name')==expected_name:return verified(x,f'Name={expected_name} after InvalidCidr.InUse')
                     raise RuntimeError(f'RECONCILIATION BLOCKED: tunnel CIDR {cidr} is already in use and no matching deployment-owned VPN could be verified. No duplicate VPN was created.') from None
                 if code!='InvalidVpnGatewayID.NotFound' or attempt==3:raise
                 time.sleep(15)
@@ -459,11 +498,33 @@ class AWS:
                  and ip in ipaddress.ip_network(r['DestinationCidrBlock'],strict=False)]
             if not via: bad.append(f'{rt}: no active route to {service_ip} via {vgw}')
         return (not bad), ('; '.join(bad) if bad else f'{len(self.env["route_table_ids"])} route table(s) route {service_ip} via {vgw}')
+    def client_sg(self,depid):
+        """The demo client's security group: reused when it already exists for this deployment (a retry after a partial
+        run), created tagged in one call otherwise. A same-named group owned by anything else blocks."""
+        name=f'{depid}-client'
+        xs=self.ec2.describe_security_groups(Filters=[{'Name':'group-name','Values':[name]},{'Name':'vpc-id','Values':[self.env['vpc_id']]}]).get('SecurityGroups',[])
+        for x in xs:
+            t=tags(x.get('Tags'))
+            if t.get('DeploymentId')==depid and t.get('ManagedBy')==MANAGED: return x['GroupId']
+            raise RuntimeError(f"RECONCILIATION BLOCKED: security group {x['GroupId']} named {name} is not tagged for this deployment. No instance was created.")
+        t=[{'Key':'ManagedBy','Value':MANAGED},{'Key':'DeploymentId','Value':depid},{'Key':'Owner','Value':os.environ.get('INFOBLOX_DEMO_OWNER',os.environ.get('USER','unknown'))}]
+        return self.ec2.create_security_group(GroupName=name,Description='Infoblox Sales demo client',VpcId=self.env['vpc_id'],
+                                              TagSpecifications=[{'ResourceType':'security-group','Tags':t}])['GroupId']
     def client(self,depid,dns,dry=False):
-        xs=self.ec2.describe_instances(Filters=[{'Name':'tag:DeploymentId','Values':[depid]},{'Name':'instance-state-name','Values':['pending','running','stopped']}]).get('Reservations',[])
-        if xs:return xs[0]['Instances'][0]['InstanceId']
+        xs=self.ec2.describe_instances(Filters=[{'Name':'tag:DeploymentId','Values':[depid]},{'Name':'tag:ManagedBy','Values':[MANAGED]},
+                                                {'Name':'instance-state-name','Values':['pending','running','stopping','stopped']}]).get('Reservations',[])
+        found=[i for r in xs for i in r.get('Instances',[])]
+        if len(found)>1:
+            raise RuntimeError(f"RECONCILIATION BLOCKED: {len(found)} demo clients are tagged for {depid} ({', '.join(i['InstanceId'] for i in found)}). No instance was created or changed.")
+        if found:
+            inst=found[0]; state=(inst.get('State') or {}).get('Name')
+            if state in ('stopping','stopped') and not dry:
+                # Our own client was stopped (for example, by a cost policy): start it again rather than creating another.
+                if state=='stopping': self.ec2.get_waiter('instance_stopped').wait(InstanceIds=[inst['InstanceId']])
+                self.ec2.start_instances(InstanceIds=[inst['InstanceId']])
+            return inst['InstanceId']
         if dry:return '<new-client>'
-        sg=self.ec2.create_security_group(GroupName=f'{depid}-client',Description='Infoblox Sales demo client',VpcId=self.env['vpc_id'])['GroupId'];self.ec2.create_tags(Resources=[sg],Tags=[{'Key':'ManagedBy','Value':MANAGED},{'Key':'DeploymentId','Value':depid},{'Key':'Owner','Value':os.environ.get('INFOBLOX_DEMO_OWNER',os.environ.get('USER','unknown'))}])
+        sg=self.client_sg(depid)
         ami=self.p.s.client('ssm').get_parameter(Name='/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64')['Parameter']['Value'];profile=self.p.cfg.get('client_instance_profile_name')
         ud=f'''#!/bin/bash\ndnf install -y bind-utils jq\ncat >/usr/local/bin/ibdig <<'EOF'\n#!/bin/bash\nexec dig @{dns} "$@"\nEOF\nchmod +x /usr/local/bin/ibdig\necho "NIOS-XaaS DNS: {dns} (use: ibdig example.com)" >/etc/motd\n'''
         kw={'ImageId':ami,'InstanceType':self.p.cfg.get('client_instance_type','t3.micro'),'SubnetId':self.env['subnet_id'],'SecurityGroupIds':[sg],'MinCount':1,'MaxCount':1,'UserData':ud,'TagSpecifications':[{'ResourceType':'instance','Tags':[{'Key':'ManagedBy','Value':MANAGED},{'Key':'DeploymentId','Value':depid},{'Key':'ServiceNetwork','Value':self.env['service_network']},{'Key':'Name','Value':f'{depid}-client'},{'Key':'Owner','Value':os.environ.get('INFOBLOX_DEMO_OWNER',os.environ.get('USER','unknown'))}]}]}
@@ -541,7 +602,12 @@ def _select_deployment(a):
             print(f"WARNING: ignoring stale saved plan {plan['deployment_id']}; resuming active deployment {depid}. "
                   f"Remove {PLAN.resolve()} once you have confirmed it is not needed.",flush=True)
         return depid,(plan if plan and plan['deployment_id']==depid else None),False
-    if plan: return plan['deployment_id'],plan,True
+    if plan:
+        old=_load_state(plan['deployment_id'])
+        if old and old.get('phase') in INACTIVE_PHASES:
+            raise RuntimeError(f"Saved plan {plan['deployment_id']} belongs to a deployment that is {old.get('phase')}; it cannot be executed again. "
+                               f"Remove {PLAN.resolve()} and plan again with deploy --dry-run --new.")
+        return plan['deployment_id'],plan,True
     raise RuntimeError('No resumable deployment found. Use deploy --new (or deploy --dry-run --new) to intentionally create a new deployment.')
 
 def _checkpoint(depid,phase,base=None,**updates):
@@ -602,10 +668,10 @@ def deploy(a):
             if not kpath(depid).exists() and not os.getenv(c['vpn'].get('pre_shared_key_env','IPSEC_PSK')) and not a.dry_run:
                 raise RuntimeError('Matching CSP deployment exists but its persisted PSKs are unavailable. Refusing to generate replacements. Restore .demo-secrets for this deployment or provide the known IPSEC_PSK.')
         except Missing:
-            if _phase_index((existing_state or {}).get('phase'))>=PHASE_ORDER.index('csp-ready'):
+            if _phase_index((existing_state or {}).get('phase'))>=PHASE_ORDER.index('csp-ready') or (existing_state or {}).get('csp_create_posted_at'):
                 raise RuntimeError(f"Deployment {depid} recorded its NIOS-XaaS endpoint {ownership_name(depid)!r} as created, but it is no longer found. "
                                    'Refusing to recreate it automatically; investigate in the Infoblox Portal.')
-    if a.dry_run:
+    if a.dry_run and (is_new or plan):      # a dry run of an existing deployment previews it but never becomes a saved plan
         _atomic_write(PLAN,json.dumps({'deployment_id':depid,'service_network':svc,'tunnel_inside_cidrs':tunnel_cidrs,'region':p.region,'vpc_id':env['vpc_id'],
                                       'portal_url':url,'created_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())},indent=2))
     keys=load_psks(depid,c['vpn'],a.dry_run)
@@ -620,7 +686,11 @@ def deploy(a):
     # The deployment is now recorded; a saved plan for it (or a stale one discarded by --new) must not be replayed.
     if PLAN.exists() and (is_new or (plan and plan['deployment_id']==depid)): PLAN.unlink()
     with Progress('Provisioning/reconciling NIOS-XaaS service and waiting for service IPs'):
-        ep,al,pops,created=cs.ensure(p.region,vpn_cfg,keys,svc,False)
+        def on_created(ep0):
+            _checkpoint(depid,(_load_state(depid) or st)['phase'],None,csp_create_posted_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
+                        csp_endpoint_id=(ep0 or {}).get('id'),csp_endpoint_name=(ep0 or {}).get('name') or ownership_name(depid))
+        ep,al,pops,created=cs.ensure(p.region,vpn_cfg,keys,svc,False,on_created=on_created)
+    st=_load_state(depid) or st     # keep what on_created recorded
     st=_checkpoint(depid,'csp-ready' if _phase_index(st['phase'])<1 else st['phase'],st,service_ip=ep.get('service_ip'),pop_ips=pops,csp_created=created,
                    csp_endpoint_id=ep.get('id'),csp_universal_service_id=ep.get('universal_service_id'),csp_access_location_id=(al or {}).get('id'),csp_endpoint_name=ep.get('name'))
     aw=AWS(p,vpn_cfg,env); vgw=aw.vgw(False); cg=[]; vp=[]; outs=[]
@@ -820,7 +890,7 @@ def _cleanup_locked(c,st,depid):
     # This tool does not delete CSP objects. Only mark the deployment fully cleaned once the owned endpoint is verifiably gone.
     detail=f"NIOS-XaaS endpoint {st.get('csp_endpoint_name') or ownership_name(depid)!r} and its universal service/access location are not deleted by this tool"
     try:
-        ep,complete=CSP(c['infoblox'],depid).owned_endpoint()
+        ep,complete=CSP(c['infoblox'],depid).owned_endpoint(strict=True)   # "verified absent" needs a provably complete list
         if ep: verdict='present'
         elif complete: verdict='absent'
         else: verdict='unverifiable'
