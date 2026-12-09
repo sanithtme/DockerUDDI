@@ -26,9 +26,18 @@ INSTALL_STEPS=[
 _installs={}
 _install_lock=threading.Lock()
 
-def _install_view(job):
+def _install_view(job, reveal_code=False):
     if not job: return None
-    return {k:v for k,v in job.items() if k!='thread'}
+    v={k:x for k,x in job.items() if k not in ('thread','access_code_once')}
+    if reveal_code and job.get('access_code_once'): v['access_code']=job.pop('access_code_once')   # shown once, never stored
+    if v.get('record'): v['record']=dw.public(v['record'])
+    return v
+
+
+def _codes(headers):
+    try: data=json.loads(headers.get(web_guard.CODES_HEADER) or '{}')
+    except ValueError: return {}
+    return {sanitize(k):str(v) for k,v in data.items() if isinstance(k,str)} if isinstance(data,dict) else {}
 
 def _run_install(job):
     name=job['workspace']; customer=job['customer']; steps={s['key']:s for s in job['steps']}
@@ -98,8 +107,20 @@ def _run_install(job):
     finally:
         job['done']=True; job['finished']=time.time()
 
-def start_install(name, customer, realm=None):
+class AccessDenied(Exception):
+    pass
+
+
+def start_install(name, customer, realm=None, code=None):
+    """Start (or rejoin) an install. A new workspace gets an access code, returned once as job['access_code_once'].
+    An existing workspace needs its access code; one created before access codes needs an administrator-issued code."""
     name=sanitize(name); customer=customer.strip()
+    existing=dw.registered(name)
+    if existing:
+        if not dw.has_code(name):
+            raise AccessDenied(f'Workspace {name} was created before access codes. Ask the controller administrator to run: demo-workspace issue-code {name}')
+        if not dw.check_code(name,code):
+            raise AccessDenied(f'Workspace {name} already exists. Enter its access code to open or update it, or choose another name.')
     if not customer: raise ValueError('Customer / demo name is required')
     if len(customer)>80: raise ValueError('Customer / demo name is too long')
     realm=dw.resolve_realm(name,realm or None,dw.registered(name))   # validated before anything is started
@@ -109,6 +130,9 @@ def start_install(name, customer, realm=None):
         job={'workspace':name,'customer':customer,'realm':realm,'started':time.time(),'done':False,'error':None,'record':None,'log':[],
              'steps':[{'key':k,'label':l,'command':c,'status':'pending','detail':'','elapsed':None} for k,l,c in INSTALL_STEPS]}
         _installs[name]=job
+        if not existing:
+            r=dw.record(name,customer,realm); dw.ensure_dirs(r); dw.claim_port(r)   # claim the name before anything slow
+            job['access_code_once']=dw.issue_code(name)
         t=threading.Thread(target=_run_install,args=(job,),daemon=True); job['thread']=t; t.start()
         return job
 
@@ -146,14 +170,15 @@ class H(BaseHTTPRequestHandler):
         if self._refused('GET'): return
         if p=='/api/health': return self._json({'ok':True,'product':PRODUCT,'mode':'workspace-manager','bind':'localhost','realms':REALM_CHOICES,'install_steps':[{'key':k,'label':l,'command':c} for k,l,c in INSTALL_STEPS]})
         if p=='/api/workspaces':
-            rows=list_records()
-            for r in rows:
-                try: r['status']=container_status(r)
-                except Exception: r['status']='unknown'
+            # Only the workspaces whose access codes this browser holds: SEs do not see each other's demos.
+            codes=_codes(self.headers)
+            rows=[r for r in list_records() if dw.check_code(r['workspace'],codes.get(r['workspace']))]
             return self._json({'workspaces':rows})
         if p.startswith('/api/workspaces/') and p.count('/')>=4:
             try: name,tail=_split(p)
             except ValueError as e: return self._json({'error':str(e)},400)
+            if not dw.check_code(name,self.headers.get(web_guard.CODE_HEADER)):
+                return self._json({'error':f'Access code required for workspace {name}'},401)
             if tail=='/install': return self._json(_install_view(_installs.get(name)) or {'error':'No installer run for this workspace in this portal session'},200 if name in _installs else 404)
             if tail not in PROXY_GET: return self._json({'error':'Unsupported workspace resource'},404)
             try: code,data=_proxy(name,'GET','/api'+tail); return self._json(data,code)
@@ -169,7 +194,9 @@ class H(BaseHTTPRequestHandler):
         try: body=self._body()
         except Exception as e: return self._json({'error':f'Invalid JSON: {e}'},400)
         if p=='/api/workspaces/install':
-            try: return self._json(_install_view(start_install(body.get('workspace',''),str(body.get('customer','')),body.get('realm'))),202)
+            try: return self._json(_install_view(start_install(body.get('workspace',''),str(body.get('customer','')),body.get('realm'),
+                                                               self.headers.get(web_guard.CODE_HEADER)),reveal_code=True),202)
+            except AccessDenied as e: return self._json({'error':str(e)},403)
             except ValueError as e: return self._json({'error':str(e)},400)
         if p=='/api/workspaces/open':
             # Legacy one-shot flow kept for scripted callers.
@@ -177,6 +204,9 @@ class H(BaseHTTPRequestHandler):
                 name=sanitize(body.get('workspace','')); customer=str(body.get('customer','')).strip(); key=str(body.get('infoblox_api_key','')).strip()
                 if not customer: return self._json({'error':'Customer / demo name is required'},400)
                 if not key: return self._json({'error':'Infoblox API key is required'},400)
+                if dw.registered(name) and not dw.check_code(name,self.headers.get(web_guard.CODE_HEADER)):
+                    return self._json({'error':f'Access code required for workspace {name}'},403)
+                new=not dw.registered(name)
                 try: r=create(name,customer,realm=body.get('realm'))
                 except ValueError as e: return self._json({'error':str(e)},400)
                 code,data=_proxy(name,'POST','/api/credentials',{'infoblox_api_key':key})
@@ -184,11 +214,15 @@ class H(BaseHTTPRequestHandler):
                 code,ready=_proxy(name,'POST','/api/readiness',{},timeout=120)
                 if code>=400: return self._json(ready,code)
                 _,state=_proxy(name,'GET','/api/state')
-                return self._json({'workspace':r,'readiness':ready,'state':state})
+                out={'workspace':dw.public(r),'readiness':ready,'state':state}
+                if new: out['access_code']=dw.issue_code(name)
+                return self._json(out)
             except Exception as e: return self._json({'error':str(e)},500)
         if p.startswith('/api/workspaces/') and p.count('/')>=4:
             try: name,tail=_split(p)
             except ValueError as e: return self._json({'error':str(e)},400)
+            if not dw.check_code(name,self.headers.get(web_guard.CODE_HEADER)):
+                return self._json({'error':f'Access code required for workspace {name}'},401)
             if tail not in PROXY_POST and not RUN_RE.match(tail): return self._json({'error':'Unsupported workspace action'},404)
             try:
                 long_call=tail in ('/readiness','/run/deploy')

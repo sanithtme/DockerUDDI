@@ -1,5 +1,5 @@
 from __future__ import annotations
-import contextlib, hashlib, json, os, re, socket, subprocess, time
+import contextlib, hashlib, hmac, json, os, re, secrets, socket, subprocess, time
 from pathlib import Path
 import requests
 from demo_realm import REALMS, LABELS, ENV as REALM_ENV
@@ -87,6 +87,8 @@ def claim_port(r):
             else: raise RuntimeError(f'No free workspace port in {PORT_BASE}-{PORT_BASE+PORT_SPAN-1}')
         # Reserve the port only. An existing entry keeps its customer, realm and other fields: the caller decides later
         # whether the container is recreated and then records the final state with save_registry().
+        # Per-container secret: only the Workspace Manager knows it, so the container's port cannot be used directly.
+        r['runtime_token']=(data.get(name) or {}).get('runtime_token') or secrets.token_urlsafe(24)
         fresh={k:v for k,v in r.items() if k not in ('health','status')}
         # One MAC prefix per runtime on the whole controller, from the shared registry (installer runtimes use it too).
         try:
@@ -94,14 +96,53 @@ def claim_port(r):
             r['mac_prefix']=demo_allocator.Allocator(SHARED/'allocations.db').mac_prefix(name)
         except Exception:
             pass
-        data[name]={**fresh,**(data.get(name) or {}),'port':r['port'],'mac_prefix':r['mac_prefix']}
+        data[name]={**fresh,**(data.get(name) or {}),'port':r['port'],'mac_prefix':r['mac_prefix'],'runtime_token':r['runtime_token']}
         _write_registry(data)
     return r
 
 
 def runtime_headers(r):
-    """Headers for portal-to-container calls: pass the CSRF guard and name the runtime we expect to reach."""
-    return {web_guard.HEADER:'workspace-manager',web_guard.RUNTIME_HEADER:r['workspace']}
+    """Headers for portal-to-container calls: pass the CSRF guard, name the runtime we expect to reach and prove we are
+    the Workspace Manager (the container refuses API calls without its runtime token)."""
+    h={web_guard.HEADER:'workspace-manager',web_guard.RUNTIME_HEADER:r['workspace']}
+    tok=r.get('runtime_token') or (_registry_data().get(r['workspace']) or {}).get('runtime_token')
+    if tok: h[web_guard.RUNTIME_TOKEN_HEADER]=tok
+    return h
+
+
+SECRET_FIELDS=('code_hash','code_salt','runtime_token')
+
+
+def _code_hash(code, salt):
+    return hashlib.pbkdf2_hmac('sha256', code.encode(), bytes.fromhex(salt), 200_000).hex()
+
+
+def issue_code(name):
+    """Issue (or rotate) the workspace's access code. Only its salted hash is stored; the code is returned once."""
+    name=sanitize(name); code=secrets.token_urlsafe(18); salt=secrets.token_hex(16)
+    with _registry_lock():
+        data=_registry_data()
+        rec=data.get(name) or record(name)
+        rec.update(code_hash=_code_hash(code,salt),code_salt=salt,code_issued_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
+        data[name]={k:v for k,v in rec.items() if k not in ('health','status')}
+        _write_registry(data)
+    return code
+
+
+def check_code(name, code):
+    """True when ``code`` is the workspace's access code (constant-time)."""
+    rec=_registry_data().get(sanitize(name)) or {}
+    if not (code and rec.get('code_hash') and rec.get('code_salt')): return False
+    return hmac.compare_digest(_code_hash(code,rec['code_salt']),rec['code_hash'])
+
+
+def has_code(name):
+    return bool((_registry_data().get(sanitize(name)) or {}).get('code_hash'))
+
+
+def public(r):
+    """A record without its secrets, for any output."""
+    return {k:v for k,v in r.items() if k not in SECRET_FIELDS}
 
 
 def resolve_realm(name, requested, existing):
@@ -191,6 +232,7 @@ def docker_args(r):
             '-e','INFOBLOX_DEMO_WORKSPACE=/workspace','-e',f"INFOBLOX_DEMO_OWNER={r['workspace']}",
             '-e',f"INFOBLOX_DEMO_CUSTOMER={r['customer']}",'-e',f"INFOBLOX_DEMO_RUNTIME_ID={r['workspace']}",
             '-e',f"INFOBLOX_DEMO_DHCP_MAC_PREFIX={r['mac_prefix']}",
+            *(['-e',f"INFOBLOX_DEMO_RUNTIME_TOKEN={r['runtime_token']}"] if r.get('runtime_token') else []),
             *(['-e',f"{REALM_ENV}={r['realm']}"] if r.get('realm') else []),
             IMAGE,'demo','web','foreground','--host','127.0.0.1','--port',str(r['port'])]
 
@@ -210,6 +252,7 @@ def container_drift(r):
     if missing: out.append(f"missing capability {', '.join(missing)} for the traffic helpers")
     if r.get('realm') and f"{REALM_ENV}={r['realm']}" not in env.splitlines(): out.append(f"realm not pinned to {LABELS[r['realm']]}")
     if 'INFOBLOX_DEMO_REGISTRY_DB=/registry/allocations.db' not in env.splitlines(): out.append('no shared reservation registry mounted')
+    if r.get('runtime_token') and f"INFOBLOX_DEMO_RUNTIME_TOKEN={r['runtime_token']}" not in env.splitlines(): out.append('container API not protected by a runtime token')
     return out
 
 
@@ -238,7 +281,9 @@ def save_registry(r):
         data=_registry_data()
         clash=[k for k,v in data.items() if k!=r['workspace'] and v.get('port')==r.get('port')]
         if clash: raise RuntimeError(f"Port {r.get('port')} is already allocated to workspace {clash[0]}; refusing to record {r['workspace']}")
-        data[r['workspace']]={k:v for k,v in r.items() if k not in ('health','status')}
+        old=data.get(r['workspace']) or {}
+        keep={k:old[k] for k in SECRET_FIELDS+('code_issued_at',) if k in old and k not in r}   # never drop secrets
+        data[r['workspace']]={**{k:v for k,v in r.items() if k not in ('health','status')},**keep}
         _write_registry(data)
 
 
@@ -308,5 +353,5 @@ def start(name):
 def list_records():
     data=_registry_data(); out=[]
     for name,r in sorted(data.items()):
-        x=dict(r); x['status']=container_status(x); out.append(x)
+        x=public(r); x['status']=container_status(r); x['access_code']=bool(r.get('code_hash')); out.append(x)
     return out

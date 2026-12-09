@@ -241,7 +241,7 @@
       : { ok: true, mode: 'workspace', product: 'Infoblox NIOS-XaaS Demo', se_identity: 'sanith', customer: 'ACME Bank', workspace: '/workspace', portal: PORTAL, realms: REALMS };
     if (M.portal) {
       if (path === '/api/workspaces') return { workspaces: M.workspaces };
-      if (path === '/api/workspaces/install') return portalInstall(body);
+      if (path === '/api/workspaces/install') return { ...portalInstall(body), access_code: 'preview-sample-code-not-real' };
       const m = path.match(/^\/api\/workspaces\/([^/]+)(\/.*)$/);
       if (m) { if (m[2] === '/install') return installView(); path = '/api' + m[2]; }
     }

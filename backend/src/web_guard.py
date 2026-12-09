@@ -23,6 +23,9 @@ from urllib.parse import urlsplit
 
 HEADER = 'X-Infoblox-Demo'                 # required on every POST (any non-empty value)
 RUNTIME_HEADER = 'X-Infoblox-Demo-Runtime'  # sent by the Workspace Manager: the runtime it expects to reach
+RUNTIME_TOKEN_HEADER = 'X-Infoblox-Demo-Runtime-Token'  # Workspace Manager -> container secret
+CODE_HEADER = 'X-Infoblox-Demo-Code'        # browser -> Workspace Manager: the workspace's access code
+CODES_HEADER = 'X-Infoblox-Demo-Codes'      # browser -> Workspace Manager: JSON {workspace: code} for the list
 LOOPBACK = frozenset({'127.0.0.1', 'localhost', '::1'})
 
 

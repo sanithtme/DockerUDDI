@@ -59,7 +59,9 @@ def _alive(pid):
 
 def _health(host, port, timeout=1.5):
     try:
-        with urllib.request.urlopen(f"http://{host}:{port}/api/health", timeout=timeout) as r:
+        tok = os.environ.get("INFOBLOX_DEMO_RUNTIME_TOKEN")
+        req = urllib.request.Request(f"http://{host}:{port}/api/health", headers={"X-Infoblox-Demo-Runtime-Token": tok} if tok else {})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status == 200
     except Exception: return False
 

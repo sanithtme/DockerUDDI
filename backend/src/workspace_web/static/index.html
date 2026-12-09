@@ -57,8 +57,13 @@
             <div class="facts" id="directFacts"></div>
           </div>
           <div class="card" id="wsListCard">
-            <div class="card-head"><div><h3>Existing workspaces</h3><div class="sub">Containers created on this controller.</div></div><button class="btn sm ghost" id="wsRefresh">Refresh</button></div>
+            <div class="card-head"><div><h3>Your workspaces</h3><div class="sub">Workspaces this browser holds an access code for. Other SEs' workspaces are not listed.</div></div><button class="btn sm ghost" id="wsRefresh">Refresh</button></div>
             <div class="ws-list" id="wsList"></div>
+            <div class="form-grid" style="margin-top:12px">
+              <label class="field"><span>Workspace name</span><input type="text" id="openName" autocomplete="off" spellcheck="false"></label>
+              <label class="field"><span>Access code</span><input type="password" id="openCode" autocomplete="off" spellcheck="false"></label>
+              <div class="field" style="align-self:end"><button class="btn" id="openBtn" type="button">Open with access code</button></div>
+            </div>
           </div>
         </div>
 

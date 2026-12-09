@@ -178,9 +178,20 @@ const S = {
   insights: null, devFilter: '',
 };
 
-async function api(path, { method = 'GET', body } = {}) {
+// Workspace access codes (portal mode): issued once when a workspace is created, kept only in this browser.
+const codes = {
+  all() { try { return JSON.parse(store.get('ib.codes') || '{}'); } catch { return {}; } },
+  get(ws) { return this.all()[ws] || ''; },
+  set(ws, code) { const c = this.all(); if (code) c[ws] = code; else delete c[ws]; store.set('ib.codes', JSON.stringify(c)); },
+};
+async function api(path, { method = 'GET', body, code } = {}) {
   // X-Infoblox-Demo: required by both servers on POST; a foreign page cannot send it without a CORS preflight.
-  const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-Infoblox-Demo': '1' }, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' });
+  const headers = { 'Content-Type': 'application/json', 'X-Infoblox-Demo': '1' };
+  const m = path.match(/^\/api\/workspaces\/([^/]+)\//);
+  if (m) headers['X-Infoblox-Demo-Code'] = codes.get(decodeURIComponent(m[1]));
+  else if (path === '/api/workspaces') headers['X-Infoblox-Demo-Codes'] = JSON.stringify(codes.all());
+  if (code) headers['X-Infoblox-Demo-Code'] = code;
+  const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' });
   let j = {};
   try { j = await r.json(); } catch { /* non-JSON */ }
   if (!r.ok) { const e = new Error(j.error || `${r.status} ${r.statusText}`); e.status = r.status; e.data = j; throw e; }
@@ -379,7 +390,7 @@ function renderInstall() {
   gate($('#installBtn'), !!(inst && !inst.done), 'Installer already running');
   if (portal) {
     setHTML($('#wsList'), S.workspaces.length ? S.workspaces.map(w => `<div class="ws ${w.workspace === S.ws ? 'on' : ''}"><div class="si ${w.status === 'running' ? 'ok' : ''}">${w.status === 'running' ? ico('check', 14) : ico('box', 14)}</div><div class="spacer"><b>${esc(w.workspace)}</b><span>${esc(w.customer || '—')} · ${esc(w.realm ? realmByKey(w.realm)?.label || w.realm : 'realm from config')} · ${esc(w.status || 'unknown')} · port ${esc(w.port)}</span></div>${w.workspace === S.ws ? '<span class="pill ok">Selected</span>' : `<button class="btn sm" data-open="${esc(w.workspace)}" data-customer="${esc(w.customer || '')}">${w.status === 'running' ? 'Open' : 'Start & open'}</button>`}</div>`).join('')
-      : '<div class="empty"><b>No workspaces yet</b>Run the installer to create the first one.</div>');
+      : '<div class="empty"><b>No workspaces in this browser yet</b>Create one above, or open an existing one with its access code below.</div>');
   }
 }
 async function loadWorkspaces() {
@@ -395,10 +406,26 @@ async function startInstall(name, customer, realm) {
     toast(`Workspace <b>${esc(existing.workspace)}</b> is installed for ${esc(realmByKey(existing.realm)?.label || existing.realm)}. Use a new workspace name for ${esc(realmByKey(realm)?.label || realm)}.`, 'warn'); return;
   }
   try {
-    S.install = await api('/api/workspaces/install', { method: 'POST', body: { workspace: name, customer, ...(realm ? { realm } : {}) } });
+    S.install = await api('/api/workspaces/install', { method: 'POST', body: { workspace: name, customer, ...(realm ? { realm } : {}) }, code: codes.get(name.toLowerCase()) });
+    if (S.install.access_code) { codes.set(S.install.workspace, S.install.access_code); showAccessCode(S.install.workspace, S.install.access_code); delete S.install.access_code; }
     toast(`Installer started for <b>${esc(S.install.workspace)}</b>`);
     render(); schedule(500);
   } catch (e) { reportError(e, 'Installer: '); }
+}
+function showAccessCode(ws, code) {
+  modal({ title: `Access code for ${ws}`, ok: 'I have saved it', icon: 'key',
+    body: `<p>This code is the only way to open <b>${esc(ws)}</b> from another browser or computer. It is shown <b>once</b> and stored only in this browser.</p>
+      <p><code class="mono" style="font-size:16px;user-select:all">${esc(code)}</code> <button class="btn sm" id="copyCode" type="button">Copy</button></p>
+      <p class="faint">Lost it? The controller administrator can issue a new one with <code>demo-workspace issue-code ${esc(ws)}</code>.</p>` });
+  setTimeout(() => { const b = $('#copyCode'); if (b) b.onclick = () => navigator.clipboard?.writeText(code).then(() => toast('Access code copied'), () => toast('Copy failed: select the code and copy it', 'warn')); }, 0);
+}
+async function openWithCode(name, code) {
+  name = (name || '').trim().toLowerCase(); code = (code || '').trim();
+  if (!name || !code) { toast('Enter the workspace name and its access code.', 'warn'); return; }
+  try {
+    await api(`/api/workspaces/${encodeURIComponent(name)}/health`, { code });
+    codes.set(name, code); await loadWorkspaces(); await selectWorkspace(name); $('#openCode').value = '';
+  } catch (e) { reportError(e, e.status === 401 ? 'Wrong access code or unknown workspace: ' : 'Open: '); }
 }
 async function pollInstall() {
   const inst = S.install;
@@ -1095,6 +1122,7 @@ function bindStatic() {
   $('#installBtn').onclick = () => startInstall($('#wsName').value, $('#wsCustomer').value, $('#wsRealm').value);
   $('#wsName').addEventListener('input', () => renderInstall(derive()));
   $('#wsRefresh').onclick = async () => { await loadWorkspaces(); render(); };
+  $('#openBtn').onclick = () => openWithCode($('#openName').value, $('#openCode').value);
   $('#validateBtn').onclick = validate;
   $('#apiKey').addEventListener('keydown', e => { if (e.key === 'Enter') validate(); });
   $('#eyeBtn').onclick = () => { const k = $('#apiKey'); k.type = k.type === 'password' ? 'text' : 'password'; };

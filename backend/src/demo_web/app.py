@@ -27,6 +27,8 @@ CLEANUP_DISABLED=("Cleanup is disabled in this release until the CSP deletion co
                   "The deployment record and PSKs are preserved; ask the controller administrator for a reviewed cleanup.")
 REALM_CHOICES=[{"realm":k,"label":LABELS[k],"url":v} for k,v in REALMS.items()]
 RUNTIME_ID=os.environ.get("INFOBLOX_DEMO_RUNTIME_ID","")
+# Set by the Workspace Manager for its containers: then only it (which holds the token) may call this API.
+RUNTIME_TOKEN=os.environ.get("INFOBLOX_DEMO_RUNTIME_TOKEN","")
 
 def _portal_view(cfg=None):
     """Portal the workspace uses: {'realm','label','url','pinned','error'}."""
@@ -673,6 +675,10 @@ class H(BaseHTTPRequestHandler):
         """Send an error and return True when the request fails the shared CSRF/Host guard, or names another runtime."""
         why=web_guard.rejection(self.headers,method)
         if why: self._json({"error":why},403); return True
+        if RUNTIME_TOKEN and urlparse(self.path).path.startswith("/api/"):
+            import hmac
+            if not hmac.compare_digest(self.headers.get(web_guard.RUNTIME_TOKEN_HEADER,""),RUNTIME_TOKEN):
+                self._json({"error":"This workspace is managed by the Workspace Manager: open it there with its access code"},401); return True
         want=self.headers.get(web_guard.RUNTIME_HEADER)
         if want and want!=RUNTIME_ID:
             # Workspace Manager reached the wrong container (for example, a port collision): never act on it.

@@ -18,7 +18,8 @@ Classifications: **Verified** (implemented and covered by a test), **Unverified*
 | 4 Honest readiness | Done in the working tree (part 1 pushed) | B8: PASS/FAIL/UNVERIFIED with honest 401/403 handling, DNS/HTTPS/TLS split, disabled services skipped, AWS and controller check cards, administrator-managed AWS values, per-realm service locations stored and locked, UNKNOWN REALM with verified migration. 414 offline tests passed. |
 | 5 Traffic correctness | Done | B10: normal DNS without threat domains, suspicious TIDE classes, scenarios offered match config, synthetic full-demo DHCP, one MAC-prefix rule, DORA counts. |
 | 6 Shared allocator | Done | B9: SQLite registry shared by every runtime; atomic service/tunnel reservation across realms; plan leases; release after verified cleanup; unique MAC prefixes; host-wide DHCP lock. Verified across two containers in WSL. |
-| 7-8 | Not started | – |
+| 7 Authentication between SEs | Done (application level) | B3: per-workspace access codes (hashed, shown once, admin rotation), filtered list, every workspace route gated, legacy workspaces locked until an admin issues a code, per-container runtime token. Docker group/root on the host remain able to inspect containers. |
+| 8 | Not started | – |
 
 ## 1. Summary
 

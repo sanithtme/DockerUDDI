@@ -95,6 +95,22 @@ New in 1.3.0:
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
 - **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend (only the headless run above), concurrent runtimes, the image on the Amazon Linux controller.
 
+## Workspace access codes and container runtime tokens (architecture review, batch 7)
+
+Fixes blocker B3: any user on the controller, or anyone with a port forward, could list, open and drive any SE's workspace through the Workspace Manager or the container's own port.
+
+- **Access code per workspace.** Creating a workspace issues a random access code, shown once to its creator with a Copy button and kept only in that browser.
+  - The Workspace Manager stores only a salted PBKDF2 hash.
+  - Every workspace route (state, config, insights, credentials, readiness, run actions, install progress) needs the code: 401 without it.
+  - Re-installing or reopening an existing name needs its code: 403 without it.
+- **Workspace list:** shows only the workspaces whose codes this browser holds; other SEs' workspaces are not listed. Step 1 has an "Open with access code" form for another browser or computer.
+- **Legacy workspaces** created before access codes stay locked until an administrator issues a code with `demo-workspace issue-code NAME`, so nobody can claim one first. The same command rotates a lost code.
+- **Runtime token per container.** The Workspace Manager gives each container a secret token, which it alone holds in its 0600 registry, and sends it on every proxied call. The container's API refuses any `/api/` call without it (401), so the per-SE loopback port can't be used to bypass the access code.
+- **No secrets in output:** listings, install views and the admin CLI never show the code hash, salt or runtime token.
+- **Limit:** this separates SEs from each other at the application level. Anyone in the host's `docker` group or with root (including the shared `ssm-user`) can still inspect containers and their environment. Separating that needs separate host accounts or controllers. Installer-made runtimes, used directly through `demo web start` and SSM forwarding, remain single-user.
+- **Tests:** `tests/test_access_codes.py` (8).
+- **Checked in WSL:** a workspace container refused direct API calls without, or with a wrong, runtime token (401), and accepted the Workspace Manager's. The preview shows the one-time access-code dialog.
+
 ## Shared reservation registry across runtimes and realms (architecture review, batch 6)
 
 Fixes blocker B9: two runtimes, in any realm, could choose the same service /24 or tunnel /30 before the first one's customer gateways existed in AWS.
