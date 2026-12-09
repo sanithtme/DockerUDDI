@@ -2,6 +2,7 @@
 from __future__ import annotations
 import yaml
 from demo_realm import REALMS, LABELS, portal, pinned_realm, describe
+import demo_locations
 import argparse, getpass, os, shutil, signal, subprocess, sys, time, urllib.request
 from pathlib import Path
 from demo_identity import identity, secure_workspace, secure_file
@@ -27,6 +28,8 @@ def _init_workspace() -> int:
     if realm:
         if created:
             data.setdefault('infoblox', {}).update(realm=realm, base_url=REALMS[realm])
+            # Service location comes from the administrator's list for this realm (never Frankfurt for every realm).
+            data['infoblox']['service_location'] = demo_locations.default(realm, data['infoblox'].get('service_location'))
             (data.get('telemetry_integration') or {}).pop('tenant_url', None)
             cfg.write_text(yaml.safe_dump(data, sort_keys=False))
         elif portal(data.get('infoblox')) != REALMS[realm]:

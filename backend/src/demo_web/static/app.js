@@ -110,7 +110,7 @@ const REGIONS = ['us-east-1', 'us-east-2', 'us-west-1', 'us-west-2', 'ca-central
 const CFG_GROUPS = [
   { title: 'Infoblox Cloud', ico: 'cloud', sub: 'Where the NIOS-XaaS service is created', fields: [
     ['infoblox.realm', 'Infoblox realm', 'select', { options: () => realms().map(r => [r.realm, realmText(r)]), help: 'The Infoblox Portal your tenant and API key belong to. Provisioning and all traffic APIs use this one portal.' }],
-    ['infoblox.service_location', 'Service location', 'text', { help: 'NIOS-XaaS service location exactly as named in the Infoblox Portal, e.g. AWS Europe (Frankfurt).' }],
+    ['infoblox.service_location', 'Service location', 'location', { help: 'Where NIOS-XaaS runs. Independent of the realm and of the AWS region; the choices come from the controller administrator.' }],
     ['infoblox.endpoint_size', 'Endpoint size', 'select', { options: [['S', 'S · small (demo)'], ['M', 'M · medium'], ['L', 'L · large']] }],
   ] },
   { title: 'AWS', ico: 'server', sub: 'Shared demo VPC and the demo client', fields: [
@@ -477,9 +477,19 @@ function fieldHtml([key, label, type, opt], cfg) {
   const id = 'cf-' + key.replace(/\./g, '_');
   const v = cfg.values?.[key];
   const pinned = key === 'infoblox.realm' && !!cfg.realm_pinned;
-  const locked = pinned || (cfg.locked && cfg.fields?.[key]?.locked);
-  const lock = locked ? `<span class="lock" title="${pinned ? 'Fixed when the workspace was installed' : 'Locked while a deployment is active'}">${ico('lock', 13)}</span>` : '';
-  const help = opt.help || pinned ? `<small class="help">${esc(pinned ? `Fixed to ${realmByKey(cfg.realm_pinned)?.label || cfg.realm_pinned} when this workspace was installed. Create a new workspace for another realm.` : opt.help)}</small>` : '';
+  // AWS-side values are fixed by the shared environment; changing them here would only break the deployment.
+  const admin = !!cfg.fields?.[key]?.admin && !cfg.admin_edit;
+  const locked = pinned || admin || (cfg.locked && cfg.fields?.[key]?.locked);
+  const lock = locked ? `<span class="lock" title="${pinned ? 'Fixed when the workspace was installed' : admin ? 'Managed by the controller administrator' : 'Locked while a deployment is active'}">${ico('lock', 13)}</span>` : '';
+  const helpText = pinned ? `Fixed to ${realmByKey(cfg.realm_pinned)?.label || cfg.realm_pinned} when this workspace was installed. Create a new workspace for another realm.`
+    : admin ? `${opt.help ? opt.help + ' ' : ''}Managed by the controller administrator for the shared AWS environment.`
+    : type === 'location' && !cfg.location_validated ? `${opt.help} No administrator list exists for this realm yet: type the exact name from the Infoblox Portal.` : opt.help;
+  const help = helpText ? `<small class="help">${esc(helpText)}</small>` : '';
+  if (type === 'location' && cfg.location_validated) {
+    const opts = (cfg.locations || []).map(l => [l, l]);
+    if (v && !cfg.locations.includes(v)) opts.unshift([v, `${v} (not in the administrator's list)`]);
+    return `<label class="field"><span>${esc(label)}${lock}</span><select id="${id}" data-key="${key}" ${locked ? 'disabled' : ''}>${opts.map(o => `<option value="${esc(o[0])}" ${o[0] === v ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>${help}</label>`;
+  }
   if (type === 'bool') return `<label class="field"><span>${esc(label)}</span><label class="switch"><input type="checkbox" id="${id}" data-key="${key}" data-type="bool" ${v ? 'checked' : ''} ${locked ? 'disabled' : ''}><span class="track"></span>${v ? 'Enabled' : 'Disabled'}</label>${help}</label>`;
   if (type === 'select') {
     const opts = [...(typeof opt.options === 'function' ? opt.options() : opt.options)];

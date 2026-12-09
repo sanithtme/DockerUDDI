@@ -95,6 +95,21 @@ New in 1.3.0:
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
 - **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend (only the headless run above), concurrent runtimes, the image on the Amazon Linux controller.
 
+## Deployment parameters: administrator-managed AWS values and per-realm service locations (architecture review, batch 4, part 1)
+
+- **AWS-side values are read-only for the SE.** These are fixed by the shared AWS environment, so changing them in the GUI could only break the deployment:
+  - the AWS region, the shared VPC and client-subnet CIDRs, the service-network pool and prefix, and the demo client instance type;
+  - both ASNs. The VGW's ASN is set when the VGW is created, so a new value in config would only cause a BGP mismatch.
+  - The GUI shows them, labelled "Managed by the controller administrator". The backend refuses changes unless `INFOBLOX_DEMO_ADMIN_EDIT=1` is set for that workspace.
+- **Service locations per realm** (`config/service_locations.yaml`, `backend/src/demo_locations.py`):
+  - The realm and the NIOS-XaaS service location are independent. No verified catalogue API exists, and the Infoblox documentation points to status.infoblox.com instead of a fixed list, so the allowed names come from an administrator-maintained file, seeded only with observed values.
+  - Seeded values: US `AWS Europe (Frankfurt)` (used by live deployments); Stage `AWS US East (N. Virginia)` (Stage refused Frankfurt; the exact portal name still needs confirming). EU and Sydney are empty until names are confirmed.
+  - A realm with a list accepts only those names, shown as a dropdown. A realm without one accepts typed names, flagged as unvalidated.
+  - New configs (from `demo setup` or the GUI) take the realm's first listed location, never Frankfurt for every realm.
+- **Footprint stays locked until fully cleaned.** Location, realm and the other footprint values used to unlock at `aws-cleaned`, while the NIOS-XaaS service could still exist. They now stay locked until `cleaned`.
+- **Fresh GUI config for a pinned runtime** now writes the pinned realm and portal URL, as `demo setup` does. Before, it wrote only the template's US default.
+- **Tests:** `tests/test_parameters_admin.py` (10). Full offline suite: 399 passed. Step 3 rendered headless: administrator-managed fields read-only, location dropdown, no script errors.
+
 ## CSP and AWS reconciliation safety (architecture review, batch 3)
 
 Fixes blockers B6 and B7, plus the client and VPN reuse defects.

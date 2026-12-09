@@ -24,7 +24,10 @@
   const REALMS = [{ realm: 'us', label: 'US', url: 'https://csp.infoblox.com' }, { realm: 'eu', label: 'EU', url: 'https://csp.eu.infoblox.com' },
     { realm: 'au', label: 'Sydney', url: 'https://csp.au.infoblox.com' }, { realm: 'stage', label: 'Stage', url: 'https://stage.csp.infoblox.com' }];
   const PORTAL = { realm: 'eu', label: 'EU', url: 'https://csp.eu.infoblox.com', pinned: 'eu', error: null };
-  const fields = Object.fromEntries(Object.keys(values).map(k => [k, { locked: CFG_LOCKED.includes(k) }]));
+  // Mirrors the backend: AWS-side values are administrator-managed (read-only for the SE).
+  const CFG_ADMIN = ['platform.aws_region', 'platform.client_instance_type', 'platform.shared_vpc.cidr', 'platform.shared_vpc.client_subnet_cidr',
+    'platform.service_network_pool.cidr', 'platform.service_network_pool.prefix', 'vpn.customer_gateway_asn', 'vpn.aws_bgp_asn'];
+  const fields = Object.fromEntries(Object.keys(values).map(k => [k, { locked: CFG_LOCKED.includes(k), admin: CFG_ADMIN.includes(k) }]));
 
   const CLEANUP_ENABLED = false;
   const PHASES = ['planned', 'csp-ready', 'aws-vpn-ready', 'client-ready', 'csp-tunnels-updated', 'ready'];
@@ -153,7 +156,7 @@
       ready_verified: !!(M.authed && M.dep && M.dep.phase === 'ready'), status_source: M.readiness ? 'live' : 'checkpoint',
       verified_at: M.readiness ? Date.now() / 1000 - 120 : null, live: null, cleanup_enabled: false, pending_plan: M.authed ? M.plan : null, cleanup_pending: M.authed ? M.cleanup : null };
   }
-  const configView = () => ({ exists: M.configExists, values: { ...values }, fields, locked: !!M.dep, realms: REALMS, portal: PORTAL, realm_pinned: 'eu',
+  const configView = () => ({ exists: M.configExists, values: { ...values }, fields, locked: !!M.dep, realms: REALMS, portal: PORTAL, realm_pinned: 'eu', locations: [], location_validated: false, admin_edit: false,
     locked_reason: M.dep ? `Deployment ${M.dep.deployment_id} is active. Footprint parameters are locked until it is cleaned up.` : '' });
 
   function run(action, body) {

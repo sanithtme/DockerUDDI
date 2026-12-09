@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from demo_identity import identity, secure_workspace, secure_file
 from demo_realm import REALMS, LABELS, portal, check_runtime, pinned_realm, realm_for_url, describe
+import demo_locations
 import web_guard
 from urllib.parse import urlparse
 
@@ -264,14 +265,14 @@ CONFIG_FIELDS={
     "infoblox.endpoint_size":{"type":"choice","choices":["S","M","L"],"locked":True},
     "infoblox.provision_timeout_seconds":{"type":"int","min":300,"max":3600},
     "infoblox.poll_interval_seconds":{"type":"int","min":5,"max":120},
-    "platform.aws_region":{"type":"region","locked":True},
-    "platform.client_instance_type":{"type":"str","locked":True,"pattern":r"^[a-z0-9]+\.[a-z0-9]+$"},
-    "platform.shared_vpc.cidr":{"type":"cidr","locked":True},
-    "platform.shared_vpc.client_subnet_cidr":{"type":"cidr","locked":True},
-    "platform.service_network_pool.cidr":{"type":"cidr","locked":True},
-    "platform.service_network_pool.prefix":{"type":"int","min":16,"max":28,"locked":True},
-    "vpn.customer_gateway_asn":{"type":"int","min":1,"max":4294967294,"locked":True},
-    "vpn.aws_bgp_asn":{"type":"int","min":1,"max":4294967294,"locked":True},
+    "platform.aws_region":{"admin":True,"type":"region","locked":True},
+    "platform.client_instance_type":{"admin":True,"type":"str","locked":True,"pattern":r"^[a-z0-9]+\.[a-z0-9]+$"},
+    "platform.shared_vpc.cidr":{"admin":True,"type":"cidr","locked":True},
+    "platform.shared_vpc.client_subnet_cidr":{"admin":True,"type":"cidr","locked":True},
+    "platform.service_network_pool.cidr":{"admin":True,"type":"cidr","locked":True},
+    "platform.service_network_pool.prefix":{"admin":True,"type":"int","min":16,"max":28,"locked":True},
+    "vpn.customer_gateway_asn":{"admin":True,"type":"int","min":1,"max":4294967294,"locked":True},
+    "vpn.aws_bgp_asn":{"admin":True,"type":"int","min":1,"max":4294967294,"locked":True},
     "services.dns_enabled":{"type":"bool"},
     "services.dhcp_enabled":{"type":"bool"},
     "services.threat_defense_enabled":{"type":"bool"},
@@ -343,12 +344,24 @@ def _realm_of(cfg):
     inf=cfg.get("infoblox") or {}
     return inf.get("realm") or realm_for_url(inf.get("base_url") or REALMS["us"])
 
+def _admin_edit():
+    """AWS-side parameters belong to the controller administrator; the GUI may change them only when enabled."""
+    return os.environ.get("INFOBLOX_DEMO_ADMIN_EDIT")=="1"
+
+def _footprint_state():
+    """Newest deployment that still owns cloud resources (anything not fully cleaned): footprint stays locked."""
+    xs=[x for x in _states() if x.get("phase")!="cleaned"]
+    return xs[0] if xs else None
+
 def get_config_view():
     p=WORKSPACE/"config.yaml"; exists=p.exists(); cfg=_config() if exists else _template()
-    active=_active_state(); pv=_portal_view(cfg)
-    if not exists and pv.get("pinned"): cfg.setdefault("infoblox",{})["realm"]=pv["pinned"]   # what setup will write
+    active=_footprint_state(); pv=_portal_view(cfg)
+    if not exists and pv.get("pinned"):                                       # what setup will write
+        inf=cfg.setdefault("infoblox",{}); inf["realm"]=pv["pinned"]
+        inf["service_location"]=demo_locations.default(pv["pinned"],inf.get("service_location"))
     values={k:_dig(cfg,k) for k in CONFIG_FIELDS}; values["infoblox.realm"]=_realm_of(cfg)
-    return {"exists":exists,"values":values,
+    locs=demo_locations.choices(pv.get("pinned") or values["infoblox.realm"])
+    return {"exists":exists,"values":values,"locations":locs,"location_validated":bool(locs),"admin_edit":_admin_edit(),
             "fields":{k:{x:y for x,y in s.items()} for k,s in CONFIG_FIELDS.items()},
             "realms":REALM_CHOICES,"portal":pv,
             "realm_pinned":pv.get("pinned"),
@@ -359,8 +372,13 @@ def save_config(values):
     p=WORKSPACE/"config.yaml"
     cfg=_config() if p.exists() else _template()
     if not cfg: raise ValueError("No configuration template available")
-    original=copy.deepcopy(cfg); active=_active_state(); errors=[]
+    original=copy.deepcopy(cfg); active=_footprint_state(); errors=[]
     pinned=pinned_realm()
+    realm=values.get("infoblox.realm") or pinned or _realm_of(original)
+    if not p.exists() and pinned:                                             # fresh config: same as demo setup
+        inf=cfg.setdefault("infoblox",{}); inf.update(realm=pinned,base_url=REALMS[pinned])
+        inf["service_location"]=demo_locations.default(pinned,inf.get("service_location"))
+        (cfg.get("telemetry_integration") or {}).pop("tenant_url",None)
     for key,raw in values.items():
         spec=CONFIG_FIELDS.get(key)
         if not spec: errors.append(f"{key} is not an editable parameter"); continue
@@ -369,6 +387,11 @@ def save_config(values):
         current=_realm_of(original) if key=="infoblox.realm" else _dig(original,key)
         if key=="infoblox.realm" and pinned and v!=pinned:
             errors.append(f"infoblox.realm is fixed to {LABELS[pinned]} for this workspace (chosen at install time)"); continue
+        if spec.get("admin") and v!=current and not _admin_edit():
+            errors.append(f"{key} is managed by the controller administrator and cannot be changed here"); continue
+        if key=="infoblox.service_location" and (v!=current or not active):   # an existing deployment keeps its location
+            try: v=demo_locations.check(realm,v)
+            except ValueError as e: errors.append(str(e)); continue
         if spec.get("locked") and active and v!=current:
             errors.append(f"{key} is locked while deployment {active.get('deployment_id')} is active"); continue
         if key=="infoblox.realm":

@@ -1,0 +1,18 @@
+# NIOS-XaaS service locations an SE may select, per Infoblox realm. Maintained by the controller administrator.
+#
+# There is no verified API in this codebase that lists supported service locations, and the Infoblox documentation
+# points to status.infoblox.com instead of publishing a fixed list. Names must match the Infoblox Portal exactly.
+# A realm with an empty list accepts any name (shown as unvalidated in the GUI). The portal may still refuse a listed
+# name; record what was observed next to each entry.
+#
+# The AWS controller and VPN infrastructure stay in the administrator's AWS region regardless of this choice.
+
+us:
+  - AWS Europe (Frankfurt)        # observed: used by live US-realm deployments, Nov 2026
+
+eu: []                            # not yet validated: add names confirmed in the EU portal
+
+au: []                            # not yet validated: add names confirmed in the Sydney portal
+
+stage:
+  - AWS US East (N. Virginia)     # observed: Stage accepted N. Virginia and rejected Frankfurt. Confirm the exact portal name.

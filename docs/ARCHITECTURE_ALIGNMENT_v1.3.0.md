@@ -15,7 +15,8 @@ Classifications: **Verified** (implemented and covered by a test), **Unverified*
 | 1 Portal isolation | Fixed in the working tree | B1, B2, B4 and the image tag. 14 new tests; 363 offline tests passed; checked against real containers in WSL. See the release notes. B3 (authentication) remains for batch 7. |
 | 2 Status truth | Fixed in the working tree | B5: route and DNS checks before READY; partial or tunnel-down deployments never shown as READY; traffic gated on confirmation; failed and source states in the GUI. 377 offline tests passed. Not run live. |
 | 3 CSP safety | Fixed in the working tree | B6, B7: paged CSP listing (unverified against the live API), CREATE checkpointed immediately, ownership tags kept on UPDATE, retry-safe client and security group, CIDR check on every VPN reuse path, cleaned IDs never revived. 389 offline tests passed. |
-| 4-8 | Not started | – |
+| 4 Honest readiness | Part 1 in the working tree | Administrator-managed AWS values read-only in the GUI; per-realm service-location list; footprint locked until fully cleaned. Still to do: PASS/FAIL/UNVERIFIED readiness, DNS/HTTPS/TLS split, AWS check cards, controller capacity, location in plan/checkpoint, UNKNOWN REALM migration. |
+| 5-8 | Not started | – |
 
 ## 1. Summary
 
