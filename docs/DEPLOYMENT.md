@@ -48,7 +48,8 @@ Both the installer and the Workspace Manager use this image tag.
    cd backend/src && python3 demo_workspace_launcher.py issue-code NAME
    ```
 3. **Service locations.** Review `config/service_locations.yaml`. Confirm the exact Stage name (`AWS US East (N. Virginia)` is seeded from the documentation's naming pattern), and add the names confirmed for EU and Sydney.
-4. **Shared AWS network.** Readiness now FAILS when the shared VPC, subnet, route table or VGW is missing (it no longer lets a deploy create them). Make sure they exist and carry the `ManagedBy=Infoblox-Sales-Demo` tag.
+4. **Shared AWS network.** Readiness FAILS and `demo deploy` refuses when the shared VPC, subnet, route table or VGW is missing; SE deployments never create them. To create them once, an administrator runs a deploy with `INFOBLOX_DEMO_ADMIN_BOOTSTRAP=1` under a role that has `docs/iam/admin-bootstrap-policy.example.json`, or creates them by hand with the `ManagedBy=Infoblox-Sales-Demo` tag.
+5. **IAM.** Compare the controller role with `docs/iam/controller-role-policy.example.json`: deletes, terminate and start are limited to `ManagedBy=Infoblox-Sales-Demo` resources, `ec2:StartInstances` is new, and shared-network creation is no longer needed by the controller role.
 
 ## 6. Expiry report (host timer)
 

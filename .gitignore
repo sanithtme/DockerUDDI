@@ -11,3 +11,10 @@ reports/
 deployment-state/
 .demo-secrets/
 .pending-plan.json
+.scannerwork/
+*.egg-info/
+logs/
+*.pem
+*.key
+allocations.db
+expiry-report.json

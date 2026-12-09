@@ -95,6 +95,24 @@ New in 1.3.0:
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
 - **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend (only the headless run above), concurrent runtimes, the image on the Amazon Linux controller.
 
+## Administrator-managed shared network, IAM examples and repository hygiene
+
+- **SE deploys never create shared AWS infrastructure.** `demo deploy` refuses when the shared VPC, subnet, route table or VGW is missing, instead of creating them. An administrator creates them once with `INFOBLOX_DEMO_ADMIN_BOOTSTRAP=1`, which keeps the previous behaviour for that run.
+- **IAM examples** (`docs/iam/`):
+  - The controller role no longer includes shared-network creation; it moved to `admin-bootstrap-policy.example.json`.
+  - Deletes, terminate and start are limited to resources tagged `ManagedBy=Infoblox-Sales-Demo`.
+  - `servicequotas:ListServiceQuotas` is listed as optional.
+  - The demo-client example is now a valid policy; an empty statement list is rejected by IAM.
+  - These are examples: compare them with the deployed roles.
+- **CI:**
+  - Runs `pytest` over all tests (unittest discovery skipped the pytest-style ones) and `bash -n` on the installer.
+  - Lints `backend` and `tests` (the old path didn't exist).
+  - Adds an advisory `pip-audit`. Internal packages that pip-audit cannot resolve are reported as not audited, not as vulnerability-free.
+- **Repository:**
+  - `.scannerwork/` and the generated egg-info are no longer tracked; `.gitignore` covers them, plus logs, keys, `allocations.db` and `expiry-report.json`.
+  - The four helper scripts are now executable in Git.
+- **Tests:** `tests/test_admin_network.py` (3).
+
 ## Ten-day lifetime, expiry report and deployment docs (architecture review, batch 8)
 
 Addresses blocker B11 as far as is safe without live validation. Automatic deletion stays disabled.

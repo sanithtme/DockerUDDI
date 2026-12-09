@@ -384,6 +384,9 @@ class AWS:
         for x in xs:
             if x.get('State')!='deleted' and tags(x.get('Tags')).get('ManagedBy')==MANAGED:return x['VpnGatewayId']
         if dry:return '<new-vgw>'
+        if not os.environ.get('INFOBLOX_DEMO_ADMIN_BOOTSTRAP'):
+            raise RuntimeError('No managed VGW is attached to the shared VPC. The controller administrator attaches it once '
+                               '(INFOBLOX_DEMO_ADMIN_BOOTSTRAP=1). No changes were made.')
         g=self.ec2.create_vpn_gateway(Type='ipsec.1',AmazonSideAsn=int(self.vpn_cfg.get('aws_bgp_asn',64512)),TagSpecifications=[{'ResourceType':'vpn-gateway','Tags':[{'Key':'ManagedBy','Value':MANAGED},{'Key':'Platform','Value':'shared'}]}])['VpnGateway']['VpnGatewayId'];time.sleep(8);self.ec2.attach_vpn_gateway(VpnGatewayId=g,VpcId=vid)
         for _ in range(36):
             x=self.ec2.describe_vpn_gateways(VpnGatewayIds=[g])['VpnGateways'][0]
@@ -753,7 +756,14 @@ def deploy(a):
         except ValueError as e: raise RuntimeError(str(e)) from None     # clean CLI error, not a traceback
     # Lock before touching any shared infrastructure.
     lockfp=_lock_for(depid) if not a.dry_run else None  # noqa: F841 - holds the flock for the whole run
-    p=Platform(c['platform'],c['vpn']); env=p.shared(dry=a.dry_run)
+    p=Platform(c['platform'],c['vpn'])
+    if not a.dry_run and not os.environ.get('INFOBLOX_DEMO_ADMIN_BOOTSTRAP'):
+        probe=p.shared(dry=True)
+        missing=[k for k,v in (('VPC',probe['vpc_id']),('client subnet',probe['subnet_id']),('route table',probe['route_table_ids'][0])) if str(v).startswith('<')]
+        if missing:
+            raise RuntimeError(f"The shared AWS network is missing ({', '.join(missing)}). It is managed by the controller administrator, "
+                               'who creates it once with INFOBLOX_DEMO_ADMIN_BOOTSTRAP=1. No changes were made.')
+    env=p.shared(dry=a.dry_run)
     existing_svc=(existing_state or {}).get('service_network')
     planned_svc=existing_svc or (plan or {}).get('service_network')
     existing_tunnels=(existing_state or {}).get('tunnel_inside_cidrs')

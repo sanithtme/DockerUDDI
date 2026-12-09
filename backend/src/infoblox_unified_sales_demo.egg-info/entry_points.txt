@@ -1,2 +1,0 @@
-[console_scripts]
-demo = demo_launcher:main

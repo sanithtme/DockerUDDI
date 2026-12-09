@@ -12,6 +12,11 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "${{ matrix.python-version }}"}
       - run: pip install -e ".[dev]"
-      - run: ruff check src tests
+      - run: ruff check backend tests
         continue-on-error: true   # lint is advisory until the first clean run
-      - run: cd tests && python -m unittest discover -s . -v
+      # pytest runs both the unittest classes and the pytest-style tests (unittest discover skipped the latter).
+      - run: python -m pytest -q tests
+      - run: bash -n install-demo.sh
+      - name: Dependency audit (advisory; internal packages are reported as not audited)
+        run: pip install pip-audit && pip-audit -r requirements.txt
+        continue-on-error: true
