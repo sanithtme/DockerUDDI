@@ -5,7 +5,7 @@
   const qs = new URLSearchParams(location.search);
   // Scenario: ?scenario=… when opened as a local file; remembered in this tab when hosted where query strings are dropped.
   let stored = null; try { stored = sessionStorage.getItem('ib.preview.scenario'); } catch { /* storage unavailable */ }
-  const SC = qs.get('scenario') || stored || 'ready';
+  const SC = qs.get('scenario') || stored || 'portal';   // start at stage 1 of the SE journey
   const now = () => Date.now() / 1000;
   const DEP = 'demo-20261204-101500-a1b2c3';
   const iso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
@@ -273,17 +273,44 @@
     }
   };
 
-  // ------------------------------------------------------------------ scenario switcher
+  // ------------------------------------------------------------------ scenario switcher (the SE journey, in order)
+  // Journey stages are practice starting points: finished ones are ticked but stay clickable, and the bar moves on by
+  // itself when an install or a deployment finishes (like the step rail, which also keeps finished steps clickable).
+  const JOURNEY = [['portal', 'Portal install'], ['deploying', 'Deploy from scratch'], ['ready', 'Demo ready']];
+  const SIDE = [['plan', 'Saved plan'], ['cleanup', 'Cleanup pending']];
+  const stageNow = () => {
+    if (SC === 'plan' || SC === 'cleanup') return SC;
+    if (M.dep && M.dep.phase === 'ready') return 'ready';
+    if (SC === 'portal' && !(M.install && M.install.done)) return 'portal';
+    return 'deploying';
+  };
   document.addEventListener('DOMContentLoaded', () => {
     try { localStorage.removeItem('ib.ws'); } catch { /* ignore */ }
     const bar = document.createElement('div');
     bar.className = 'preview-bar';
-    const items = [['ready', 'Demo ready'], ['deploying', 'Deploy from scratch'], ['plan', 'Saved plan'], ['cleanup', 'Cleanup pending'], ['portal', 'Portal install']];
-    bar.innerHTML = '<b>PREVIEW · sample data</b><span>Pick a scenario. Buttons work against a fake backend.</span>' + items.map(([k, l]) => `<a href="?scenario=${k}" data-sc="${k}" class="${k === SC ? 'on' : ''}">${l}</a>`).join('');
+    let cur = stageNow();
+    const draw = () => {
+      const pos = JOURNEY.findIndex(([k]) => k === cur);
+      const doneUpTo = pos >= 0 ? pos : 1;                    // a side case implies the workspace already exists
+      bar.innerHTML = '<b>PREVIEW · sample data</b><span>Follow the SE journey in order. Finished stages are ticked and stay clickable.</span>'
+        + JOURNEY.map(([k, l], i) => `<a href="?scenario=${k}" data-sc="${k}" class="${k === cur ? 'on' : i < doneUpTo ? 'done' : ''}"><em>${i + 1}</em>${l}</a>`).join('')
+        + '<i>Side cases</i>'
+        + SIDE.map(([k, l]) => `<a href="?scenario=${k}" data-sc="${k}" class="${k === cur ? 'on' : ''}"><em>·</em>${l}</a>`).join('');
+    };
+    draw();
     bar.addEventListener('click', e => {
-      const a = e.target.closest('[data-sc]'); if (!a) return;
-      try { sessionStorage.setItem('ib.preview.scenario', a.dataset.sc); e.preventDefault(); location.hash = ''; location.reload(); } catch { /* fall back to the ?scenario= link */ }
+      const el = e.target.closest('[data-sc]'); if (!el) return;
+      try { sessionStorage.setItem('ib.preview.scenario', el.dataset.sc); e.preventDefault(); location.hash = ''; location.reload(); } catch { /* fall back to the ?scenario= link */ }
     });
-    document.body.appendChild(bar);
+    const shell = document.querySelector('.shell');           // before the page, so it can stick to the top on narrow screens
+    if (shell) shell.parentNode.insertBefore(bar, shell); else document.body.appendChild(bar);
+    const NEXT = { deploying: 'Workspace installed: you are now at step 2, Deploy from scratch.', ready: 'Deployment finished: you are now at step 3, Demo ready.' };
+    setInterval(() => {
+      const now = stageNow();
+      if (now === cur) return;
+      cur = now; draw();
+      try { sessionStorage.setItem('ib.preview.scenario', now); } catch { /* storage unavailable */ }
+      if (NEXT[now] && typeof toast === 'function') toast(NEXT[now]);
+    }, 1000);
   });
 })();

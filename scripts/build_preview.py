@@ -19,15 +19,25 @@ for name, text in (('app.js', js), ('mock', mjs)):
     assert '</script' not in text.lower(), name
 
 bar_css = """
-.preview-bar{position:fixed;left:14px;bottom:58px;width:260px;z-index:80;display:flex;flex-direction:column;gap:4px;padding:12px;border-radius:12px;
-  background:#11161B;border:1px solid #2F3942;color:#C9D1D8;font-size:12.5px;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+/* Preview layout: scenarios in their own left column, the page in the middle, the Demo Workflow rail on the right.
+   The product itself keeps the rail on the left; only the preview adds the scenario column. */
+.preview-bar{position:fixed;left:0;top:60px;bottom:0;width:240px;z-index:26;display:flex;flex-direction:column;gap:4px;padding:22px 14px;
+  overflow:auto;background:#11161B;border-right:1px solid #2F3942;color:#C9D1D8;font-size:12.5px}
+.shell{grid-template-columns:minmax(0,1fr) 288px;margin-left:240px}
+.shell>.rail{order:2;border-left:1px solid #2F3942}
+.console{left:240px;right:288px}
 .preview-bar b{color:var(--ib-green);font-size:10.5px;letter-spacing:.12em}
 .preview-bar span{color:#8F9AA3;font-size:11.5px;margin-bottom:4px}
 .preview-bar a{color:#DDE3E8;text-decoration:none;padding:6px 10px;border-radius:8px}
 .preview-bar a:hover{background:#2B333B}
 .preview-bar a.on{background:var(--ib-green);color:var(--ib-black);font-weight:600}
+.preview-bar a em{font-style:normal;display:inline-block;width:18px;color:#8F9AA3}
+.preview-bar a.on em{color:var(--ib-black)}
+.preview-bar a.done{color:#8F9AA3}
+.preview-bar a.done::after{content:' ✓';color:var(--ib-green);font-weight:600}
+.preview-bar i{font-style:normal;font-size:10.5px;letter-spacing:.08em;color:#6B7680;margin:6px 0 0 10px}
 .rail-foot{display:none}
-@media (max-width:900px){.preview-bar{left:8px;right:8px;width:auto;bottom:auto;top:118px;flex-direction:row;flex-wrap:wrap;align-items:center}.preview-bar span{display:none}}
+@media (max-width:900px){.preview-bar{position:sticky;top:60px;bottom:auto;width:auto;flex-direction:row;flex-wrap:wrap;align-items:center;border-right:0;border-bottom:1px solid #2F3942;padding:8px 10px;z-index:21}.preview-bar span,.preview-bar i{display:none}.shell{margin-left:0;grid-template-columns:minmax(0,1fr)}.shell>.rail{order:0;border-left:0}.console{left:0;right:0}}
 """
 fav = base64.b64encode((st / 'favicon.svg').read_bytes()).decode()
 
