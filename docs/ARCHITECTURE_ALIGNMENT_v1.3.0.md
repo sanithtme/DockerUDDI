@@ -17,7 +17,8 @@ Classifications: **Verified** (implemented and covered by a test), **Unverified*
 | 3 CSP safety | Fixed in the working tree | B6, B7: paged CSP listing (unverified against the live API), CREATE checkpointed immediately, ownership tags kept on UPDATE, retry-safe client and security group, CIDR check on every VPN reuse path, cleaned IDs never revived. 389 offline tests passed. |
 | 4 Honest readiness | Done in the working tree (part 1 pushed) | B8: PASS/FAIL/UNVERIFIED with honest 401/403 handling, DNS/HTTPS/TLS split, disabled services skipped, AWS and controller check cards, administrator-managed AWS values, per-realm service locations stored and locked, UNKNOWN REALM with verified migration. 414 offline tests passed. |
 | 5 Traffic correctness | Done | B10: normal DNS without threat domains, suspicious TIDE classes, scenarios offered match config, synthetic full-demo DHCP, one MAC-prefix rule, DORA counts. |
-| 6-8 | Not started | – |
+| 6 Shared allocator | Done | B9: SQLite registry shared by every runtime; atomic service/tunnel reservation across realms; plan leases; release after verified cleanup; unique MAC prefixes; host-wide DHCP lock. Verified across two containers in WSL. |
+| 7-8 | Not started | – |
 
 ## 1. Summary
 

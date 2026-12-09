@@ -601,6 +601,13 @@ def default_mac_prefix() -> str:
     env = os.environ.get("INFOBLOX_DEMO_DHCP_MAC_PREFIX")
     if env:
         return env
+    try:
+        import demo_allocator
+        alloc = demo_allocator.get()
+        if alloc:                                    # unique on this controller
+            return alloc.mac_prefix(os.environ.get("INFOBLOX_DEMO_RUNTIME_ID", "default"))
+    except Exception:
+        pass
     d = hashlib.sha256(os.environ.get("INFOBLOX_DEMO_RUNTIME_ID", "default").encode()).digest()[:2]
     return "02:" + ":".join(f"{b:02x}" for b in d)
 

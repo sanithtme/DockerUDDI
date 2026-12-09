@@ -13,6 +13,8 @@ BASE = Path(os.environ.get('INFOBLOX_DEMO_USERS_ROOT','/var/lib/infoblox-nios-xa
 REGISTRY = Path(os.environ.get('INFOBLOX_DEMO_REGISTRY','/var/lib/infoblox-nios-xaas-demo/workspaces.json'))
 # Same image and tag as install-demo.sh (tests keep the two in step).
 IMAGE = os.environ.get('INFOBLOX_DEMO_IMAGE','infoblox-nios-xaas-demo-backend-mvp:1.3.0')
+# Shared by every runtime on this controller (installer and Workspace Manager alike): the reservation registry.
+SHARED = Path(os.environ.get('INFOBLOX_DEMO_SHARED_DIR','/var/lib/infoblox-nios-xaas-demo-shared'))
 PORT_BASE = int(os.environ.get('INFOBLOX_DEMO_PORT_BASE','18000'))
 PORT_SPAN = int(os.environ.get('INFOBLOX_DEMO_PORT_SPAN','1000'))
 SOURCE_ROOT = Path(os.environ.get('INFOBLOX_DEMO_SOURCE_ROOT', str(Path(__file__).resolve().parents[2])))
@@ -86,7 +88,13 @@ def claim_port(r):
         # Reserve the port only. An existing entry keeps its customer, realm and other fields: the caller decides later
         # whether the container is recreated and then records the final state with save_registry().
         fresh={k:v for k,v in r.items() if k not in ('health','status')}
-        data[name]={**fresh,**(data.get(name) or {}),'port':r['port']}
+        # One MAC prefix per runtime on the whole controller, from the shared registry (installer runtimes use it too).
+        try:
+            import demo_allocator
+            r['mac_prefix']=demo_allocator.Allocator(SHARED/'allocations.db').mac_prefix(name)
+        except Exception:
+            pass
+        data[name]={**fresh,**(data.get(name) or {}),'port':r['port'],'mac_prefix':r['mac_prefix']}
         _write_registry(data)
     return r
 
@@ -115,6 +123,7 @@ def resolve_realm(name, requested, existing):
 
 def ensure_dirs(r):
     p=Path(r['path']); p.mkdir(parents=True,exist_ok=True); os.chmod(p,0o700)
+    SHARED.mkdir(parents=True,exist_ok=True); os.chmod(SHARED,0o700)
     return p
 
 
@@ -177,7 +186,8 @@ def docker_args(r):
     return ['docker','run','-d','--name',r['container'],'--restart','unless-stopped','--network','host',
             '--user',runtime_user(),'-e','HOME=/workspace',
             '--cap-drop','ALL',*[x for c in CAPS for x in ('--cap-add',c)],
-            '-v',f"{r['path']}:/workspace",'-e','PYTHONUNBUFFERED=1',
+            '-v',f"{r['path']}:/workspace",'-v',f"{SHARED}:/registry",'-e','INFOBLOX_DEMO_REGISTRY_DB=/registry/allocations.db',
+            '-e','PYTHONUNBUFFERED=1',
             '-e','INFOBLOX_DEMO_WORKSPACE=/workspace','-e',f"INFOBLOX_DEMO_OWNER={r['workspace']}",
             '-e',f"INFOBLOX_DEMO_CUSTOMER={r['customer']}",'-e',f"INFOBLOX_DEMO_RUNTIME_ID={r['workspace']}",
             '-e',f"INFOBLOX_DEMO_DHCP_MAC_PREFIX={r['mac_prefix']}",
@@ -199,6 +209,7 @@ def container_drift(r):
     missing=[c for c in CAPS if c not in have]
     if missing: out.append(f"missing capability {', '.join(missing)} for the traffic helpers")
     if r.get('realm') and f"{REALM_ENV}={r['realm']}" not in env.splitlines(): out.append(f"realm not pinned to {LABELS[r['realm']]}")
+    if 'INFOBLOX_DEMO_REGISTRY_DB=/registry/allocations.db' not in env.splitlines(): out.append('no shared reservation registry mounted')
     return out
 
 

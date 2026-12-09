@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os, hashlib
 import ipaddress
 import json
@@ -418,8 +419,10 @@ def cmd_dhcp_synthetic(cfg: Config, args: argparse.Namespace) -> int:
     use_dras = cfg.dhcp.provider in ("auto", "dra") and shutil.which(cfg.dhcp.dra.binary) is not None
     provider = (DRADHCPProvider(cfg.dhcp.server, cfg.dhcp.dra, cfg.dhcp.port, dry_run=args.dry_run) if use_dras else
                 NativeDHCPProvider(cfg.dhcp.server, cfg.dhcp.dra, cfg.dhcp.native, cfg.dhcp.port, dry_run=args.dry_run))
-    results = run_dhcp_operation(provider, args.dhcp_operation, clients,
-                                 0.0 if args.dry_run else cfg.dhcp.delay_between)
+    import demo_allocator
+    with (contextlib.nullcontext() if args.dry_run else demo_allocator.dhcp_lock()):   # one runtime on UDP 67 at a time
+        results = run_dhcp_operation(provider, args.dhcp_operation, clients,
+                                     0.0 if args.dry_run else cfg.dhcp.delay_between)
     ledger = ledger_for(cfg)
     for r in results:
         record_dhcp(ledger, r)

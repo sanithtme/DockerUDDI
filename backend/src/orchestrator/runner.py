@@ -193,9 +193,12 @@ class DemoOrchestrator:
                     eligible = synthetic_clients(opts.dhcp_clients)
                     ops = ["request", opts.dhcp_operation] if opts.dhcp_operation != "request" else ["request"]
                     results = []
-                    for op in ops:
-                        results.extend(run_dhcp_operation(prov, op, eligible, self.cfg.dhcp.delay_between
-                                                          if not opts.dry_run else 0.0))
+                    import contextlib
+                    import demo_allocator
+                    with (contextlib.nullcontext() if opts.dry_run else demo_allocator.dhcp_lock()):  # one runtime on UDP 67 at a time
+                        for op in ops:
+                            results.extend(run_dhcp_operation(prov, op, eligible, self.cfg.dhcp.delay_between
+                                                              if not opts.dry_run else 0.0))
                     for res in results:
                         record_dhcp(ledger, res)
                     ok = sum(1 for x in results if x.ok)

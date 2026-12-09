@@ -3,7 +3,7 @@ import argparse, hashlib, ipaddress, json, os, secrets, socket, string, struct, 
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from demo_realm import portal, check_runtime, check_state, describe, realm_for_url
-import demo_locations
+import demo_locations, demo_allocator
 import boto3, requests, yaml
 from botocore.exceptions import ClientError
 
@@ -690,6 +690,10 @@ def _select_deployment(a):
         return plan['deployment_id'],plan,True
     raise RuntimeError('No resumable deployment found. Use deploy --new (or deploy --dry-run --new) to intentionally create a new deployment.')
 
+def _service_network(cidr):
+    hs=list(ipaddress.ip_network(cidr).hosts())
+    return {'cidr':str(cidr),'dns':str(hs[2]),'neighbours':[str(hs[3]),str(hs[4])]}
+
 def _checkpoint(depid,phase,base=None,**updates):
     st=dict(base or _load_state(depid) or {})
     st.update(updates); st['deployment_id']=depid; st['phase']=phase
@@ -741,12 +745,24 @@ def deploy(a):
     p=Platform(c['platform'],c['vpn']); env=p.shared(dry=a.dry_run)
     existing_svc=(existing_state or {}).get('service_network')
     planned_svc=existing_svc or (plan or {}).get('service_network')
-    svc=p.reserve_service(depid,dry=a.dry_run,planned=planned_svc)
     existing_tunnels=(existing_state or {}).get('tunnel_inside_cidrs')
     planned_tunnels=existing_tunnels or (plan or {}).get('tunnel_inside_cidrs')
     if plan and not existing_state:
         p.revalidate_plan(depid,planned_svc,planned_tunnels)
-    tunnel_cidrs=p.reserve_tunnel_cidrs(depid,planned=planned_tunnels)
+    alloc=demo_allocator.get()
+    if alloc:
+        # Host-wide atomic reservation across every runtime and realm (closes the window before CGWs exist in AWS).
+        pool=c['platform']['service_network_pool']
+        svc_cidr,tunnel_cidrs=alloc.reserve_networks(depid,pool=pool['cidr'],prefix=int(pool.get('prefix',24)),
+            tunnel_candidates=[f'169.254.{t}.0/30' for t in range(21,255)],aws_service=p.used_service_networks(),aws_tunnels=p.used_tunnel_cidrs(),
+            planned_service=(planned_svc or {}).get('cidr'),planned_tunnels=planned_tunnels,runtime_id=os.environ.get('INFOBLOX_DEMO_RUNTIME_ID'),
+            realm=realm_for_url(url),lease=bool(a.dry_run and is_new and not existing_state))
+        svc=planned_svc or _service_network(svc_cidr)
+    else:
+        print('WARNING: no shared reservation registry (/registry) is mounted; networks are checked against AWS and this '
+              'runtime only. Recreate the runtime with the current installer or Workspace Manager.',flush=True)
+        svc=p.reserve_service(depid,dry=a.dry_run,planned=planned_svc)
+        tunnel_cidrs=p.reserve_tunnel_cidrs(depid,planned=planned_tunnels)
     vpn_cfg=dict(c['vpn']); vpn_cfg['tunnel_inside_cidrs']=tunnel_cidrs
     env['service_network']=svc['cidr']
     cc=dict(c['infoblox']); cc.update({'universal_service_name':f'Infoblox-NIOS-XaaS-{safe(depid)}','service_ip':svc['dns'],'service_neighbour_ips':svc['neighbours']}); cs=CSP(cc,depid,new_mode=is_new)
@@ -1007,6 +1023,8 @@ def _cleanup_locked(c,st,depid):
         verdict='unverifiable'; detail+=f' (CSP check failed: {e})'
     if verdict=='absent':
         _checkpoint(depid,'cleaned',st,csp_cleanup='verified-absent',cleaned_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
+        alloc=demo_allocator.get()
+        if alloc: alloc.release(depid)      # networks return to the shared pool only after verified removal
         if kpath(depid).exists(): kpath(depid).unlink()
         print(f'✓ Deployment {depid} fully cleaned (CSP endpoint verified absent). Shared VPC/VGW retained.'); return
     _checkpoint(depid,'aws-cleaned',st,csp_cleanup='manual-required' if verdict=='present' else 'unverified',csp_cleanup_detail=detail)

@@ -95,6 +95,23 @@ New in 1.3.0:
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
 - **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend (only the headless run above), concurrent runtimes, the image on the Amazon Linux controller.
 
+## Shared reservation registry across runtimes and realms (architecture review, batch 6)
+
+Fixes blocker B9: two runtimes, in any realm, could choose the same service /24 or tunnel /30 before the first one's customer gateways existed in AWS.
+
+- **Registry** (`backend/src/demo_allocator.py`): one SQLite database on the controller, `/var/lib/infoblox-nios-xaas-demo-shared/allocations.db` (override with `INFOBLOX_DEMO_SHARED_DIR`).
+  - Every runtime container mounts it at `/registry`, whether made by the installer or the Workspace Manager.
+  - A deployment reserves its service network and both tunnel CIDRs in one `BEGIN IMMEDIATE` transaction, skipping live reservations of every realm and anything AWS already shows.
+- **Leases:** a dry-run plan's reservation is a 24-hour lease. A real deployment's reservation never expires; it is released only when cleanup verifies the resources are gone.
+- **Held networks:** a saved plan or checkpoint whose network is held by another deployment is refused before any Infoblox or AWS change.
+- **Unique MAC prefix per runtime:** the registry also allocates one synthetic-DHCP MAC prefix per runtime, unique on the controller. The Workspace Manager, the DHCP commands and the GUI all use it.
+- **Host-wide DHCP lock:** synthetic DHCP sends (`demo dhcp synthetic` and the full demo) take a lock, because every runtime shares the host network and UDP 67. A second runtime waits up to two minutes, then gets a clear message.
+- **No registry mounted** (older containers, or bare CLI use): the engine warns and keeps the previous AWS-plus-local check. The Workspace Manager reports a missing mount as drift and recreates the container when it is idle.
+- **Installer:** bootstraps the shared directory (0700, with sudo only if it is missing) and mounts it.
+- **Tests:** `tests/test_allocator.py` (12), including 16 concurrent reservations from 8 processes with no overlap, and the engine refusing a plan whose network another runtime holds.
+- **Checked in WSL:** two separate containers reserving at the same time through one registry made 40 reservations with no overlap, and each got its own MAC prefix.
+- **Migration:** recreate existing runtimes with the current installer or Workspace Manager, so they mount `/registry`. Their recorded networks are respected through the AWS check until they are recreated.
+
 ## Traffic correctness (architecture review, batch 5)
 
 Fixes blocker B10: the demo traffic told the wrong story.

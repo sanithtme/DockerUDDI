@@ -2,6 +2,8 @@
 set -euo pipefail
 IMAGE="infoblox-nios-xaas-demo-backend-mvp:1.3.0"
 BASE="${INFOBLOX_DEMO_RUNTIME_ROOT:-/var/lib/infoblox-nios-xaas-demo-mvp}"
+# Shared by every runtime on this controller (installer and Workspace Manager): network reservation registry.
+SHARED="${INFOBLOX_DEMO_SHARED_DIR:-/var/lib/infoblox-nios-xaas-demo-shared}"
 
 fail(){ echo "ERROR: $*" >&2; exit 2; }
 command -v docker >/dev/null 2>&1 || fail "Docker is required on the controller."
@@ -16,6 +18,10 @@ fi
 [ -w "$BASE" ] || fail "$BASE is not writable by $(id -un). Ask the controller admin to chown it to the demo service account."
 mkdir -p "$BASE/users"
 chmod 700 "$BASE" "$BASE/users" 2>/dev/null || true
+if [ ! -d "$SHARED" ]; then
+  sudo mkdir -p "$SHARED" && sudo chown "$(id -u):$(id -g)" "$SHARED" && sudo chmod 700 "$SHARED"
+fi
+[ -w "$SHARED" ] || fail "$SHARED is not writable by $(id -un). Ask the controller admin to chown it to the demo service account."
 
 docker info >/dev/null 2>&1 || fail "Docker daemon is unavailable to this account. Reconnect after Docker group/service access is configured."
 
@@ -47,7 +53,7 @@ docker run -d --name "$CONTAINER" --restart unless-stopped --network host \
   --cap-drop ALL --cap-add NET_RAW --cap-add NET_BIND_SERVICE \
   -e PYTHONUNBUFFERED=1 -e INFOBLOX_DEMO_OWNER="$SAFE_SE" -e INFOBLOX_DEMO_CUSTOMER="$CUSTOMER" \
   -e INFOBLOX_DEMO_RUNTIME_ID="$RUNTIME" -e INFOBLOX_DEMO_WORKSPACE=/workspace \
-  -v "$WORKSPACE:/workspace" "$IMAGE" >/dev/null
+  -v "$WORKSPACE:/workspace" -v "$SHARED:/registry" -e INFOBLOX_DEMO_REGISTRY_DB=/registry/allocations.db \n  "$IMAGE" >/dev/null
 
 cleanup_failed(){ docker logs --tail 80 "$CONTAINER" >&2 2>/dev/null || true; docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
 

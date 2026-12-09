@@ -130,6 +130,7 @@ class Ports(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.patches = [mock.patch.object(dw, "REGISTRY", Path(self.tmp.name) / "workspaces.json"),
                         mock.patch.object(dw, "BASE", Path(self.tmp.name) / "users"),
+                        mock.patch.object(dw, "SHARED", Path(self.tmp.name) / "shared"),
                         mock.patch.object(dw, "container_status", lambda r: "not-created"),
                         mock.patch.object(dw, "_port_bound", lambda p: False)]
         for p in self.patches: p.start()
@@ -183,6 +184,7 @@ class NoRecreateDuringJob(unittest.TestCase):
             cmds.append(list(cmd)); return subprocess.CompletedProcess(cmd, 0, "", "")
         with tempfile.TemporaryDirectory() as tmp, \
              mock.patch.object(dw, "REGISTRY", Path(tmp) / "workspaces.json"), mock.patch.object(dw, "BASE", Path(tmp) / "users"), \
+             mock.patch.object(dw, "SHARED", Path(tmp) / "shared"), \
              mock.patch.object(dw.subprocess, "run", fake_run), mock.patch.object(dw, "container_drift", lambda r: []), \
              mock.patch.object(dw, "container_status", lambda r: "running"), mock.patch.object(dw, "_port_bound", lambda p: False), \
              mock.patch.object(dw, "job_running", lambda r: True), mock.patch.object(dw, "wait_health", lambda r: {"ok": True}):

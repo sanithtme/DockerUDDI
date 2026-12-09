@@ -628,8 +628,8 @@ def _traffic_view():
     tc=_telemetry_cfg(); cfg=_config()
     dns=tc.get("dns") or {}; dhcp=tc.get("dhcp") or {}; ipam=tc.get("ipam") or {}
     helper=next((c for c in ((_readiness or {}).get("checks") or []) if c.get("name")=="Traffic helpers"),None)
-    mp=os.environ.get("INFOBLOX_DEMO_DHCP_MAC_PREFIX") or ("02:"+":".join(f"{b:02x}" for b in __import__("hashlib").sha256(
-        os.environ.get("INFOBLOX_DEMO_RUNTIME_ID","default").encode()).digest()[:2]))
+    from generators.dhcp import default_mac_prefix
+    mp=default_mac_prefix()                                   # same rule the DHCP commands use
     import shutil as _sh
     return {"dns_source_mode":dns.get("source_mode") or (cfg.get("telemetry_integration") or {}).get("dns_source_mode") or "direct",
             "dns_server":dns.get("server"),"telemetry_config":bool(tc),
