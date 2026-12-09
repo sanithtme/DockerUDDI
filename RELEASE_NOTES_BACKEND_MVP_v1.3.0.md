@@ -95,6 +95,14 @@ New in 1.3.0:
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
 - **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend (only the headless run above), concurrent runtimes, the image on the Amazon Linux controller.
 
+## Step 3 and portal commands
+
+- **Save and continue to Provision.** Step 3 has a footer button that saves unsaved parameters (or creates `config.yaml`) and opens step 4. It reads "Continue to Provision" when nothing changed, and stays on step 3 with the errors listed when saving fails.
+- **Shared AWS connection summary.** The AWS and VPN & BGP cards fold into one read-only card when all their fields are administrator-managed: AWS region, demo client instance type and both ASNs, with why they are fixed. Each deployment's own service network, tunnels, customer gateways and VPNs are still chosen automatically. With `INFOBLOX_DEMO_ADMIN_EDIT=1` the editable cards return.
+- **`demo-portal` and `demo-workspace` are installed commands.** They were documented but not declared in `pyproject.toml`, so `pip install -e .` did not create them. Both now resolve in editable and wheel installs; `tests/test_console_scripts.py` guards the declarations.
+- **Starting the GUI on the controller:** `demo-portal --host 127.0.0.1 --port 8787` on the controller, and the SSM port forward from the SE's own workstation (the SSO profile exists only there).
+- **Tests:** 464 passed offline. Step 3 checked headless (jsdom) for the locked, admin-edit and failed-save cases.
+
 ## One command for demo traffic, and a simpler Demo Center
 
 - **`demo traffic` is the one command.** It runs these stages in order: deployment readiness, Asset Insights discovery, TIDE (fetched when no snapshot exists), asset correlation, demo zone and DHCP network, DNS, Threat Defense, synthetic DHCP, then the verification checklist and summary. `demo discover` and `demo prepare` stay for troubleshooting.
