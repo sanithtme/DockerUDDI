@@ -193,6 +193,12 @@ function derive() {
     rec: s.reconciliation?.state, cfgExists: !!s.config_exists, connected: !!S.state,
   };
 }
+// A local checkpoint exists but readiness has not (yet) reconciled it with AWS and Infoblox, so it is not shown as live.
+function unverifiedBanner(x) {
+  return banner('warn', 'key', 'Local record found, not yet verified',
+    x.authed ? 'Run the access check in step 2 so the record can be reconciled with AWS and Infoblox.' : 'Validate the API key so the record can be reconciled with AWS and Infoblox.',
+    '<button class="btn sm" data-goto="access">Go to step 2</button>');
+}
 
 /* ------------------------------------------------------------------ UI helpers */
 function toast(msg, tone = '') {
@@ -647,8 +653,8 @@ function renderStatus(x) {
     const b = $('#finishCleanup');
     if (b) { gate(b, x.running, 'An operation is running'); b.onclick = () => busy(b, 'Checking…', () => runAction('cleanup', { confirm_deployment_id: cp.deployment_id }).catch(e => reportError(e, 'Cleanup: '))); }
   }
-  else if (!d) ban.innerHTML = x.s.local_record_detected && !x.authed
-    ? banner('warn', 'key', 'Local record found, not yet verified', 'Validate the API key so the record can be reconciled with AWS and Infoblox.', '<button class="btn sm" data-goto="access">Go to step 2</button>')
+  else if (!d) ban.innerHTML = x.s.local_record_detected
+    ? unverifiedBanner(x)
     : banner('', 'info', 'No active deployment', 'Provision NIOS-XaaS in step 4 to see live status here.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
   else if (x.ready) ban.innerHTML = banner('ok', 'check', 'DEMO READY', `Deployment <b class="mono">${esc(d.deployment_id)}</b> · service IP <b class="mono">${esc(d.service_ip)}</b> · updated ${esc(d.last_updated_at || '—')}`);
   else if (x.attention) ban.innerHTML = banner('warn', 'alert', 'BGP attention required', `${esc(d.last_error || 'BGP readiness timeout')}. State is preserved; resume from step 4 after fixing connectivity.`, '<button class="btn sm" data-goto="provision">Go to step 4</button>');
@@ -714,6 +720,7 @@ function renderDiscovery(x) {
   ['discoverBtn', 'tideBtn', 'prepareBtn'].forEach(id => gate($('#' + id), !!why, why));
   if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
   else if (!x.authed) ban.innerHTML = banner('warn', 'key', 'API key required', 'The inventory is shown once the API key is validated for this session.', '<button class="btn sm" data-goto="access">Go to step 2</button>');
+  else if (!x.d && x.s.local_record_detected) ban.innerHTML = unverifiedBanner(x);
   else if (!x.ready) ban.innerHTML = banner('warn', 'rocket', 'Discovery runs against a DEMO READY deployment', 'It uses the deployment\'s portal and traffic settings. Finish provisioning first.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
   else if (d?.error) ban.innerHTML = banner('bad', 'alert', 'Device inventory unreadable', esc(d.error));
   else if (!d) ban.innerHTML = banner('', 'db', 'No devices discovered yet', 'Select <b>Refresh devices</b> to pull the tenant\'s Asset Insights inventory, or <b>Prepare both</b> to also snapshot TIDE threat domains.');
@@ -798,8 +805,10 @@ function renderServices(x) {
     b.onclick = () => serviceAction(b);
   });
   gate($('#svcApply'), !changed || lockToggles, !changed ? 'No changes to apply' : 'Wait for the running operation');
-  $('#dataAssets').textContent = data.assets ?? '—';
-  $('#dataTide').textContent = data.tide_domains ?? '—';
+  // Same local files step 6 shows; state.data is withheld until the deployment is verified.
+  const ins = S.insights || {};
+  $('#dataAssets').textContent = data.assets ?? ins.discovery?.assets ?? '—';
+  $('#dataTide').textContent = data.tide_domains ?? ins.tide?.count ?? '—';
 }
 async function serviceAction(btn) {
   await busy(btn, 'Starting…', async () => {
@@ -852,6 +861,7 @@ function buildTraffic() {
 function renderTraffic(x) {
   const ban = $('#trafficBanner'), data = x.s.data || {};
   if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
+  else if (!x.d && x.s.local_record_detected) ban.innerHTML = unverifiedBanner(x);
   else if (!x.ready) ban.innerHTML = banner('warn', 'rocket', 'Traffic needs a DEMO READY deployment', 'Queries go only to this deployment\'s NIOS-XaaS service IP. Finish provisioning first.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
   else if (data.assets == null) ban.innerHTML = banner('warn', 'db', 'Discover devices first', 'DNS and Threat Defense runs send queries on behalf of Asset Insights devices. Run <b>Prepare both</b> once in step 6. The Full demo tab does this automatically.', '<button class="btn sm" data-goto="discovery">Go to step 6</button>');
   else if (!x.trafficReady) ban.innerHTML = banner('warn', 'info', 'Traffic APIs not fully verified', 'Asset Insights or TIDE did not pass the access check; some runs may fail.', '<button class="btn sm" data-goto="access">Review</button>');

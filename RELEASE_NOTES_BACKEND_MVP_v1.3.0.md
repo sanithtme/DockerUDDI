@@ -78,20 +78,25 @@ New in 1.3.0:
 
 ## Validation performed
 
-- Full offline suite on Linux (WSL Ubuntu, Python 3.12): **340 passed, 0 failed**. That includes 49 lifecycle/realm/edns tests, 14 new web-layer tests (`tests/test_web_realms.py`) and 11 helper tests (`tests/test_traffic_helpers.py`). The helper tests compile the real `ibdemo-dnssend` and verify its packets and checksums with scapy.
+- Full offline suite on Linux (WSL Ubuntu, Python 3.12): **346 passed, 0 failed**. That includes 49 lifecycle/realm/edns tests, 20 new web-layer tests (`tests/test_web_realms.py`, `tests/test_web_insights.py`) and 11 helper tests (`tests/test_traffic_helpers.py`). The helper tests compile the real `ibdemo-dnssend` and verify its packets and checksums with scapy.
 - Python compile of all changed modules, `bash -n` on the installer and sync script, `node --check` on the UI and preview script.
 - Wheel build from a clean copy, with contents verified.
 - **Docker image built and run in WSL** (Docker Engine 29.1.3, Ubuntu 24.04), with no API key and no AWS or Infoblox calls:
-  - **Image:** 331 MB. Contains only `backend/`, `config/`, `data/`, `vendor/` and `requirements.txt`: no `.git`, state, secrets, keys or local config.
+  - **Image:** 332 MB (rebuilt 2026-12-09 with the discovery and traffic views). Contains only `backend/`, `config/`, `data/`, `vendor/` and `requirements.txt`: no `.git`, state, secrets, keys or local config.
   - **Installer:** the real `./install-demo.sh`, run as a non-root user with realm EU, passed every preflight. The container runs as uid 1000, host network, `--cap-drop ALL` plus only the helper capabilities (see below), not privileged. The workspace is 0700, `config.yaml` is 0600 and contains `realm: eu` with `https://csp.eu.infoblox.com`.
   - **CLI:** `demo status` works. `demo readiness` without a key gives a clean error (exit 2). A config switched to another realm is refused. `demo cleanup` refuses and leaves the checkpoint byte-for-byte unchanged. `demo deploy` against a checkpoint from another realm is refused before any AWS call.
   - **Browser UI:** `demo web start` binds `127.0.0.1` only. It reports the pinned realm, answers 409 to cleanup and 400 to a realm change, and serves the realm selector.
+  - **Discovery and traffic views** on a seeded workspace (sample inventory, TIDE snapshot, run ledger, ready checkpoint), with a placeholder key held in memory only:
+    - `/api/insights` returns `{"locked": true}` until a key is set. It then returns the expected counts and run results, without DHCP command lines or tool output.
+    - Every invalid request is refused before a job starts: 409 without a ready deployment, 412 without a key, and 400 for an unknown device, bad DNS name, bad query type, bad identity mode or bad lease operation.
+    - The real UI, run headless (jsdom) against the container, renders steps 5–8 from live API responses with no script errors and only GET requests.
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
-- **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend, concurrent runtimes, the image on the Amazon Linux controller.
+- **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend (only the headless run above), concurrent runtimes, the image on the Amazon Linux controller.
 
 ## Fixed after the Docker test
 
 - **`demo web` never reached the web server.** The launcher defined the browser-UI commands but never routed `web` to them; this dates back to the first MVP commit. `demo web start` therefore failed with "invalid choice: 'web'", and portal-created containers (command `demo web foreground`) could not start. It is now routed, the help text lists it, and a regression test covers it.
+- **Unverified deployment record shown as missing.** Steps 5, 6 and 8 said "No active deployment" or "Finish provisioning" when a local checkpoint existed but readiness had not reconciled it. They now say the record is not yet verified and point to step 2. The step 7 data summary now shows the same inventory and TIDE counts as step 6 instead of "—".
 - **Portal containers briefly reported an invalid portal.** Before `demo setup` writes `config.yaml`, `/api/health` compared the pinned realm with the template's US default. A pinned runtime now reports its own portal from the start.
 
 ## Raw-socket and DHCP traffic in containers: capability-scoped helpers
