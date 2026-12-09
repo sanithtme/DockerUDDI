@@ -1868,6 +1868,7 @@ async function cleanup() {
 /* ------------------------------------------------------------------ 6 discovery */
 async function loadInsights() {
   if (!base() || !derive().authed) { S.insights = null; return; }
+  S.insightsTried = true;
   try { const r = await wsApi('/insights'); S.insights = r.locked ? null : r; } catch { /* keep the last view */ }
 }
 const when = iso => { if (!iso) return '—'; const t = new Date(iso); return isNaN(t) ? String(iso) : t.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
@@ -2164,7 +2165,9 @@ async function refresh() {
   } else { S.state = null; }
   trackJob();
   // Inventory and run results matter only on the discovery / services / traffic steps.
-  if (['discovery', 'services', 'traffic'].includes(S.active) || S.insightsDue) { S.insightsDue = false; await loadInsights(); }
+  // Load the inventory once after the key is set so the step-6 tick is right on any step; then only where it is shown.
+  const firstLoad = !S.insightsTried && S.state?.credentials?.infoblox_api_key_configured;
+  if (['discovery', 'services', 'traffic'].includes(S.active) || S.insightsDue || firstLoad) { S.insightsDue = false; await loadInsights(); }
   render();
 }
 function schedule(ms) {
