@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, hashlib, ipaddress, json, os, secrets, string, time, sys, threading, fcntl
+import argparse, hashlib, ipaddress, json, os, secrets, socket, string, struct, time, sys, threading, fcntl
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from demo_realm import portal, check_runtime, check_state, describe
@@ -447,6 +447,18 @@ class AWS:
             if dry:print('PLAN route propagation:',rt);continue
             x=self.ec2.describe_route_tables(RouteTableIds=[rt])['RouteTables'][0]
             if not any(z.get('GatewayId')==vgw for z in x.get('PropagatingVgws',[])):self.ec2.enable_vgw_route_propagation(RouteTableId=rt,GatewayId=vgw)
+    def service_routes(self,vgw,service_ip):
+        """Live check that every shared route table propagates from the VGW and has an active route to the service IP
+        through it. Returns (ok, detail)."""
+        ip=ipaddress.ip_address(service_ip); bad=[]
+        for rt in self.env['route_table_ids']:
+            x=self.ec2.describe_route_tables(RouteTableIds=[rt])['RouteTables'][0]
+            if not any(z.get('GatewayId')==vgw for z in x.get('PropagatingVgws',[])):
+                bad.append(f'{rt}: route propagation from {vgw} is not enabled'); continue
+            via=[r for r in x.get('Routes',[]) if r.get('GatewayId')==vgw and r.get('State','active')=='active' and r.get('DestinationCidrBlock')
+                 and ip in ipaddress.ip_network(r['DestinationCidrBlock'],strict=False)]
+            if not via: bad.append(f'{rt}: no active route to {service_ip} via {vgw}')
+        return (not bad), ('; '.join(bad) if bad else f'{len(self.env["route_table_ids"])} route table(s) route {service_ip} via {vgw}')
     def client(self,depid,dns,dry=False):
         xs=self.ec2.describe_instances(Filters=[{'Name':'tag:DeploymentId','Values':[depid]},{'Name':'instance-state-name','Values':['pending','running','stopped']}]).get('Reservations',[])
         if xs:return xs[0]['Instances'][0]['InstanceId']
@@ -623,18 +635,68 @@ def deploy(a):
         cs.update(ep,al,outs,c['services'],tunnel_cidrs=tunnel_cidrs)
     print('  OK CSP primary and secondary AWS outside tunnel IPs updated.')
     st=_checkpoint(depid,'csp-tunnels-updated',st)
-    def on_poll(tel):
-        _checkpoint(depid,'csp-tunnels-updated',st,vpn_telemetry=tel)
-    with Progress('Waiting for selected IPsec/BGP tunnels to reach UP and learn routes'):
-        ok,telemetry=aw.wait_bgp(vp,outs,timeout=int(c['infoblox'].get('provision_timeout_seconds',900)),on_poll=on_poll)
-    if not ok:
-        _checkpoint(depid,'bgp-attention',st,vpn_telemetry=telemetry,last_error='BGP readiness timeout')
-        print('\n⚠ BGP ATTENTION REQUIRED', flush=True)
-        for i,t in enumerate(telemetry,1): print(f"  Tunnel {i}: outside={t.get('outside_ip')} status={t.get('status')} routes={t.get('routes',0)} {t.get('message') or ''}", flush=True)
-        print('Deployment state preserved. Correct connectivity/BGP, then resume (GUI: Resume deployment · CLI: demo deploy).', flush=True)
-        raise SystemExit(EXIT_ATTENTION)
-    st=_checkpoint(depid,'ready',st,vpn_telemetry=telemetry,last_error=None)
+    st=_verify_connectivity(depid,st,aw,vp,outs,vgw,c)
     print('DEMO READY deployment=',depid,'client=',client,'dns=',st['service_ip'])
+
+def _dns_query_packet(qid,name='infoblox.com'):
+    q=b''.join(bytes([len(p)])+p.encode() for p in name.strip('.').split('.'))+b'\x00'
+    return struct.pack('!HHHHHH',qid,0x0100,1,0,0,0)+q+struct.pack('!HH',1,1)    # RD, one A/IN question
+
+def service_dns_check(ip,port=53,timeout=60,interval=3,name='infoblox.com'):
+    """End-to-end check from this controller: does the NIOS-XaaS service IP answer DNS over the VPN?
+    Any well-formed reply with our query ID counts (NOERROR, NXDOMAIN, REFUSED all prove the service answers).
+    Returns (ok, detail)."""
+    RC={0:'NOERROR',1:'FORMERR',2:'SERVFAIL',3:'NXDOMAIN',4:'NOTIMP',5:'REFUSED'}
+    deadline=time.time()+timeout; last='no reply'
+    while True:
+        qid=secrets.randbelow(65536)
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as so:
+            so.settimeout(min(interval,max(0.2,deadline-time.time())))
+            try:
+                so.sendto(_dns_query_packet(qid,name),(ip,port))
+                while True:
+                    data,src=so.recvfrom(4096)
+                    if src[0]==ip and len(data)>=12 and struct.unpack('!H',data[:2])[0]==qid and data[2]&0x80:
+                        rc=data[3]&0x0F
+                        return True,f'{ip} answered DNS ({RC.get(rc,rc)} for {name} A)'
+            except socket.timeout: last=f'no DNS reply from {ip} within {interval}s'
+            except OSError as e: last=f'cannot reach {ip}:{port}: {e.strerror or e}'
+        if time.time()>=deadline: return False,last
+        time.sleep(max(0,min(interval,deadline-time.time())))
+
+def _verify_connectivity(depid,st,aw,vpns,outs,vgw,cfg,dns_check=service_dns_check):
+    """Final gate before READY: selected tunnels UP with routes, VPC routes to the service IP via the VGW, and a DNS
+    answer from the service IP. Every result is checkpointed; anything short of all three leaves the deployment in the
+    resumable attention state (exit 3), never READY."""
+    def on_poll(tel): _checkpoint(depid,'csp-tunnels-updated',st,vpn_telemetry=tel)
+    with Progress('Waiting for selected IPsec/BGP tunnels to reach UP and learn routes'):
+        ok,telemetry=aw.wait_bgp(vpns,outs,timeout=int(cfg['infoblox'].get('provision_timeout_seconds',900)),on_poll=on_poll)
+    now=lambda: time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+    checks={'bgp':{'ok':ok,'detail':'All selected tunnels UP with accepted routes' if ok else 'BGP readiness timeout','observed_at':now()}}
+    err=None if ok else 'BGP readiness timeout'
+    if ok:
+        sip=st.get('service_ip') or (st.get('service_network') or {}).get('dns')
+        with Progress('Verifying VPC routes to the NIOS-XaaS service IP'):
+            r_ok,r_detail=False,'not checked'
+            for _ in range(8):                       # propagated routes can lag the BGP session by a few seconds
+                r_ok,r_detail=aw.service_routes(vgw,sip)
+                if r_ok: break
+                time.sleep(15)
+        checks['routes']={'ok':r_ok,'detail':r_detail,'observed_at':now()}
+        if not r_ok: err=f'BGP is up but the VPC cannot route to the service IP: {r_detail}'
+        else:
+            with Progress(f'Checking that {sip} answers DNS from this controller'):
+                d_ok,d_detail=dns_check(sip)
+            checks['dns']={'ok':d_ok,'detail':d_detail,'observed_at':now()}
+            if not d_ok: err=f'BGP and routes are up but the service IP does not answer DNS: {d_detail}'
+    if err:
+        _checkpoint(depid,'bgp-attention',st,vpn_telemetry=telemetry,service_checks=checks,last_error=err)
+        print('\n⚠ CONNECTIVITY ATTENTION REQUIRED:',err, flush=True)
+        for i,t in enumerate(telemetry,1): print(f"  Tunnel {i}: outside={t.get('outside_ip')} status={t.get('status')} routes={t.get('routes',0)} {t.get('message') or ''}", flush=True)
+        print('Deployment state preserved. Correct connectivity, then resume (GUI: Resume deployment · CLI: demo deploy).', flush=True)
+        raise SystemExit(EXIT_ATTENTION)
+    for k,v in checks.items(): print(f'  OK {k}: {v["detail"]}', flush=True)
+    return _checkpoint(depid,'ready',st,vpn_telemetry=telemetry,service_checks=checks,last_error=None)
 
 def status(a):
     xs=reserved_states()
@@ -662,8 +724,10 @@ def status(a):
             print(f'{mark} {label}')
         tel=x.get('vpn_telemetry') or []
         for i,t in enumerate(tel,1): print(f"  Tunnel {i}: outside={t.get('outside_ip')} status={t.get('status')} routes={t.get('routes',0)} {t.get('message') or ''} @ {t.get('observed_at','?')}")
-        if phase=='ready': print('Result     : ✓ DEMO READY')
-        elif phase=='bgp-attention': print('Result     : ⚠ BGP ATTENTION REQUIRED — state preserved; resume with demo deploy')
+        for k,v in (x.get('service_checks') or {}).items():
+            print(f"  Check {k}: {'✓' if v.get('ok') else '✗'} {v.get('detail','')} @ {v.get('observed_at','?')}")
+        if phase=='ready': print('Result     : ✓ DEMO READY (as of the last checkpoint)')
+        elif phase=='bgp-attention': print('Result     : ⚠ CONNECTIVITY ATTENTION REQUIRED — state preserved; resume with demo deploy')
         else: print('Result     : deployment/reconciliation in progress')
         if x.get('cleanup_errors'): print('Cleanup    : ✗ last cleanup attempt failed:', '; '.join(x['cleanup_errors']))
         if x.get('last_error'): print('Last error :',x.get('last_error'))

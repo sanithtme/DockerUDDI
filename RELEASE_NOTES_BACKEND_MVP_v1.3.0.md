@@ -95,6 +95,33 @@ New in 1.3.0:
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
 - **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend (only the headless run above), concurrent runtimes, the image on the Amazon Linux controller.
 
+## Status truth (architecture review, batch 2)
+
+Fixes blocker B5: the GUI could show "Demo ready" for a deployment that wasn't working.
+
+- **READY is now gated on end-to-end checks in the engine.** After every selected tunnel is UP with routes, `_verify_connectivity` also checks:
+  - **VPC routes:** every shared route table propagates from the VGW and has an active route to the service IP through it (`AWS.service_routes`, retried for about two minutes because propagated routes can lag).
+  - **DNS:** the service IP answers a DNS query sent from the controller (`service_dns_check`). Any reply counts, including NOERROR, NXDOMAIN or REFUSED.
+  - Each result is saved in the checkpoint as `service_checks`.
+  - If either check fails, the deployment stays resumable with exit 3 and a specific `last_error`, never READY. The phase key stays `bgp-attention` for compatibility; it is labelled "connectivity attention".
+- **Partial reconciliation is never READY.**
+  - **Before:** reconciliation marked a deployment `partial` when only the AWS side or only the CSP side was found, and still flagged it verified. The GUI then showed "Demo ready" from the saved phase.
+  - **Now:** the backend computes `ready_verified`, true only when the checkpoint is `ready` and either this session's own deploy job just wrote it, or the last live reconciliation found both sides. Where tunnels are recorded, the live AWS view must also show every selected tunnel UP with routes.
+  - A reconciliation of a different deployment record doesn't count.
+- **Live tunnel view.** Reconciliation reads each selected tunnel's live AWS status, matched by outside IP. VPN connections in state `deleted` no longer count as found.
+- **Traffic gate:** services and traffic actions are refused (409) until READY is confirmed.
+- **GUI:**
+  - "Recorded as ready, not confirmed live", with the live reason (for example, "16.0.0.2 DOWN, 0 routes").
+  - A failed deploy run is shown as failed at its stage, not just "Resumable".
+  - Status facts show where the status came from: this session's deploy run, a live AWS and Infoblox check with its age, or the saved checkpoint only. They also show the engine's saved checks.
+  - Tunnels show the live AWS view when one is available.
+  - The top pill reads "Not confirmed live", "Connectivity attention" or "Deploy failed · resumable".
+- **Tests:**
+  - `tests/test_status_truth.py` (8): what may be called READY, live tunnel matching, the traffic gate.
+  - `ReadyGate` in `tests/test_deployment_lifecycle.py` (6): routes, DNS with a local responder, and READY only when BGP, routes and DNS pass.
+  - Full offline suite: 377 passed. The real UI was rendered headless for the confirmed, unconfirmed and failed states with no script errors.
+- **Not verified live:** the route and DNS checks have not run against a real VGW or NIOS-XaaS service.
+
 ## Isolation between SE runtimes (architecture review, batch 1)
 
 Fixes blockers B1, B2 and B4 from `docs/ARCHITECTURE_ALIGNMENT_v1.3.0.md`.

@@ -109,9 +109,22 @@ def _probe(method, base, path, key, *, json_body=None, params=None, timeout=12):
     except requests.RequestException as e:
         return False, f"Connectivity/API error: {e}"
 
+def _live_tunnels(st, vpns):
+    """Live AWS view of each selected tunnel, matched by the recorded outside IP (same rule as the engine)."""
+    outs=st.get("aws_outside_ips") or []; byid={v.get("VpnConnectionId"):v for v in vpns}
+    if not outs: return None
+    tunnels=[]
+    for vid,ip in zip(st.get("vpn_connection_ids") or [],outs):
+        m=[t for t in (byid.get(vid) or {}).get("VgwTelemetry") or [] if t.get("OutsideIpAddress")==ip]
+        t=m[0] if len(m)==1 else {}
+        tunnels.append({"vpn":vid,"outside_ip":ip,"status":t.get("Status") or "UNKNOWN","routes":int(t.get("AcceptedRouteCount",0) or 0),
+                        "message":t.get("StatusMessage") or ("" if m else "selected tunnel not reported by AWS")})
+    return {"tunnels":tunnels,"bgp_ready":bool(tunnels) and all(t["status"]=="UP" and t["routes"]>=1 for t in tunnels),
+            "observed_at":time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())}
+
 def _reconcile_state(st, cfg, key):
     if not st: return {"state":"none","verified":True,"detail":"No local active deployment record"}
-    depid=st.get("deployment_id")
+    depid=st.get("deployment_id"); live=None
     # Verify the AWS resources recorded in the checkpoint without modifying them.
     aws_ok=False; aws_detail="No AWS resource IDs recorded"
     try:
@@ -119,8 +132,9 @@ def _reconcile_state(st, cfg, key):
         ec2=boto3.client("ec2",region_name=st.get("region") or cfg.get("platform",{}).get("region"))
         ids=st.get("vpn_connection_ids") or []
         if ids:
-            got=ec2.describe_vpn_connections(VpnConnectionIds=ids).get("VpnConnections",[])
+            got=[v for v in ec2.describe_vpn_connections(VpnConnectionIds=ids).get("VpnConnections",[]) if v.get("State")!="deleted"]
             aws_ok=len(got)==len(ids); aws_detail=f"{len(got)}/{len(ids)} recorded VPN connections found"
+            live=_live_tunnels(st,got)
         elif st.get("client_instance_id"):
             got=ec2.describe_instances(InstanceIds=[st["client_instance_id"]]).get("Reservations",[])
             aws_ok=bool(got); aws_detail="Recorded client instance found" if got else "Recorded client instance not found"
@@ -146,9 +160,29 @@ def _reconcile_state(st, cfg, key):
         else: csp_detail=f"CSP verification HTTP {r.status_code}"
     except (requests.RequestException, RuntimeError) as e:
         csp_detail=f"CSP verification failed: {e}"
-    if aws_ok and csp_ok: return {"state":"verified","verified":True,"detail":f"{aws_detail}; {csp_detail}"}
-    if not aws_ok and not csp_ok: return {"state":"stale","verified":True,"detail":f"{aws_detail}; {csp_detail}"}
-    return {"state":"partial","verified":True,"detail":f"{aws_detail}; {csp_detail}"}
+    # "verified" means the reconciliation completed. Only state "verified" means the deployment itself was confirmed.
+    base={"deployment_id":depid,"live":live}
+    if aws_ok and csp_ok: return {**base,"state":"verified","verified":True,"detail":f"{aws_detail}; {csp_detail}"}
+    if not aws_ok and not csp_ok: return {**base,"state":"stale","verified":True,"detail":f"{aws_detail}; {csp_detail}"}
+    return {**base,"state":"partial","verified":True,"detail":f"{aws_detail}; {csp_detail}"}
+
+def _status_view(local, authed):
+    """What the GUI may show about the local deployment, and whether READY is confirmed.
+
+    READY is confirmed only when the checkpoint says ready AND either this session's own deploy job just wrote it
+    (the engine verified BGP, routes and DNS) or the last live reconciliation found both the AWS and the CSP side and,
+    where tunnels are recorded, every selected tunnel UP with routes. A partial reconciliation is never READY."""
+    rec=(_readiness or {}).get("reconciliation") or {"state":"unverified","verified":False,"detail":"Credential/readiness required"}
+    if local and rec.get("deployment_id") not in (None,local.get("deployment_id")):
+        rec={"state":"unverified","verified":False,"detail":"The last live check was for a different deployment record"}
+    fresh=bool(local and _current and _current.get("action") in {"deploy","cleanup"} and local.get("_mtime",0)>=_current["started"]-1)
+    visible=local if authed and ((rec.get("verified") and rec.get("state") in {"verified","partial"}) or fresh) else None
+    live=rec.get("live")
+    ready_verified=bool(local and local.get("phase")=="ready" and authed and
+                        (fresh or (rec.get("state")=="verified" and (live or {}).get("bgp_ready") is not False)))
+    source="job" if fresh else "live" if rec.get("state") in {"verified","partial"} else "checkpoint"
+    return {"visible":visible,"reconciliation":rec,"ready_verified":ready_verified,"status_source":source,
+            "verified_at":(_readiness or {}).get("checked_at") if source=="live" else None,"live":live if source=="live" else None}
 
 def run_readiness():
     global _readiness
@@ -569,13 +603,9 @@ class H(BaseHTTPRequestHandler):
             if not (_session_api_key or os.environ.get("INFOBLOX_API_KEY")): return self._json({"locked":True})
             return self._json(insights_view())
         if path=="/api/state":
-            local=_active_state(); authed=bool(_session_api_key or os.environ.get("INFOBLOX_API_KEY")); verified=bool(_readiness and (_readiness.get("reconciliation") or {}).get("verified"))
-            rec=(_readiness or {}).get("reconciliation") or {"state":"unverified","verified":False,"detail":"Credential/readiness required"}
-            # A record written by this session's own deploy/cleanup job is trusted for live progress,
-            # even before the next readiness run re-reconciles it against AWS/CSP.
-            fresh=bool(local and _current and _current.get("action") in {"deploy","cleanup"} and local.get("_mtime",0)>=_current["started"]-1)
-            visible=local if authed and ((verified and rec.get("state") in {"verified","partial"}) or fresh) else None
-            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"shared_identity":identity()=="ssm-user","deployment":visible,"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"portal":_portal_view(),"cleanup_enabled":CLEANUP_ENABLED,"pending_plan":_pending_plan() if authed else None,"cleanup_pending":_cleanup_pending_state() if authed else None,"data":_data_inventory() if visible else None})
+            local=_active_state(); authed=bool(_session_api_key or os.environ.get("INFOBLOX_API_KEY"))
+            sv=_status_view(local,authed); rec=sv["reconciliation"]; visible=sv["visible"]
+            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"shared_identity":identity()=="ssm-user","deployment":visible,"ready_verified":sv["ready_verified"],"status_source":sv["status_source"],"verified_at":sv["verified_at"],"live":sv["live"],"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"portal":_portal_view(),"cleanup_enabled":CLEANUP_ENABLED,"pending_plan":_pending_plan() if authed else None,"cleanup_pending":_cleanup_pending_state() if authed else None,"data":_data_inventory() if visible else None})
         if path in ("/","/index.html"): path="/index.html"
         f=(STATIC/path.lstrip("/")).resolve()
         if STATIC.resolve() not in f.parents or not f.is_file(): self.send_error(404); return
@@ -608,6 +638,9 @@ class H(BaseHTTPRequestHandler):
                         return self._json({"error":"Services and traffic need a DEMO READY deployment. Finish provisioning first."},409)
                     if not (_session_api_key or os.environ.get("INFOBLOX_API_KEY")):
                         return self._json({"error":"Enter and validate the Infoblox API key first"},412)
+                    if not _status_view(st,True)["ready_verified"]:
+                        return self._json({"error":"The deployment is recorded as ready but not confirmed live. Run the access check (step 2) "
+                                                   "or resume the deployment, then try again.","reconciliation":_status_view(st,True)["reconciliation"]},409)
                 if action in TELEMETRY_ACTIONS:
                     try: label,kind,targs=telemetry_plan(action,body)
                     except ValueError as e: return self._json({"error":str(e)},400)

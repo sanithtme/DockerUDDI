@@ -148,7 +148,10 @@
     return { se_identity: 'sanith', customer: 'ACME Bank', shared_identity: false, deployment: M.authed ? M.dep : null, local_record_detected: !!M.dep,
       local_record_phase: M.dep ? M.dep.phase : null, reconciliation: (M.readiness || {}).reconciliation || { state: 'unverified', verified: false, detail: 'Credential/readiness required' },
       job, readiness: M.readiness, credentials: { infoblox_api_key_configured: M.authed }, config_exists: M.configExists,
-      data: M.dep && M.dep.phase === 'ready' ? M.data : null, portal: PORTAL, cleanup_enabled: false, pending_plan: M.authed ? M.plan : null, cleanup_pending: M.authed ? M.cleanup : null };
+      data: M.dep && M.dep.phase === 'ready' ? M.data : null, portal: PORTAL,
+      // Mirrors the backend's status confirmation: a verified live check of a ready deployment.
+      ready_verified: !!(M.authed && M.dep && M.dep.phase === 'ready'), status_source: M.readiness ? 'live' : 'checkpoint',
+      verified_at: M.readiness ? Date.now() / 1000 - 120 : null, live: null, cleanup_enabled: false, pending_plan: M.authed ? M.plan : null, cleanup_pending: M.authed ? M.cleanup : null };
   }
   const configView = () => ({ exists: M.configExists, values: { ...values }, fields, locked: !!M.dep, realms: REALMS, portal: PORTAL, realm_pinned: 'eu',
     locked_reason: M.dep ? `Deployment ${M.dep.deployment_id} is active. Footprint parameters are locked until it is cleaned up.` : '' });

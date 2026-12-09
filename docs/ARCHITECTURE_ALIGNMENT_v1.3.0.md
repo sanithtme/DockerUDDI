@@ -13,7 +13,8 @@ Classifications: **Verified** (implemented and covered by a test), **Unverified*
 | Batch | State | Notes |
 |---|---|---|
 | 1 Portal isolation | Fixed in the working tree | B1, B2, B4 and the image tag. 14 new tests; 363 offline tests passed; checked against real containers in WSL. See the release notes. B3 (authentication) remains for batch 7. |
-| 2-8 | Not started | – |
+| 2 Status truth | Fixed in the working tree | B5: route and DNS checks before READY; partial or tunnel-down deployments never shown as READY; traffic gated on confirmation; failed and source states in the GUI. 377 offline tests passed. Not run live. |
+| 3-8 | Not started | – |
 
 ## 1. Summary
 

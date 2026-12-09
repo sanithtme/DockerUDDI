@@ -12,6 +12,7 @@ import os
 import tempfile
 import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 try:
@@ -411,6 +412,79 @@ class Telemetry(ToolCase):
         self.assertFalse(ok)
         self.assertEqual(len(polls), 1)
         self.assertEqual(tel[0]["status"], "DOWN")
+
+
+class ReadyGate(ToolCase):
+    """READY only after BGP, VPC routes to the service IP and a DNS answer from it (no AWS/CSP/network calls)."""
+    VGW, SIP = "vgw-1", "10.20.7.3"
+
+    def rt(self, propagating=True, routes=()):
+        return {"RouteTables": [{"PropagatingVgws": [{"GatewayId": self.VGW}] if propagating else [], "Routes": list(routes)}]}
+
+    def aws(self, rt):
+        ec2 = types.SimpleNamespace(describe_route_tables=lambda **kw: rt)
+        a = object.__new__(self.t.AWS); a.ec2 = ec2; a.env = {"route_table_ids": ["rtb-1"]}
+        return a
+
+    def test_service_routes_need_propagation_and_an_active_route_via_the_vgw(self):
+        route = {"DestinationCidrBlock": "10.20.7.3/32", "GatewayId": self.VGW, "State": "active", "Origin": "EnableVgwRoutePropagation"}
+        self.assertTrue(self.aws(self.rt(routes=[route])).service_routes(self.VGW, self.SIP)[0])
+        self.assertTrue(self.aws(self.rt(routes=[{**route, "DestinationCidrBlock": "10.20.7.0/24"}])).service_routes(self.VGW, self.SIP)[0])
+        ok, why = self.aws(self.rt(propagating=False, routes=[route])).service_routes(self.VGW, self.SIP)
+        self.assertFalse(ok); self.assertIn("propagation", why)
+        for bad in ({**route, "State": "blackhole"}, {**route, "GatewayId": "vgw-other"}, {**route, "DestinationCidrBlock": "10.20.8.0/24"}):
+            ok, why = self.aws(self.rt(routes=[bad])).service_routes(self.VGW, self.SIP)
+            self.assertFalse(ok); self.assertIn("no active route", why)
+
+    def test_dns_check_accepts_any_reply_and_reports_silence(self):
+        import socket, struct
+        srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); srv.bind(("127.0.0.1", 0)); port = srv.getsockname()[1]
+        def answer():
+            data, addr = srv.recvfrom(512)
+            srv.sendto(data[:2] + struct.pack("!BB", 0x81, 0x83) + data[4:], addr)   # NXDOMAIN still proves the service answers
+        t = __import__("threading").Thread(target=answer, daemon=True); t.start()
+        ok, detail = self.t.service_dns_check("127.0.0.1", port=port, timeout=5, interval=1)
+        srv.close()
+        self.assertTrue(ok, detail); self.assertIn("NXDOMAIN", detail)
+        quiet = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); quiet.bind(("127.0.0.1", 0))
+        ok, detail = self.t.service_dns_check("127.0.0.1", port=quiet.getsockname()[1], timeout=1, interval=0.3)
+        quiet.close()
+        self.assertFalse(ok); self.assertIn("no DNS reply", detail)
+
+    def verify(self, bgp=True, routes=(True, "routes ok"), dns=(True, "dns ok")):
+        tel = [{"outside_ip": "1.1.1.1", "status": "UP" if bgp else "DOWN", "routes": 2 if bgp else 0}]
+        calls = []
+        aw = types.SimpleNamespace(wait_bgp=lambda *a, **kw: (bgp, tel),
+                                   service_routes=lambda vgw, ip: calls.append("routes") or routes)
+        dns_check = lambda ip: calls.append("dns") or dns
+        st = self.t._checkpoint("demo-r", "csp-tunnels-updated", None, service_ip=self.SIP)
+        cfg = {"infoblox": {"provision_timeout_seconds": 1}}
+        with mock.patch.object(self.t.time, "sleep", lambda s: None):
+            try:
+                out = self.t._verify_connectivity("demo-r", st, aw, ["vpn-1"], ["1.1.1.1"], self.VGW, cfg, dns_check=dns_check)
+                return out, calls, None
+            except SystemExit as e:
+                return self.t._load_state("demo-r"), calls, e.code
+
+    def test_ready_only_when_bgp_routes_and_dns_all_pass(self):
+        st, calls, code = self.verify()
+        self.assertEqual((st["phase"], code, calls), ("ready", None, ["routes", "dns"]))
+        self.assertEqual(sorted(st["service_checks"]), ["bgp", "dns", "routes"])
+
+    def test_bgp_up_but_no_dns_answer_is_attention_not_ready(self):
+        st, calls, code = self.verify(dns=(False, "no DNS reply from 10.20.7.3 within 3s"))
+        self.assertEqual((st["phase"], code), ("bgp-attention", self.t.EXIT_ATTENTION))
+        self.assertIn("does not answer DNS", st["last_error"]); self.assertFalse(st["service_checks"]["dns"]["ok"])
+
+    def test_missing_route_stops_before_dns(self):
+        st, calls, code = self.verify(routes=(False, "rtb-1: no active route to 10.20.7.3 via vgw-1"))
+        self.assertEqual((st["phase"], code), ("bgp-attention", self.t.EXIT_ATTENTION))
+        self.assertNotIn("dns", calls); self.assertIn("cannot route", st["last_error"])
+
+    def test_bgp_down_runs_no_further_checks(self):
+        st, calls, code = self.verify(bgp=False)
+        self.assertEqual((st["phase"], code, calls), ("bgp-attention", self.t.EXIT_ATTENTION, []))
+        self.assertEqual(st["last_error"], "BGP readiness timeout")
 
 
 class Cleanup(ToolCase):

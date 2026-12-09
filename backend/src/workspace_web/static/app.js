@@ -188,7 +188,10 @@ function derive() {
   return {
     s, r, d, j, phase, running,
     deploying: running && j.action === 'deploy' && j.kind !== 'plan',
-    ready: phase === 'ready', attention: phase === 'bgp-attention',
+    // READY needs the backend's confirmation (live reconciliation or this session's deploy job), not just the saved phase.
+    ready: phase === 'ready' && s.ready_verified !== false, unconfirmed: phase === 'ready' && s.ready_verified === false,
+    attention: phase === 'bgp-attention',
+    failed: !!(j && !j.running && j.action === 'deploy' && j.kind !== 'plan' && j.returncode != null && j.returncode !== 0 && j.returncode !== EXIT_ATTENTION),
     authed: !!s.credentials?.infoblox_api_key_configured,
     depReady: !!r?.deployment_ready, trafficReady: !!r?.traffic_ready,
     rec: s.reconciliation?.state, cfgExists: !!s.config_exists, connected: !!S.state,
@@ -305,7 +308,9 @@ function renderTop(x) {
   else if (S.stateErr && S.ws) { tone = 'bad'; label = 'Workspace unreachable'; }
   else if (x.running) { tone = 'run'; label = x.j.label || x.j.action; }
   else if (x.ready) { tone = 'ok'; label = 'Demo ready'; }
-  else if (x.attention) { tone = 'warn'; label = 'BGP attention'; }
+  else if (x.unconfirmed) { tone = 'warn'; label = 'Not confirmed live'; }
+  else if (x.attention) { tone = 'warn'; label = 'Connectivity attention'; }
+  else if (x.failed && x.d) { tone = 'bad'; label = 'Deploy failed · resumable'; }
   else if (x.d) { tone = 'warn'; label = 'Resumable'; }
   else if (x.rec === 'stale') { tone = 'warn'; label = 'Stale local state'; }
   else if (S.mode === 'portal' && !S.ws) label = 'Select workspace';
@@ -564,17 +569,28 @@ function provDecision(x) {
   }
   if (x.ready) return banner('ok', 'check', `DEMO READY · ${esc(x.d.deployment_id)}`, `NIOS-XaaS is serving on <b class="mono">${esc(x.d.service_ip || x.d.service_network?.dns)}</b> with BGP up and routes learned.`,
     `${goto('services', 'Enable services', 'primary')}${goto('traffic', 'Generate traffic')}<button class="btn sm ghost" id="dResume">Re-run reconcile</button>`);
-  if (x.attention) return banner('warn', 'alert', 'BGP attention required', `IPsec is up but BGP/routes are not ready yet. State is preserved. Fix connectivity, then resume.${x.d.last_error ? `<br><small class="mono">${esc(x.d.last_error)}</small>` : ''}`, '<button class="btn primary" id="dResume">Resume deployment</button>');
+  if (x.unconfirmed) return unconfirmedBanner(x, '<button class="btn primary" id="dResume">Resume deployment</button>');
+  if (x.attention) return banner('warn', 'alert', 'Connectivity attention required', `The deployment is not serving yet. State is preserved. Fix connectivity, then resume.${x.d.last_error ? `<br><small class="mono">${esc(x.d.last_error)}</small>` : ''}`, '<button class="btn primary" id="dResume">Resume deployment</button>');
+  if (x.failed) return banner('bad', 'x', `Last deploy run failed at “${esc(phaseTitle(nextPhase(x.phase)))}”`, `Exit code ${esc(x.j.returncode)}. The checkpoint is kept, so resuming continues from the last completed stage. See the live console for the error.`, '<button class="btn primary" id="dResume">Resume deployment</button>');
   return banner('warn', 'sync', `Resumable at “${esc(phaseTitle(x.phase))}”`, `Deployment <b class="mono">${esc(x.d.deployment_id)}</b> is incomplete. Resume it rather than creating a new one.`, '<button class="btn primary" id="dResume">Resume deployment</button>');
 }
 const phaseTitle = k => PHASES.find(p => p.key === k)?.title || k;
+const nextPhase = k => { const o = PHASES.map(p => p.key), i = o.indexOf(k); return o[Math.min(i + 1, o.length - 1)] || o[0]; };
+// Ready in the checkpoint, but the last live check could not confirm it (partial resources, or tunnels/BGP down now).
+function unconfirmedBanner(x, actions = '') {
+  const rec = x.s.reconciliation || {}, live = x.s.live, down = (live?.tunnels || []).filter(t => !(t.status === 'UP' && t.routes > 0));
+  const why = down.length ? `Live AWS check: ${down.map(t => `${esc(t.outside_ip)} ${esc(t.status)}, ${esc(t.routes)} routes`).join(' · ')}.`
+    : rec.state === 'partial' ? `Only part of the deployment was found: ${esc(rec.detail || '')}` : 'Run the access check in step 2 to confirm it against AWS and Infoblox.';
+  return banner('warn', 'alert', 'Recorded as ready, not confirmed live', `${why} Traffic stays disabled until it is confirmed.`, `<button class="btn sm" data-goto="access">Re-check</button>${actions}`);
+}
 function phaseStates(x) {
   const order = PHASES.map(p => p.key);
   let idx = x.phase ? order.indexOf(x.phase) : -1;
-  if (x.attention) idx = 4;
+  if (x.attention || x.unconfirmed) idx = 4;
   return PHASES.map((p, i) => {
     if (i <= idx) return 'ok';
-    if (x.attention && i === 5) return x.deploying ? 'run' : 'warn';
+    if ((x.attention || x.unconfirmed) && i === 5) return x.deploying ? 'run' : 'warn';
+    if (x.failed && !x.deploying && i === idx + 1) return 'bad';
     if (x.deploying && i === idx + 1) return 'run';
     return 'pending';
   });
@@ -613,7 +629,9 @@ function renderProvision(x) {
   const pill = $('#provPill');
   if (x.deploying) { pill.className = 'pill run'; pill.innerHTML = `<span class="dot"></span>${fmtDur(x.j.elapsed)}`; }
   else if (x.ready) { pill.className = 'pill ok'; pill.textContent = 'Demo ready'; }
+  else if (x.unconfirmed) { pill.className = 'pill warn'; pill.textContent = 'Not confirmed live'; }
   else if (x.attention) { pill.className = 'pill warn'; pill.textContent = 'Attention'; }
+  else if (x.failed) { pill.className = 'pill bad'; pill.textContent = 'Failed'; }
   else if (x.d) { pill.className = 'pill warn'; pill.textContent = 'Resumable'; }
   else { pill.className = 'pill'; pill.textContent = 'Idle'; }
   $('#provSub').textContent = x.d ? `Deployment ${x.d.deployment_id}` : x.deploying ? 'Allocating a new deployment…' : 'No deployment yet';
@@ -658,10 +676,13 @@ function renderStatus(x) {
     ? unverifiedBanner(x)
     : banner('', 'info', 'No active deployment', 'Provision NIOS-XaaS in step 4 to see live status here.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
   else if (x.ready) ban.innerHTML = banner('ok', 'check', 'DEMO READY', `Deployment <b class="mono">${esc(d.deployment_id)}</b> · service IP <b class="mono">${esc(d.service_ip)}</b> · updated ${esc(d.last_updated_at || '—')}`);
-  else if (x.attention) ban.innerHTML = banner('warn', 'alert', 'BGP attention required', `${esc(d.last_error || 'BGP readiness timeout')}. State is preserved; resume from step 4 after fixing connectivity.`, '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (x.unconfirmed) ban.innerHTML = unconfirmedBanner(x, '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (x.attention) ban.innerHTML = banner('warn', 'alert', 'Connectivity attention required', `${esc(d.last_error || 'BGP readiness timeout')}. State is preserved; resume from step 4 after fixing connectivity.`, '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (x.failed) ban.innerHTML = banner('bad', 'x', 'Last deploy run failed', `Exit code ${esc(x.j.returncode)} at “${esc(phaseTitle(nextPhase(x.phase)))}”. Resume from step 4.`, '<button class="btn sm" data-goto="provision">Go to step 4</button>');
   else ban.innerHTML = banner(x.deploying ? 'run' : 'warn', 'sync', x.deploying ? 'Provisioning in progress' : 'Deployment incomplete', `Current stage: <b>${esc(phaseTitle(x.phase))}</b>`, '<button class="btn sm" data-goto="provision">View progress</button>');
 
-  const states = phaseStates(x), tel = d?.vpn_telemetry || [];
+  // Prefer the live AWS observation from the last reconciliation; otherwise the checkpoint's saved telemetry.
+  const states = phaseStates(x), liveTel = x.s.live?.tunnels || [], tel = liveTel.length ? liveTel : (d?.vpn_telemetry || []);
   const allUp = tel.length > 0 && tel.every(t => String(t.status).toUpperCase() === 'UP' && (t.routes || 0) > 0);
   const node = (icon, title, sub, ok) => `<div class="node ${ok ? 'ok' : ''}"><div class="n-ico">${ico(icon, 20)}</div><b>${title}</b><span>${esc(sub || 'pending')}</span></div>`;
   const link = (label, st) => `<div class="link ${st}"><span>${label}</span><div class="wire"></div></div>`;
@@ -684,6 +705,9 @@ function renderStatus(x) {
     ['Service network', d.service_network?.cidr], ['Service IP', d.service_ip || d.service_network?.dns], ['PoP IPs', d.pop_ips], ['VGW', d.vgw_id],
     ['Customer gateways', d.customer_gateway_ids], ['VPN connections', d.vpn_connection_ids], ['AWS outside IPs', d.aws_outside_ips], ['Tunnel inside CIDRs', d.tunnel_inside_cidrs],
     ['Demo client', d.client_instance_id], ['Last updated', d.last_updated_at], ['Reconciliation', x.s.reconciliation?.state],
+    ['Status source', statusSource(x)],
+    // Checks the engine ran before READY: saved in the checkpoint, not re-run by the live check.
+    ...Object.entries(d.service_checks || {}).map(([k, c]) => [`Saved check · ${k}`, `${c.ok ? '✓' : '✗'} ${c.detail || ''}${c.observed_at ? ` (${c.observed_at})` : ''}`]),
   ].map(([k, v]) => fact(k, v)).join('') : '<div class="empty" style="grid-column:1/-1">No resources recorded.</div>');
   const cleanupOn = !!x.s.cleanup_enabled;
   setHTML($('#cleanupText'), cleanupOn
@@ -693,6 +717,12 @@ function renderStatus(x) {
   gate($('#cleanupBtn'), !cleanupOn || !d || x.running, !cleanupOn ? 'Cleanup is disabled in this release' : !d ? 'No active deployment' : 'An operation is running');
   gate($('#statusCheckBtn'), !base() || !x.authed || x.running, 'Requires a validated workspace and no running job');
   gate($('#statusRefresh'), !base());
+}
+function statusSource(x) {
+  const s = x.s, mins = s.verified_at ? Math.max(0, Math.round((Date.now() / 1000 - s.verified_at) / 60)) : null;
+  if (s.status_source === 'job') return x.phase === 'ready' ? 'This session\'s deploy run (BGP, routes and DNS checked by the engine)' : 'Checkpoint written by this session\'s deploy run';
+  if (s.status_source === 'live') return `Live AWS and Infoblox check, ${mins === 0 ? 'just now' : `${mins} min ago`}${mins > 15 ? ' · re-check for current state' : ''}`;
+  return 'Saved checkpoint only (not a live observation)';
 }
 async function cleanup() {
   const x0 = derive(), d = x0.d; if (!d || !x0.s.cleanup_enabled) return;
