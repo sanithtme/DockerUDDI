@@ -558,14 +558,54 @@ function renderParams() {
   if (cfg.portal?.error) notes.push(banner('bad', 'alert', 'Infoblox portal configuration invalid', esc(cfg.portal.error)));
   if (cfg.locked) notes.push(banner('warn', 'lock', 'Footprint parameters locked', `${esc(cfg.locked_reason)} Services, DHCP scope and traffic settings stay editable.`));
   ban.innerHTML = notes.join('<div style="height:10px"></div>');
-  box.innerHTML = CFG_GROUPS.map(g => `<div class="card"><div class="card-head"><div class="row"><div class="ex-ico">${ico(g.ico)}</div><div><h3>${g.title}</h3><div class="sub">${g.sub}</div></div></div></div><div class="form-grid">${g.fields.map(f => fieldHtml(f, cfg)).join('')}</div></div>`).join('')
-    + `<details class="adv"><summary>Advanced network &amp; timing</summary><div class="form-grid">${CFG_ADVANCED.map(f => fieldHtml(f, cfg)).join('')}</div></details>`;
+  const groupCard = g => `<div class="card"><div class="card-head"><div class="row"><div class="ex-ico">${ico(g.ico)}</div><div><h3>${g.title}</h3><div class="sub">${g.sub}</div></div></div></div><div class="form-grid">${g.fields.map(f => fieldHtml(f, cfg)).join('')}</div></div>`;
+  // Groups whose every field is administrator-managed (AWS, VPN & BGP) are folded into one read-only
+  // summary: they are shared by every SE's deployment, so there is nothing for the SE to set.
+  const adminOnly = g => !cfg.admin_edit && g.fields.every(([k]) => cfg.fields?.[k]?.admin);
+  const shared = CFG_GROUPS.filter(adminOnly);
+  const sharedCard = shared.length ? sharedSummary(shared, cfg) : '';
+  const cards = [];
+  CFG_GROUPS.forEach(g => {
+    if (!adminOnly(g)) cards.push(groupCard(g));
+    else if (g === shared[0]) cards.push(sharedCard);
+  });
+  box.innerHTML = cards.join('')
+    + `<details class="adv"><summary>Advanced network &amp; timing</summary><div class="form-grid">${CFG_ADVANCED.map(f => fieldHtml(f, cfg)).join('')}</div></details>`
+    + `<div class="actions row params-foot"><span class="sub" id="cfgFootNote"></span><button class="btn primary" id="cfgContinue">Save and continue to Provision →</button></div>`;
+  $('#cfgContinue').onclick = continueToProvision;
+  renderParamsFoot();
   $$('[data-key]', box).forEach(el => el.addEventListener('input', () => {
     S.cfgDirty = true; el.classList.remove('invalid');
     if (el.dataset.type === 'bool') el.parentElement.lastChild.textContent = el.checked ? 'Enabled' : 'Disabled';
     $('#cfgSave').textContent = 'Save parameters •';
+    renderParamsFoot();
   }));
   $('#cfgSave').textContent = 'Save parameters';
+}
+function sharedSummary(groups, cfg) {
+  const fmt = ([k, label]) => {
+    const v = cfg.values?.[k];
+    return `<div class="kv"><span>${esc(label)}</span><b id="sv-${k.replace(/\./g, '_')}">${esc(v == null || v === '' ? '—' : v)}</b></div>`;
+  };
+  return `<div class="card shared-net"><div class="card-head"><div class="row"><div class="ex-ico">${ico('server')}</div><div><h3>Shared AWS connection <span class="lock" title="Managed by the controller administrator">${ico('lock', 13)}</span></h3>`
+    + `<div class="sub">Managed by the controller administrator · read-only</div></div></div></div>`
+    + `<div class="kv-row">${groups.flatMap(g => g.fields).map(fmt).join('')}</div>`
+    + `<small class="help">Every SE's deployment uses the same shared VPC, subnet and virtual private gateway in this region, and these BGP ASNs. Changing them would stop the tunnels or BGP from coming up. Your deployment's own service network, tunnel addresses, customer gateways and VPNs are chosen automatically when you deploy.</small></div>`;
+}
+function renderParamsFoot() {
+  const btn = $('#cfgContinue'), note = $('#cfgFootNote');
+  if (!btn) return;
+  const pending = S.cfgDirty || !S.cfg?.exists;
+  btn.textContent = `${pending ? 'Save and continue to Provision' : 'Continue to Provision'} →`;
+  if (note) note.textContent = pending ? (S.cfg?.exists ? 'You have unsaved changes.' : 'Nothing saved yet: this creates the workspace config.yaml.') : 'Parameters saved.';
+}
+async function continueToProvision() {
+  const btn = $('#cfgContinue');
+  if (S.cfgDirty || !S.cfg?.exists) {
+    const ok = await saveConfig(collectConfig(), btn);
+    if (!ok) return;
+  }
+  go('provision');
 }
 function collectConfig() {
   const out = {};
