@@ -8,7 +8,7 @@ Install Docker and the repository once, then start the localhost workspace porta
 python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
-demo-portal --host 127.0.0.1 --port 8787
+demo-portal --host 127.0.0.1 --port 8787   # registered by pip install -e . (also demo-workspace)
 ```
 
 Keep port 8787 private. SEs reach it through the approved AWS SSM port-forward workflow.

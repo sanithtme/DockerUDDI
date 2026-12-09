@@ -16,6 +16,8 @@ dev = ["pytest>=7", "ruff>=0.4"]
 
 [project.scripts]
 demo = "demo_launcher:main"
+demo-portal = "workspace_web_launcher:main"
+demo-workspace = "demo_workspace_launcher:main"
 
 [tool.setuptools]
 package-dir = {"" = "backend/src"}
