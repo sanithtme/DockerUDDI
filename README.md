@@ -54,7 +54,8 @@ demo readiness                 # config, realm, CSP auth, AWS identity, shared n
 demo deploy --dry-run --new    # plan a new deployment; saves the plan, changes nothing
 demo status
 demo deploy                    # after review: executes the saved plan, or resumes the active deployment
-demo traffic --dry-run         # after DEMO READY
+demo traffic --dry-run         # after DEMO READY: preview the run
+demo traffic                   # discovery, correlation, DNS, Threat Defense and synthetic DHCP in one command
 ```
 
 ## Browser workflow (Demo Center)

@@ -65,6 +65,7 @@ class DemoOrchestrator:
         steps: list[StepResult] = []
         ledger = ledger_for(self.cfg)
         assets: list[Asset] = []
+        ctx: dict[str, Any] = {"discovery": "not run", "discovered": 0, "eligible": 0}
         counter = [0]
 
         def nm(label: str) -> str:
@@ -85,8 +86,8 @@ class DemoOrchestrator:
                 res.status, res.detail = "failed", str(exc)
             res.elapsed_s = round(time.monotonic() - t0, 2)
             steps.append(res)
-            mark = {"ok": "OK", "warn": "WARN", "failed": "FAIL", "skipped": "SKIP"}[res.status]
-            self.emit(f"   [{mark}] {res.detail}")
+            mark = {"ok": "\u2713", "warn": "\u26a0", "failed": "\u2717", "skipped": "SKIPPED"}[res.status]
+            self.emit(f"   {mark} {res.detail}")
             if res.status == "failed" and opts.fail_fast:
                 raise _Abort(name)
             return res
@@ -106,16 +107,22 @@ class DemoOrchestrator:
                     r.status = "failed" if fails else ("warn" if any(c.status == "warn" for c in checks) else "ok")
                     r.detail = f"{len(checks)} checks, {len(fails)} failed"
 
-                pre = step(nm("Infrastructure preflight"), preflight)
+                pre = step(nm("Deployment readiness"), preflight)
                 if pre.status == "failed":
                     raise _Abort("preflight failed; fix infrastructure before running traffic")
 
                 def discover(r: StepResult) -> None:
                     if opts.skip_discovery:
-                        r.status, r.detail = "skipped", "using existing asset store"
+                        ctx["discovery"] = "skipped"
+                        r.status, r.detail = "skipped", "using existing asset store (--skip-discovery)"
                         return
-                    result, (ins, upd) = run_discovery(self.cfg, store)
+                    ctx["discovery"] = "failed"          # until the API call succeeds
+                    result, (ins, upd) = run_discovery(self.cfg, store, replace=True)
+                    ctx.update(discovery="ok", discovered=len(result.assets), eligible=result.dns_eligible)
+                    self.emit(f"   Assets discovered: {len(result.assets)}")
+                    self.emit(f"   Eligible assets: {result.dns_eligible}  (excluded: {len(result.assets) - result.dns_eligible}, no usable IP)")
                     r.data = {"raw": result.raw_count, "pages": result.pages, "assets": len(result.assets),
+                              "eligible": result.dns_eligible, "excluded": len(result.assets) - result.dns_eligible,
                               "duplicates_merged": result.duplicates_merged, "retries": result.retries,
                               "invalid_ip": result.invalid_ip, "invalid_mac": result.invalid_mac,
                               "inserted": ins, "updated": upd}
@@ -150,11 +157,29 @@ class DemoOrchestrator:
 
                 step(nm("Threat intelligence (TIDE)"), tide)
 
-                try:
-                    assets = select_assets(store, limit=opts.limit, require="any")
-                except DemoError as exc:
-                    raise _Abort(str(exc)) from exc
-                self.emit(f"   {len(assets)} asset(s) in scope")
+                # DNS and Threat Defense run as discovered devices only. A failed discovery never falls back to an
+                # older inventory, and zero eligible devices skips those modules without stopping DHCP.
+                if ctx["discovery"] == "failed":
+                    assets = []
+                else:
+                    assets = [a for a in store.list() if a.dns_eligible]
+                    if opts.limit:
+                        assets = assets[: opts.limit]
+
+                def correlate(r: StepResult) -> None:
+                    if ctx["discovery"] == "failed":
+                        r.status, r.detail = "skipped", "asset discovery failed (see above); DNS and Threat Defense skipped"
+                        return
+                    if not assets:
+                        self.emit("   No eligible assets were discovered in the selected tenant.")
+                        self.emit("   DNS and Threat Defense traffic generation skipped.")
+                        self.emit("   Synthetic DHCP traffic generation will continue independently.")
+                        r.status, r.detail = "skipped", "no eligible assets"
+                        return
+                    r.data = {"correlated": len(assets)}
+                    r.detail = f"{len(assets)} eligible asset(s) in scope, correlated by asset ID, IP and MAC"
+
+                step(nm("Asset correlation"), correlate)
 
                 mgr: list[ZoneManager] = []
 
@@ -207,31 +232,6 @@ class DemoOrchestrator:
                 if self.cfg.ipam.enabled and not opts.skip_ipam:
                     step(nm("DHCP network: create subnet/range and assign the server"), ipam)
 
-                def dhcp(r: StepResult) -> None:
-                    if opts.skip_dhcp:
-                        r.status, r.detail = "skipped", "--skip-dhcp"
-                        return
-                    prov = build_dhcp_provider(self.cfg, dry_run=opts.dry_run)
-                    # Synthetic identities only: the demo must not send DHCP as real, discovered devices.
-                    eligible = synthetic_clients(opts.dhcp_clients)
-                    ops = ["request", opts.dhcp_operation] if opts.dhcp_operation != "request" else ["request"]
-                    results = []
-                    import contextlib
-                    import demo_allocator
-                    with (contextlib.nullcontext() if opts.dry_run else demo_allocator.dhcp_lock()):  # one runtime on UDP 67 at a time
-                        for op in ops:
-                            results.extend(run_dhcp_operation(prov, op, eligible, self.cfg.dhcp.delay_between
-                                                              if not opts.dry_run else 0.0))
-                    for res in results:
-                        record_dhcp(ledger, res)
-                    ok = sum(1 for x in results if x.ok)
-                    r.data = {"provider": prov.name, "operations": ops, "ok": ok, "total": len(results)}
-                    r.detail = f"{prov.name}: {ok}/{len(results)} operations succeeded ({', '.join(ops)})"
-                    r.status = "ok" if ok == len(results) else "warn"
-                    for bad in [x for x in results if not x.ok][:5]:
-                        self.emit(f"   ! {bad.asset_id} {bad.operation}: {bad.message}")
-
-                step(nm("DHCP activity"), dhcp)
 
                 dns_gen = DNSTrafficGenerator(self.cfg)
                 settings = dns_settings(self.cfg, provider, duration=opts.duration,
@@ -240,6 +240,9 @@ class DemoOrchestrator:
                 def dns(r: StepResult) -> None:
                     if opts.skip_dns:
                         r.status, r.detail = "skipped", "--skip-dns"
+                        return
+                    if not assets:
+                        r.status, r.detail = "skipped", "no eligible assets"
                         return
                     summary = dns_gen.run(assets, dns_gen.selector_for_profile("normal"), settings,
                                           label="normal")
@@ -255,6 +258,9 @@ class DemoOrchestrator:
                 def internal(r: StepResult) -> None:
                     if not mgr:
                         r.status, r.detail = "skipped", "zones step did not complete"
+                        return
+                    if not assets:
+                        r.status, r.detail = "skipped", "no eligible assets"
                         return
                     usable = [a for a in assets if a.dns_eligible][: self.cfg.zones.query_devices]
                     rows, summary = mgr[0].query_as_assets(usable, settings, dns_gen)
@@ -280,6 +286,9 @@ class DemoOrchestrator:
                     if not wanted:
                         r.status, r.detail = "skipped", "no Threat Defense scenarios enabled"
                         return
+                    if not assets:
+                        r.status, r.detail = "skipped", "no eligible assets"
+                        return
                     ran, skipped = [], []
                     for name in wanted:
                         try:
@@ -300,6 +309,32 @@ class DemoOrchestrator:
 
                 step(nm("Threat Defense scenarios"), threat)
 
+                def dhcp(r: StepResult) -> None:
+                    if opts.skip_dhcp:
+                        r.status, r.detail = "skipped", "--skip-dhcp"
+                        return
+                    prov = build_dhcp_provider(self.cfg, dry_run=opts.dry_run)
+                    # Synthetic identities only: the demo must not send DHCP as real, discovered devices.
+                    eligible = synthetic_clients(opts.dhcp_clients)
+                    ops = ["request", opts.dhcp_operation] if opts.dhcp_operation != "request" else ["request"]
+                    results = []
+                    import contextlib
+                    import demo_allocator
+                    with (contextlib.nullcontext() if opts.dry_run else demo_allocator.dhcp_lock()):  # one runtime on UDP 67 at a time
+                        for op in ops:
+                            results.extend(run_dhcp_operation(prov, op, eligible, self.cfg.dhcp.delay_between
+                                                              if not opts.dry_run else 0.0))
+                    for res in results:
+                        record_dhcp(ledger, res)
+                    ok = sum(1 for x in results if x.ok)
+                    r.data = {"provider": prov.name, "operations": ops, "ok": ok, "total": len(results)}
+                    r.detail = f"{prov.name}: {ok}/{len(results)} operations succeeded ({', '.join(ops)})"
+                    r.status = "ok" if ok == len(results) else "warn"
+                    for bad in [x for x in results if not x.ok][:5]:
+                        self.emit(f"   ! {bad.asset_id} {bad.operation}: {bad.message}")
+
+                step(nm("Synthetic DHCP traffic"), dhcp)
+
                 def verify(r: StepResult) -> None:
                     events = ledger.since(started)
                     result = ManualChecklistVerifier().verify(self.cfg, assets, events)
@@ -313,15 +348,22 @@ class DemoOrchestrator:
             self.emit(f"\nAborted: {abort}")
 
         failed = [s for s in steps if s.status == "failed"]
+        skipped = [s for s in steps if s.status == "skipped"]
+        reached_end = any("verification checklist" in s.name for s in steps)
+        result = ("BLOCKED" if not reached_end else "COMPLETED WITH FAILURES" if failed
+                  else "COMPLETED WITH SKIPPED MODULES" if skipped
+                  else "COMPLETED WITH WARNINGS" if any(s.status == "warn" for s in steps) else "COMPLETED")
         summary = {
             "started": started, "finished": utcnow_iso(), "infrastructure": self.cfg.infrastructure.type,
             "dry_run": opts.dry_run, "assets": len(assets),
             "status": "failed" if failed else ("warn" if any(s.status == "warn" for s in steps) else "ok"),
+            "result": result, "discovery": dict(ctx),
             "steps": [s.__dict__ for s in steps],
         }
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
-        self.emit(f"\nDemo {summary['status'].upper()}. Reports: {out_dir}")
+        self.emit(f"\nResult: {result}")
+        self.emit(f"Reports: {out_dir}")
         return summary
 
 

@@ -95,6 +95,22 @@ New in 1.3.0:
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
 - **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend (only the headless run above), concurrent runtimes, the image on the Amazon Linux controller.
 
+## One command for demo traffic, and a simpler Demo Center
+
+- **`demo traffic` is the one command.** It runs these stages in order: deployment readiness, Asset Insights discovery, TIDE (fetched when no snapshot exists), asset correlation, demo zone and DHCP network, DNS, Threat Defense, synthetic DHCP, then the verification checklist and summary. `demo discover` and `demo prepare` stay for troubleshooting.
+- **Zero eligible devices is not an error.** The run prints `Assets discovered: 0`, marks correlation, DNS and Threat Defense as SKIPPED with the reason, and still runs synthetic DHCP. The result is `COMPLETED WITH SKIPPED MODULES`.
+- **A failed discovery is FAILED, not zero assets** (401, 403 and timeouts included). It never falls back to an older inventory: DNS and Threat Defense are skipped and DHCP still runs. The result is `COMPLETED WITH FAILURES`.
+- **Each run starts from a fresh inventory.** A successful discovery replaces the stored inventory, so devices from another deployment, tenant or realm are never reused.
+- **Failures stay contained.** A DNS or Threat Defense failure no longer prevents synthetic DHCP, which now runs after them.
+- **Clearer output.** Step marks are ✓, ⚠, ✗ and SKIPPED, with counts for discovered, eligible and excluded devices. Each run ends with a `Result:` line, and the summary report records `result` and the discovery outcome.
+- **Demo Center:**
+  - The rail has six steps. The separate Discover devices and Enable services steps are gone.
+  - Devices and threat domains are collected automatically once the deployment is ready, with a notification of the counts.
+  - Services are shown as a status card under Provision NIOS-XaaS, because they are chosen in step 3 and switched on by the deploy.
+  - Generate traffic opens on **Generate demo traffic**, the same workflow as `demo traffic`. It shows the last run's per-module result, and devices and TIDE as a collapsible card.
+  - The step rail is on the right.
+- **Tests:** `tests/test_unified_traffic.py` (9) covers multiple, one, zero and no eligible devices; 401, 403 and timeout; no stale inventory; repeated runs; DNS or Threat Defense failure with DHCP continuing; and DHCP failure.
+
 ## Administrator-managed shared network, IAM examples and repository hygiene
 
 - **SE deploys never create shared AWS infrastructure.** `demo deploy` refuses when the shared VPC, subnet, route table or VGW is missing, instead of creating them. An administrator creates them once with `INFOBLOX_DEMO_ADMIN_BOOTSTRAP=1`, which keeps the previous behaviour for that run.

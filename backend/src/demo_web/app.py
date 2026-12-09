@@ -656,8 +656,18 @@ def _traffic_view():
                     "relay":(dhcp.get("dra") or {}).get("relay_agent_ip"),"ip_space":ipam.get("ip_space"),"mac_prefix":mp,
                     "subnets":[f"{s.get('address')}/{s.get('cidr')}" for s in (ipam.get("subnets") or [])]}}
 
+def _last_demo():
+    """Per-module outcome of the newest `demo traffic` run (reports/demo-*/summary.json), without raw data."""
+    try:
+        files=sorted((WORKSPACE/"reports").glob("demo-*/summary.json"))
+        if not files: return None
+        x=json.loads(files[-1].read_text())
+    except (OSError,ValueError): return None
+    return {k:x.get(k) for k in ("started","finished","status","result","dry_run","assets","discovery")} | {
+        "steps":[{"name":st.get("name"),"status":st.get("status"),"detail":st.get("detail")} for st in x.get("steps",[])]}
+
 def insights_view():
-    return {"discovery":_discovery_view(),"tide":_tide_view(),"runs":_runs_view(),"traffic":_traffic_view()}
+    return {"discovery":_discovery_view(),"tide":_tide_view(),"runs":_runs_view(),"traffic":_traffic_view(),"last_demo":_last_demo()}
 
 def _known_asset(asset_id):
     try:

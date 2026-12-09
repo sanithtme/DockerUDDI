@@ -26,10 +26,10 @@ class Orchestrator(ApiCase):
         summary, log = self.run_demo(duration=1, rate=2)
         st = self.steps(summary)
         self.assertEqual(summary["status"], "warn")  # warn = bad IP/MAC in the data, as designed
-        self.assertEqual(st["Infrastructure preflight"]["status"], "ok")
+        self.assertEqual(st["Deployment readiness"]["status"], "ok")
         self.assertEqual(st["Asset discovery"]["data"]["assets"], 17)
         # DHCP uses 5 synthetic clients x (request, renew), never the Asset Insights devices.
-        self.assertEqual(st["DHCP activity"]["data"]["ok"], 10)
+        self.assertEqual(st["Synthetic DHCP traffic"]["data"]["ok"], 10)
         led = [json.loads(l) for l in next(self.tmp.rglob("run_ledger.jsonl")).read_text().splitlines() if '"kind": "dhcp"' in l]
         self.assertTrue(led and all(e["asset_id"].startswith("demo-dhcp-") for e in led))
         self.assertGreater(st["Normal DNS activity"]["data"]["total"], 20)
@@ -46,7 +46,7 @@ class Orchestrator(ApiCase):
     def test_skips_and_limit(self):
         summary, _ = self.run_demo(skip_dhcp=True, skip_td=True, limit=3, duration=1)
         st = self.steps(summary)
-        self.assertEqual(st["DHCP activity"]["status"], "skipped")
+        self.assertEqual(st["Synthetic DHCP traffic"]["status"], "skipped")
         self.assertEqual(st["Threat Defense scenarios"]["status"], "skipped")
         self.assertEqual(summary["assets"], 3)
 
@@ -71,18 +71,28 @@ class Orchestrator(ApiCase):
         self.assertIn("Aborted", log)
         self.assertEqual(summary["status"], "failed")
 
-    def test_discovery_failure_is_reported_and_stops_the_run(self):
+    def test_discovery_failure_skips_dns_and_td_but_dhcp_continues(self):
+        # A failed discovery is FAILED (not "zero assets"), never falls back to an older inventory, and does not
+        # stop the independent synthetic DHCP module.
         os.environ["INFOBLOX_API_KEY"] = "wrong"
         summary, log = self.run_demo(duration=1)
-        self.assertEqual(self.steps(summary)["Asset discovery"]["status"], "failed")
-        self.assertIn("HTTP 401", self.steps(summary)["Asset discovery"]["detail"])
-        self.assertEqual(summary["status"], "failed")
-        self.assertNotIn("Normal DNS activity", self.steps(summary))
+        st = self.steps(summary)
+        self.assertEqual(st["Asset discovery"]["status"], "failed")
+        self.assertIn("HTTP 401", st["Asset discovery"]["detail"])
+        self.assertEqual((st["Normal DNS activity"]["status"], st["Threat Defense scenarios"]["status"]), ("skipped", "skipped"))
+        self.assertEqual(st["Synthetic DHCP traffic"]["status"], "ok")
+        self.assertEqual((summary["status"], summary["result"]), ("failed", "COMPLETED WITH FAILURES"))
+        self.assertEqual(summary["discovery"]["discovery"], "failed")
 
-    def test_skip_discovery_uses_store_and_empty_store_aborts(self):
-        summary, _ = self.run_demo(skip_discovery=True)
+    def test_empty_inventory_skips_dns_and_td_and_keeps_dhcp(self):
+        summary, log = self.run_demo(skip_discovery=True)
+        st = self.steps(summary)
         self.assertEqual(summary["assets"], 0)
-        self.assertNotIn("Normal DNS activity", self.steps(summary))
+        self.assertEqual(st["Asset correlation"]["detail"], "no eligible assets")
+        self.assertEqual(st["Normal DNS activity"]["status"], "skipped")
+        self.assertEqual(st["Synthetic DHCP traffic"]["status"], "ok")
+        self.assertEqual(summary["result"], "COMPLETED WITH SKIPPED MODULES")
+        self.assertIn("Synthetic DHCP traffic generation will continue independently.", log)
 
 
 class CLI(ApiCase):

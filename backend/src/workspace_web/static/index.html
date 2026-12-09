@@ -154,6 +154,10 @@
             <div class="card-head"><div><h3>Deployment plan</h3><div class="sub">From step 3 parameters</div></div><button class="btn sm ghost" data-goto="params">Edit</button></div>
             <div class="facts" id="planFacts"></div>
           </div>
+          <div class="card">
+            <div class="card-head"><div><h3>Services on this deployment</h3><div class="sub">Chosen in step 3 and switched on by the deploy. Nothing to enable separately.</div></div><button class="btn sm ghost" data-goto="params">Change</button></div>
+            <div class="facts" id="svcStatus"></div>
+          </div>
           <div class="explain">
             <h4>Safety rules</h4>
             <div class="stack" style="gap:10px">
@@ -200,32 +204,9 @@
     </section>
 
     <!-- ============================================================ 6 DISCOVERY -->
-    <section class="panel" id="p-discovery">
-      <div class="panel-head">
-        <div>
-          <div class="eyebrow">Step 6 · Discover devices</div>
-          <h1>See the devices the demo will speak for</h1>
-          <p class="lead">Asset Insights finds the customer's devices; DNS and Threat Defense traffic is then sent on their behalf so the portal attributes activity to real assets. TIDE supplies the live threat domains used in Threat Defense scenarios.</p>
-        </div>
-        <div class="actions row"><button class="btn" id="discoverBtn">Refresh devices</button><button class="btn" id="tideBtn">Fetch TIDE domains</button><button class="btn primary" id="prepareBtn">Prepare both</button></div>
-      </div>
-      <div id="discBanner"></div>
-      <div class="grid g4" id="discStats" style="margin-top:16px"></div>
-      <div class="split" style="margin-top:16px">
-        <div class="card"><div class="card-head"><div><h3>By discovery source</h3><div class="sub">An asset can be seen by several sources</div></div></div><div class="bars" id="discSources"></div></div>
-        <div class="card"><div class="card-head"><div><h3>By device type</h3><div class="sub">Top types in the inventory</div></div></div><div class="bars" id="discTypes"></div></div>
-      </div>
-      <div class="section-title"><h2>Devices</h2><span class="line"></span><input type="search" id="devFilter" class="filter" placeholder="Filter by name, IP, MAC, type…" autocomplete="off"></div>
-      <div class="card" style="padding:0"><div class="scroll"><table class="tbl" id="devTable"></table></div></div>
-      <div class="section-title"><h2>Threat intelligence (TIDE)</h2><span class="line"></span><span class="pill" id="tidePill">Not fetched</span></div>
-      <div class="split">
-        <div class="card"><div class="card-head"><div><h3>Threat categories</h3><div class="sub" id="tideSub">Snapshot used by Threat Defense scenarios</div></div></div><div class="bars" id="tideCats"></div></div>
-        <div class="card"><div class="card-head"><div><h3>Sample domains</h3><div class="sub">First entries of the snapshot; queried only by Threat Defense runs</div></div></div><ul class="domlist mono small" id="tideSample"></ul></div>
-      </div>
-    </section>
 
-    <!-- ============================================================ 7 SERVICES -->
-    <section class="panel" id="p-services">
+    <!-- Services are chosen in step 3 and enabled by the deploy; their status shows under step 4. This panel is no longer a step. -->
+    <section class="panel hidden" id="p-services" aria-hidden="true">
       <div class="panel-head">
         <div>
           <div class="eyebrow">Step 7 · Enable services</div>
@@ -244,24 +225,41 @@
       </div>
     </section>
 
-    <!-- ============================================================ 8 TRAFFIC -->
+    <!-- ============================================================ 6 TRAFFIC -->
     <section class="panel" id="p-traffic">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 8 · Generate traffic</div>
+          <div class="eyebrow">Step 6 · Generate traffic</div>
           <h1>Generate DNS, Threat Defense and DHCP queries</h1>
           <p class="lead">Send controlled, rate-limited traffic to the deployed NIOS-XaaS service IP, so the customer sees real activity in the Infoblox Portal. Every run can be previewed first as a dry run.</p>
         </div>
       </div>
       <div id="trafficBanner"></div>
+      <details class="card devbox" id="devicesBox" style="margin-top:16px">
+        <summary><b>Devices and threat intelligence</b> <span class="muted small" id="devSummary">Collected automatically when the deployment is ready, and again by every demo traffic run</span></summary>
+        <div class="row" style="justify-content:flex-end;margin:10px 0"><div class="actions row"><button class="btn" id="discoverBtn">Refresh devices</button><button class="btn" id="tideBtn">Fetch TIDE domains</button><button class="btn primary" id="prepareBtn">Refresh both</button></div></div>
+      <div id="discBanner"></div>
+      <div class="grid g4" id="discStats" style="margin-top:16px"></div>
+      <div class="split" style="margin-top:16px">
+        <div class="card"><div class="card-head"><div><h3>By discovery source</h3><div class="sub">An asset can be seen by several sources</div></div></div><div class="bars" id="discSources"></div></div>
+        <div class="card"><div class="card-head"><div><h3>By device type</h3><div class="sub">Top types in the inventory</div></div></div><div class="bars" id="discTypes"></div></div>
+      </div>
+      <div class="section-title"><h2>Devices</h2><span class="line"></span><input type="search" id="devFilter" class="filter" placeholder="Filter by name, IP, MAC, type…" autocomplete="off"></div>
+      <div class="card" style="padding:0"><div class="scroll"><table class="tbl" id="devTable"></table></div></div>
+      <div class="section-title"><h2>Threat intelligence (TIDE)</h2><span class="line"></span><span class="pill" id="tidePill">Not fetched</span></div>
+      <div class="split">
+        <div class="card"><div class="card-head"><div><h3>Threat categories</h3><div class="sub" id="tideSub">Snapshot used by Threat Defense scenarios</div></div></div><div class="bars" id="tideCats"></div></div>
+        <div class="card"><div class="card-head"><div><h3>Sample domains</h3><div class="sub">First entries of the snapshot; queried only by Threat Defense runs</div></div></div><ul class="domlist mono small" id="tideSample"></ul></div>
+      </div>
+      </details>
       <div class="tabs" role="tablist" style="margin-top:16px">
-        <button class="tab on" data-tab="dns"><span data-ico="globe"></span>DNS queries</button>
+        <button class="tab on" data-tab="full"><span data-ico="play"></span>Generate demo traffic</button>
+        <button class="tab" data-tab="dns"><span data-ico="globe"></span>DNS queries</button>
         <button class="tab" data-tab="td"><span data-ico="shield"></span>Threat Defense</button>
         <button class="tab" data-tab="dhcp"><span data-ico="plug"></span>DHCP</button>
-        <button class="tab" data-tab="full"><span data-ico="play"></span>Full demo</button>
       </div>
 
-      <div class="tabpane on" id="tab-dns">
+      <div class="tabpane" id="tab-dns">
         <div class="split">
           <div class="card stack">
             <div><div class="field"><span>Traffic profile</span></div><div class="seg" id="dnsProfile"><button class="on" data-v="normal">Normal</button><button data-v="security-demo">Security demo</button></div><p class="small faint" style="margin-top:6px" id="dnsProfileHelp"></p></div>
@@ -292,7 +290,7 @@
       </div>
 
       <div class="tabpane" id="tab-td">
-        <div class="card"><div class="card-head"><div><h3>Scenario</h3><div class="sub">Threat domains come from the TIDE snapshot (step 6) or approved config entries.</div></div></div><div class="scen" id="tdScen"></div></div>
+        <div class="card"><div class="card-head"><div><h3>Scenario</h3><div class="sub">Threat domains come from the TIDE snapshot (fetched automatically) or approved config entries.</div></div></div><div class="scen" id="tdScen"></div></div>
         <div class="split" style="margin-top:16px">
           <div class="card stack">
             <label class="field"><span>Devices</span><div class="range"><input type="range" id="tdLimit" min="1" max="100" value="5"><output id="tdLimitO">5</output></div></label>
@@ -339,11 +337,11 @@
         <div class="card" style="padding:0"><div class="scroll"><table class="tbl" id="dhcpRuns"></table></div></div>
       </div>
 
-      <div class="tabpane" id="tab-full">
+      <div class="tabpane on" id="tab-full">
         <div class="split">
           <div class="card stack">
-            <h3>Complete customer demo</h3>
-            <p class="muted small">One click runs the full storyline against this deployment, in order:</p>
+            <h3>Generate demo traffic</h3>
+            <p class="muted small">One action, the same as <code>demo traffic</code>: it discovers devices, then runs every module. DNS and Threat Defense are skipped when no eligible devices are found; synthetic DHCP always runs.</p>
             <ul class="steps" id="fullSteps"></ul>
             <label class="switch"><input type="checkbox" id="fullSkipDhcp"><span class="track"></span>Skip DHCP</label>
             <label class="switch"><input type="checkbox" id="fullDry"><span class="track"></span>Dry run: plan only</label>
@@ -354,6 +352,10 @@
             <div class="ex"><div class="ex-ico" data-ico="clock"></div><div><b>Allow reporting time</b><span>Portal dashboards aggregate activity. Run traffic 5–10 minutes before the customer walkthrough.</span></div></div>
             <div class="ex"><div class="ex-ico" data-ico="term"></div><div><b>Watch the console</b><span>Output streams live at the bottom of the screen. Closing the browser does not stop a running job.</span></div></div>
           </div></div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="card-head"><div><h3>Last run</h3><div class="sub" id="fullResultSub">No demo traffic run yet</div></div><span class="pill" id="fullResultPill">—</span></div>
+          <ul class="steps" id="fullResult"></ul>
         </div>
       </div>
     </section>

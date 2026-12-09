@@ -28,9 +28,15 @@ def record_dhcp(ledger: RunLedger, result: DHCPResult) -> None:
     ledger.append({"kind": "dhcp", **result.to_dict()})
 
 
-def run_discovery(cfg: Config, store: AssetStore) -> tuple[DiscoveryResult, tuple[int, int]]:
-    """Call the Asset Insights API, persist the assets, return ``(result, (inserted, updated))``."""
+def run_discovery(cfg: Config, store: AssetStore, replace: bool = False) -> tuple[DiscoveryResult, tuple[int, int]]:
+    """Call the Asset Insights API, persist the assets, return ``(result, (inserted, updated))``.
+
+    ``replace=True`` (used by ``demo traffic``) swaps the stored inventory for this result only after the API call
+    succeeded, so traffic never uses devices left over from another deployment, tenant or realm, and a failed discovery
+    leaves the previous inventory untouched rather than half-replaced."""
     result = AssetInsightsClient(cfg.asset_source).discover()
+    if replace:
+        store.clear()
     return result, store.upsert_many(result.assets)
 
 

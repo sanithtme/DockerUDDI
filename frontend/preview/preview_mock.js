@@ -70,7 +70,7 @@
     data: null, job: null, deploySim: null, configExists: true };
   if (SC === 'portal') { M.authed = false; M.configExists = false; }
   else M.readiness = readiness();
-  if (SC === 'ready') { M.dep = fullDeployment('ready'); M.data = { assets: 137, tide_domains: 100, tide_fetched_at: '2026-12-04T10:41:00Z' }; M.readiness = readiness(); }
+  if (SC === 'ready') { M.lastDemo = null; M.dep = fullDeployment('ready'); M.data = { assets: 137, tide_domains: 100, tide_fetched_at: '2026-12-04T10:41:00Z' }; M.readiness = readiness(); }
   if (SC === 'plan') M.plan = { deployment_id: 'demo-20261204-120000-9f8e7d', service_network: { cidr: '10.20.8.0/24', dns: '10.20.8.3' }, tunnel_inside_cidrs: ['169.254.31.0/30', '169.254.32.0/30'], region: 'eu-north-1', portal_url: PORTAL.url, created_at: '2026-12-04T12:00:05Z' };
   if (SC === 'cleanup') M.cleanup = { deployment_id: 'demo-20261203-090000-112233', phase: 'aws-cleaned', csp_cleanup: 'manual-required', aws_cleaned_at: '2026-12-04T11:02:00Z',
     csp_cleanup_detail: "NIOS-XaaS endpoint 'Infoblox-Sales-demo-20261203-090000-112233-Endpoint' and its universal service/access location are not deleted by this tool", service_network: { cidr: '10.20.4.0/24' } };
@@ -107,11 +107,22 @@
       tide: have ? { fetched_at: '2026-12-04T10:41:00Z', count: 100, by_category: [['Phishing', 41], ['MalwareC2', 27], ['MalwareC2DGA', 14], ['Cryptocurrency', 9], ['Ransomware', 5], ['Grayware', 4]], scenario_sets: { blocked: 96, suspicious: 4 },
         sample: TIDE.map(([name, category]) => ({ name, category })) } : null,
       runs: have ? RUNS.slice(0, 40) : [],
+      last_demo: have ? M.lastDemo : null,
       traffic: { dns_source_mode: 'spoof', dns_server: '10.20.7.3', telemetry_config: !!ready,
         helpers: { dnssend: true, dras: true, checked: true, ok: true, detail: 'Available: dras (DHCP) ok; ibdemo-dnssend (DNS spoof) ok' },
         dhcp: { server: '10.20.7.3', provider: 'dras', relay: '10.10.1.123', ip_space: ready ? 'demo-' + DEP : null, mac_prefix: '02:5a:c3', subnets: ['10.40.0.0/24'] } },
     };
   }
+
+  // Sample per-module outcome of a `demo traffic` run (mirrors reports/demo-*/summary.json).
+  const demoSummary = (dry) => ({ started: iso(), finished: iso(), status: 'ok', result: 'COMPLETED', dry_run: !!dry, assets: 124,
+    discovery: { discovery: 'ok', discovered: 137, eligible: 124 },
+    steps: [['Deployment readiness', 'ok', '2 checks, 0 failed'], ['Asset discovery', 'ok', '137 assets; 124 DNS-eligible'],
+      ['Threat intelligence (TIDE)', 'ok', 'using the existing TIDE snapshot'], ['Asset correlation', 'ok', '124 eligible asset(s) in scope, correlated by asset ID, IP and MAC'],
+      ['Test zones: create and verify the server is authoritative', 'ok', '0 zone(s) created, 1 present'], ['DHCP network: create subnet/range and assign the server', 'ok', 'subnet present'],
+      ['Normal DNS activity', 'ok', dry ? 'dry run: 0 queries sent' : '1240 queries, 1240 answered, 0 failed'], ['Internal-domain queries (server acts as authoritative)', 'ok', '10 queries from 5 device(s); 10 answered authoritatively'],
+      ['Threat Defense scenarios', 'ok', 'ran 3 scenario(s)'], ['Synthetic DHCP traffic', 'ok', 'dras: 10/10 operations succeeded (request, renew)'],
+      ['Portal verification checklist', 'ok', 'checklist written to reports/']].map(([n, st, d], i) => ({ name: `${i + 1}. ${n}`, status: st, detail: d })) });
 
   // ------------------------------------------------------------------ fake jobs
   const LINES = {
@@ -206,7 +217,8 @@
     };
     if (action === 'ipam' && body.operation === 'leases') map.ipam = ['DHCP leases · read back from the portal', 'service', ['+ demo telemetry -- ipam leases', 'IP space demo-' + DEP + ': 6 lease(s)', '02:5a:c3:00:00:01  10.40.0.101  demo-dhcp-0001  active', '02:5a:c3:00:00:02  10.40.0.102  demo-dhcp-0002  active', '✓ 6 leases read']];
     const m = map[action] || ['Operation', 'service', LINES.generic];
-    const after = action === 'dns' && !body.dry_run ? () => addDnsRun('dns', body.profile || 'normal', body.source_mode || 'spoof', Math.round((body.limit || 10) * (body.rate || 1) * (body.duration || 30)))
+    const after = action === 'traffic' ? () => { M.lastDemo = demoSummary(body.dry_run); }
+      : action === 'dns' && !body.dry_run ? () => addDnsRun('dns', body.profile || 'normal', body.source_mode || 'spoof', Math.round((body.limit || 10) * (body.rate || 1) * (body.duration || 30)))
       : action === 'td' && !body.dry_run ? () => addDnsRun('threat-defense', body.scenario, body.source_mode || 'spoof', Math.round((body.limit || 5) * (body.rate || 1) * (body.duration || 30)))
       : action === 'dhcp' && !body.dry_run ? () => { for (let i = 1; i <= (body.count || 5); i++) RUNS.unshift({ kind: 'dhcp', asset_id: `demo-dhcp-${String(i).padStart(4, '0')}`, operation: body.operation, ok: true, dora: body.operation === 'discover' ? { discover: 1, offer: 1 } : { discover: 1, offer: 1, request: 1, ack: 1 }, mac: `02:5a:c3:00:00:${i.toString(16).padStart(2, '0')}`, ip: body.operation === 'discover' ? `offer 10.40.0.${110 + i}` : `10.40.0.${110 + i}`, message: 'ok', timestamp: iso() }); } : null;
     return startJob(action === 'traffic' ? 'traffic' : 'telemetry', m[0], m[1], m[2], 0.6, after);

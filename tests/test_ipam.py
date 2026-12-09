@@ -286,7 +286,7 @@ class Orchestrated(ApiCase):
             DemoOptions(duration=1, skip_td=True, skip_dns=True, limit=3))
         names = [s["name"].split(". ", 1)[1] for s in summary["steps"]]
         self.assertLess(names.index("DHCP network: create subnet/range and assign the server"),
-                        names.index("DHCP activity"))
+                        names.index("Synthetic DHCP traffic"))
         st = {n: s for n, s in zip(names, summary["steps"])}
         self.assertEqual(st["DHCP network: create subnet/range and assign the server"]["status"], "ok")
         self.assertEqual((len(ddi.state.subnets), len(ddi.state.ranges)), (1, 1))
@@ -303,7 +303,7 @@ class Orchestrated(ApiCase):
             DemoOptions(duration=1, skip_td=True, skip_dns=True, limit=2))
         st = {s["name"].split(". ", 1)[1]: s for s in failed["steps"]}
         self.assertEqual(st["DHCP network: create subnet/range and assign the server"]["status"], "failed")
-        self.assertEqual(st["DHCP activity"]["status"], "ok")  # the run carries on
+        self.assertEqual(st["Synthetic DHCP traffic"]["status"], "ok")  # the run carries on
 
 
 if __name__ == "__main__":
