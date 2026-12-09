@@ -95,6 +95,26 @@ New in 1.3.0:
   - **Portal path:** a container started by `demo_workspace.docker_args()` pinned to Stage comes up healthy, shows no drift and writes the Stage config.
 - **Not tested:** live AWS, live Infoblox in any realm, the browser UI driven by a person against a live backend (only the headless run above), concurrent runtimes, the image on the Amazon Linux controller.
 
+## Ten-day lifetime, expiry report and deployment docs (architecture review, batch 8)
+
+Addresses blocker B11 as far as is safe without live validation. Automatic deletion stays disabled.
+
+- **Recorded lifetime:** real deployments record `expires_at` = creation + `platform.lifetime_days` (default 10, administrator-managed). Older records use `created_at` + 10 days.
+- **Host expiry report:** `backend/src/demo_expiry.py` uses the standard library only.
+  - A systemd timer runs it hourly (`deploy/systemd/`), independent of SE sessions and containers.
+  - It classifies every deployment that still owns cloud resources (active, due-soon, expired, unknown-expiry, unreadable) and writes `<shared>/expiry-report.json`.
+  - It deletes nothing.
+- **Visible to SEs:** `demo status` and the Demo Center show the expiry date and the host scan result. An expired deployment shows "Past its lifetime: cleanup due".
+- **Documentation:**
+  - `docs/DEPLOYMENT.md`: controller upgrade and migration steps.
+  - `docs/EXPIRY_AND_CLEANUP.md`: what must be true before unattended cleanup is enabled, including the service-credential design (a tenant-scoped key in a secret store, never a personal key).
+  - `docs/LIVE_VALIDATION_CHECKLIST.md`: read-only and approved live checks.
+  - README and CLAUDE.md updated.
+- **Installer fix:** batch 6 left a literal `
+` in the `docker run` continuation, so Docker read `n` as the image name, while `bash -n` still passed. It is fixed, and `tests/test_installer.py` now runs the installer with a recording `docker` stub and checks the exact `docker run` arguments.
+- **Tests:** `tests/test_expiry.py` (4) and `tests/test_installer.py` (1). Full offline suite: 450 passed.
+- **Checked end to end in WSL:** the real installer (realm Stage) created a container with `/workspace` and `/registry`, the Stage location and structured readiness. The host expiry scan flagged a seeded expired record, and `demo status` showed its expiry. No cloud calls were made.
+
 ## Workspace access codes and container runtime tokens (architecture review, batch 7)
 
 Fixes blocker B3: any user on the controller, or anyone with a port forward, could list, open and drive any SE's workspace through the Workspace Manager or the container's own port.

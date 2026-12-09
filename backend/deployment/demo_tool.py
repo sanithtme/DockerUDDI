@@ -690,6 +690,17 @@ def _select_deployment(a):
         return plan['deployment_id'],plan,True
     raise RuntimeError('No resumable deployment found. Use deploy --new (or deploy --dry-run --new) to intentionally create a new deployment.')
 
+def _expires_at(existing_state,c):
+    """UTC expiry: kept once recorded, else creation + platform.lifetime_days (default 10). Reported by the host's
+    expiry scanner; deletion stays manual while cleanup is disabled."""
+    st=existing_state or {}
+    if st.get('expires_at'): return st['expires_at']
+    days=int((c.get('platform') or {}).get('lifetime_days',10))
+    created=st.get('created_at')
+    import calendar
+    base=calendar.timegm(time.strptime(created,'%Y-%m-%dT%H:%M:%SZ')) if created else time.time()
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(base+days*86400))
+
 def _service_network(cidr):
     hs=list(ipaddress.ip_network(cidr).hosts())
     return {'cidr':str(cidr),'dns':str(hs[2]),'neighbours':[str(hs[3]),str(hs[4])]}
@@ -786,7 +797,8 @@ def deploy(a):
         print('PLAN: NIOS-XaaS + DNS/DHCP/TD + CGWs/VPNs/BGP + dedicated client; no changes made'); print('PLAN SAVED: deploy it with "Deploy this plan" in the GUI (CLI: demo deploy). It reuses this deployment ID, service network and tunnel CIDRs.'); return
     st=_checkpoint(depid,'planned' if _phase_index((existing_state or {}).get('phase'))<0 else existing_state['phase'],existing_state,
                    portal_url=url,service_location=saved_loc or (loc if is_new else None),region=p.region,vpc_id=env['vpc_id'],subnet_id=env['subnet_id'],route_table_ids=env['route_table_ids'],service_network=svc,tunnel_inside_cidrs=tunnel_cidrs,
-                   created_at=(existing_state or {}).get('created_at') or time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
+                   created_at=(existing_state or {}).get('created_at') or time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
+                   expires_at=_expires_at(existing_state,c))
     # The deployment is now recorded; a saved plan for it (or a stale one discarded by --new) must not be replayed.
     if PLAN.exists() and (is_new or (plan and plan['deployment_id']==depid)): PLAN.unlink()
     with Progress('Provisioning/reconciling NIOS-XaaS service and waiting for service IPs'):
@@ -904,6 +916,7 @@ def status(a):
         if x.get('portal_url'): r=describe(x['portal_url']); print('Portal     :',r['label'],r['url'])
         else: print('Portal     : UNKNOWN REALM (legacy record) — verify with: demo migrate-realm --deployment-id',x.get('deployment_id'))
         if x.get('service_location'): print('Location   :',x['service_location'])
+        if x.get('expires_at'): print('Expires    :',x['expires_at'],'(cleanup is manual in this release)')
         print('Service IP :',x.get('service_ip') or (x.get('service_network') or {}).get('dns','pending'))
         print('Process    :',('RUNNING (PID '+str(pid)+')') if running else 'NOT RUNNING / resumable')
         print('Updated    :',x.get('last_updated_at') or 'unknown','(checkpoint, not a live cloud check)')

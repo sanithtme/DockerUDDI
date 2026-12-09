@@ -19,7 +19,7 @@ Classifications: **Verified** (implemented and covered by a test), **Unverified*
 | 5 Traffic correctness | Done | B10: normal DNS without threat domains, suspicious TIDE classes, scenarios offered match config, synthetic full-demo DHCP, one MAC-prefix rule, DORA counts. |
 | 6 Shared allocator | Done | B9: SQLite registry shared by every runtime; atomic service/tunnel reservation across realms; plan leases; release after verified cleanup; unique MAC prefixes; host-wide DHCP lock. Verified across two containers in WSL. |
 | 7 Authentication between SEs | Done (application level) | B3: per-workspace access codes (hashed, shown once, admin rotation), filtered list, every workspace route gated, legacy workspaces locked until an admin issues a code, per-container runtime token. Docker group/root on the host remain able to inspect containers. |
-| 8 | Not started | – |
+| 8 Expiry and cleanup | Report-only done; deletion blocked by design | B11 (partial): `expires_at` recorded, hourly host expiry report, GUI warnings, deployment and live-validation docs. Unattended deletion needs the CSP deletion contract, a service credential and live validation (docs/EXPIRY_AND_CLEANUP.md). |
 
 ## 1. Summary
 

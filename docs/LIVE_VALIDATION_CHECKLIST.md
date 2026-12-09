@@ -1,0 +1,41 @@
+# Live validation checklist
+
+For whoever validates a controller before SEs use it. Everything below was tested offline (445+ unit and integration tests, plus Docker checks in WSL) but **not** against live AWS or Infoblox. Run each item with explicit approval, on a Stage tenant first. Record the result and date next to each line.
+
+## Read-only checks (no cloud changes)
+
+| # | Check | How | Expected |
+|---|---|---|---|
+| R1 | CSP list paging | `GET /api/universalinfra/v1/endpoints/?_limit=2&_offset=0`, then `_offset=2` | Different pages; a short last page. If the API rejects or ignores the parameters, discovery falls back with a warning and cleanup can never record "verified absent". |
+| R2 | Readiness in each realm you use | Demo Center step 2 | Every card PASS or UNVERIFIED; 401/403 described correctly; DNS and TLS cards PASS. |
+| R3 | AWS check cards | Step 2 on the controller | Shared VPC, subnet, route table and VGW PASS; EC2 dry runs PASS; quotas PASS or UNVERIFIED. |
+| R4 | Stage service-location name | Infoblox Portal (Stage) service location list | Matches `config/service_locations.yaml` exactly. Add EU and Sydney names. |
+| R5 | TIDE class names | `demo td fetch`, then inspect `state/tide_domains.json` notes | `threat_defense.tide.suspicious_classes` matches the tenant's class names. |
+| R6 | Access codes | Create a workspace, open it from a second browser with and without the code | 401/403 without; opens with. Other SEs' workspaces not listed. |
+| R7 | Container runtime token | `curl 127.0.0.1:<port>/api/state` on the controller | HTTP 401. |
+
+## Deployment checks (create resources: approval needed)
+
+| # | Check | Expected |
+|---|---|---|
+| D1 | `demo deploy --dry-run --new`, then deploy the plan, on Stage at the listed location | READY only after BGP, routes and DNS pass; `service_checks` saved with all three. |
+| D2 | UPDATE keeps ownership tags | After deploy, read the universal service back: `managed-by` and `deployment-id` tags present, name unchanged. |
+| D3 | Route check | The shared route table has an active route to the service IP via the VGW. |
+| D4 | DNS check | `service_dns_check` answer recorded; `dig @<service-ip> host1.demo.internal` from the controller works. |
+| D5 | Interrupt during provisioning | Stop the job after CREATE; resume waits for the same endpoint; no second universal service. |
+| D6 | Two concurrent deployments (two runtimes, two realms) | Different service networks and tunnel CIDRs; both recorded in `allocations.db`. |
+| D7 | BGP attention | If BGP does not come up: exit 3, "Connectivity attention" with the reason, resumable. |
+| D8 | Status truth | Stop one tunnel (or wait for a failure): Demo Center shows "Recorded as ready, not confirmed live" after a re-check; traffic refused. |
+
+## Traffic checks
+
+| # | Check | Expected |
+|---|---|---|
+| T1 | Normal DNS | Queries only configured normal names and demo zone records; none of the TIDE domains. |
+| T2 | Threat Defense scenarios | blocked-domain and suspicious-domain hits appear in Security Activity; suspicious only if the snapshot has suspicious-class domains. |
+| T3 | DHCP synthetic | DORA counts D1 O1 R1 A1 per client; leases visible with "Read leases back"; relay address valid for the scope. |
+| T4 | Two runtimes sending DHCP | The second waits for the host-wide lock instead of failing on UDP 67. |
+
+## Not to run until approved separately
+
+- Any cleanup (`CLEANUP_ENABLED` stays False) — see [EXPIRY_AND_CLEANUP.md](EXPIRY_AND_CLEANUP.md).

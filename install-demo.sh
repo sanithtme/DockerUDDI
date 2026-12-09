@@ -53,7 +53,8 @@ docker run -d --name "$CONTAINER" --restart unless-stopped --network host \
   --cap-drop ALL --cap-add NET_RAW --cap-add NET_BIND_SERVICE \
   -e PYTHONUNBUFFERED=1 -e INFOBLOX_DEMO_OWNER="$SAFE_SE" -e INFOBLOX_DEMO_CUSTOMER="$CUSTOMER" \
   -e INFOBLOX_DEMO_RUNTIME_ID="$RUNTIME" -e INFOBLOX_DEMO_WORKSPACE=/workspace \
-  -v "$WORKSPACE:/workspace" -v "$SHARED:/registry" -e INFOBLOX_DEMO_REGISTRY_DB=/registry/allocations.db \n  "$IMAGE" >/dev/null
+  -v "$WORKSPACE:/workspace" -v "$SHARED:/registry" -e INFOBLOX_DEMO_REGISTRY_DB=/registry/allocations.db \
+  "$IMAGE" >/dev/null
 
 cleanup_failed(){ docker logs --tail 80 "$CONTAINER" >&2 2>/dev/null || true; docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
 

@@ -272,3 +272,18 @@ Four explicit realms: US `https://csp.infoblox.com`, EU `https://csp.eu.infoblox
 Observed 2026-12-07 (image run in WSL, Docker 29.1.3): with `--user 1000:<gid>` the process has CapEff=0 regardless of `--cap-add`, so raw sockets and binding UDP 67 fail for Python. Resolved with capability-scoped helpers (decision: dedicated helpers, not caps on Python): the backend stays capability-free; `dras` (vendored, patched to accept file caps instead of uid 0, plus a Linux 5.2+ `SIOCGSTAMP` include fix) has `cap_net_bind_service,cap_net_raw+ep` and serves DHCP; `helpers/ibdemo-dnssend` has `cap_net_raw+ep`, opens one raw socket, drops all caps + no_new_privs, builds DNS queries itself, sends only UDP 53 between private IPv4s, max 1000 pps. Containers add `NET_RAW` and `NET_BIND_SERVICE` to the bounding set only. Verified end to end in WSL on a dummy interface (tcpdump capture, DORA via fake server); not verified on the controller or against real NIOS-XaaS. `demo web` was never dispatched by the launcher until it was fixed on the same day. Never add caps to the Python interpreter or grant NET_ADMIN/privileged.
 
 The v1.3.0 archive was built from the v1.2.0 baseline and initially overwrote the v2.3.0 GUI-lifecycle engine (selection contract, exact discovery, exit 3, verified cleanup, atomic writes). The checked-in v1.3.0 is v2.3.0 plus the realm/security deltas; when merging future archives, diff against Git HEAD first and run `tests/test_deployment_lifecycle.py`.
+
+## Architecture review delta (2026-12-09, supersedes older statements above)
+Batches 1-8 of `docs/ARCHITECTURE_ALIGNMENT_v1.3.0.md` are implemented and tested offline (about 450 tests, plus Docker checks in WSL); none is validated against live AWS or Infoblox (see `docs/LIVE_VALIDATION_CHECKLIST.md`).
+- **Isolation:**
+  - Workspace ports are allocated uniquely, and every portal call names its runtime (409 on mismatch).
+  - Both web servers require `X-Infoblox-Demo` on POST and refuse foreign `Host`/`Origin` (`web_guard.py`).
+  - Per-workspace access codes (salted hash) gate the Workspace Manager, and a per-container runtime token gates the container API. Docker group/root can still inspect containers.
+- **READY:** set only after BGP, VPC routes to the service IP via the VGW, and a DNS answer (`_verify_connectivity`). The GUI shows READY only when confirmed live (`ready_verified`).
+- **CSP:** lists are paged (`_limit`/`_offset`, unverified live). CREATE is checkpointed immediately (`csp_create_posted_at`). UPDATE keeps ownership tags. Every VPN reuse path checks CGW, VGW and CIDR.
+- **Readiness:** PASS/FAIL/UNVERIFIED (only FAIL blocks). `doctor` emits per-check JSON (`DOCTOR-JSON`).
+- **Parameters:** AWS-side values are administrator-managed (`INFOBLOX_DEMO_ADMIN_EDIT=1` to change). Service locations come from `config/service_locations.yaml`, and are stored in plans and checkpoints.
+- **Legacy records** without `portal_url` are UNKNOWN REALM; `demo migrate-realm` verifies and records them.
+- **Shared registry** (`demo_allocator.py`, `/var/lib/infoblox-nios-xaas-demo-shared` mounted at `/registry`): atomic service/tunnel reservations across runtimes and realms, plan leases, unique MAC prefixes, and a host-wide DHCP lock.
+- **Traffic:** normal DNS never uses TIDE domains. Suspicious TIDE classes feed `suspicious-domain`. Full-demo DHCP is synthetic. DORA counts are recorded.
+- **Expiry:** `expires_at` = creation + `platform.lifetime_days` (10). `demo_expiry.py` runs from a systemd timer and only reports. Cleanup stays disabled (`CLEANUP_ENABLED=False`) until the CSP deletion contract and a service credential are validated (`docs/EXPIRY_AND_CLEANUP.md`).

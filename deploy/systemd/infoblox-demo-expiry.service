@@ -1,0 +1,19 @@
+# Host-level expiry report for NIOS-XaaS demo deployments (deletes nothing; see docs/EXPIRY_AND_CLEANUP.md).
+# Install: copy both units to /etc/systemd/system/, set User= and the repository path, then
+#   sudo systemctl daemon-reload && sudo systemctl enable --now infoblox-demo-expiry.timer
+[Unit]
+Description=Infoblox NIOS-XaaS demo expiry report
+After=network-online.target
+
+[Service]
+Type=oneshot
+# The account that owns the runtime and shared directories (the same UID the demo containers run as).
+User=ssm-user
+Environment=INFOBLOX_DEMO_EXPIRY_ROOTS=/var/lib/infoblox-nios-xaas-demo-mvp/users:/var/lib/infoblox-nios-xaas-demo/users
+Environment=INFOBLOX_DEMO_SHARED_DIR=/var/lib/infoblox-nios-xaas-demo-shared
+Environment=INFOBLOX_DEMO_LIFETIME_DAYS=10
+# Adjust to the controller's repository checkout. Standard library only: no virtualenv needed.
+ExecStart=/usr/bin/python3 /home/ssm-user/uddi-xaas/DockerUDDI/backend/src/demo_expiry.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/infoblox-nios-xaas-demo-shared

@@ -208,6 +208,20 @@ def _reconcile_state(st, cfg, key):
     if not aws_ok and not csp_ok: return {**base,"state":"stale","verified":True,"detail":f"{aws_detail}; {csp_detail}"}
     return {**base,"state":"partial","verified":True,"detail":f"{aws_detail}; {csp_detail}"}
 
+def _expiry_view(st):
+    """Expiry of the local deployment, plus what the host's expiry scanner last reported (/registry)."""
+    if not st: return None
+    import demo_expiry
+    status,exp=demo_expiry.classify(st,time.time(),int(((_config() or {}).get("platform") or {}).get("lifetime_days") or 10))
+    host=None
+    try:
+        rep=json.loads(Path("/registry/expiry-report.json").read_text())
+        host=next((r for r in rep.get("deployments",[]) if r.get("deployment_id")==st.get("deployment_id")),None)
+        if host: host={"status":host.get("status"),"generated_at":rep.get("generated_at")}
+    except (OSError,ValueError): pass
+    return {"status":status,"expires_at":time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(exp)) if exp else None,
+            "hours_left":round((exp-time.time())/3600,1) if exp else None,"host_report":host}
+
 def _status_view(local, authed):
     """What the GUI may show about the local deployment, and whether READY is confirmed.
 
@@ -324,6 +338,7 @@ CONFIG_FIELDS={
     "infoblox.provision_timeout_seconds":{"type":"int","min":300,"max":3600},
     "infoblox.poll_interval_seconds":{"type":"int","min":5,"max":120},
     "platform.aws_region":{"admin":True,"type":"region","locked":True},
+    "platform.lifetime_days":{"admin":True,"type":"int","min":1,"max":30,"optional":True},
     "platform.client_instance_type":{"admin":True,"type":"str","locked":True,"pattern":r"^[a-z0-9]+\.[a-z0-9]+$"},
     "platform.shared_vpc.cidr":{"admin":True,"type":"cidr","locked":True},
     "platform.shared_vpc.client_subnet_cidr":{"admin":True,"type":"cidr","locked":True},
@@ -696,7 +711,7 @@ class H(BaseHTTPRequestHandler):
         if path=="/api/state":
             local=_active_state(); authed=bool(_session_api_key or os.environ.get("INFOBLOX_API_KEY"))
             sv=_status_view(local,authed); rec=sv["reconciliation"]; visible=sv["visible"]
-            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"shared_identity":identity()=="ssm-user","deployment":visible,"ready_verified":sv["ready_verified"],"status_source":sv["status_source"],"verified_at":sv["verified_at"],"live":sv["live"],"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"portal":_portal_view(),"cleanup_enabled":CLEANUP_ENABLED,"pending_plan":_pending_plan() if authed else None,"cleanup_pending":_cleanup_pending_state() if authed else None,"data":_data_inventory() if visible else None})
+            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"shared_identity":identity()=="ssm-user","deployment":visible,"ready_verified":sv["ready_verified"],"expiry":_expiry_view(local),"status_source":sv["status_source"],"verified_at":sv["verified_at"],"live":sv["live"],"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"portal":_portal_view(),"cleanup_enabled":CLEANUP_ENABLED,"pending_plan":_pending_plan() if authed else None,"cleanup_pending":_cleanup_pending_state() if authed else None,"data":_data_inventory() if visible else None})
         if path in ("/","/index.html"): path="/index.html"
         f=(STATIC/path.lstrip("/")).resolve()
         if STATIC.resolve() not in f.parents or not f.is_file(): self.send_error(404); return

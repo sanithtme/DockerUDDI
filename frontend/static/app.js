@@ -728,6 +728,7 @@ function renderStatus(x) {
   else if (!d) ban.innerHTML = x.s.local_record_detected
     ? unverifiedBanner(x)
     : banner('', 'info', 'No active deployment', 'Provision NIOS-XaaS in step 4 to see live status here.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (x.s.expiry?.status === 'expired') ban.innerHTML = banner('warn', 'alert', 'Past its lifetime: cleanup due', `Deployment <b class="mono">${esc(d.deployment_id)}</b> expired ${esc(expiryText(x.s.expiry))}. Automatic cleanup is disabled in this release: ask the controller administrator for a reviewed cleanup. Its resources keep running and billing until then.`);
   else if (x.ready) ban.innerHTML = banner('ok', 'check', 'DEMO READY', `Deployment <b class="mono">${esc(d.deployment_id)}</b> · service IP <b class="mono">${esc(d.service_ip)}</b> · updated ${esc(d.last_updated_at || '—')}`);
   else if (x.unconfirmed) ban.innerHTML = unconfirmedBanner(x, '<button class="btn sm" data-goto="provision">Go to step 4</button>');
   else if (x.attention) ban.innerHTML = banner('warn', 'alert', 'Connectivity attention required', `${esc(d.last_error || 'BGP readiness timeout')}. State is preserved; resume from step 4 after fixing connectivity.`, '<button class="btn sm" data-goto="provision">Go to step 4</button>');
@@ -759,6 +760,7 @@ function renderStatus(x) {
     ['Customer gateways', d.customer_gateway_ids], ['VPN connections', d.vpn_connection_ids], ['AWS outside IPs', d.aws_outside_ips], ['Tunnel inside CIDRs', d.tunnel_inside_cidrs],
     ['Demo client', d.client_instance_id], ['Last updated', d.last_updated_at], ['Reconciliation', x.s.reconciliation?.state],
     ['Status source', statusSource(x)],
+    ['Expires', expiryText(x.s.expiry)],
     // Checks the engine ran before READY: saved in the checkpoint, not re-run by the live check.
     ...Object.entries(d.service_checks || {}).map(([k, c]) => [`Saved check · ${k}`, `${c.ok ? '✓' : '✗'} ${c.detail || ''}${c.observed_at ? ` (${c.observed_at})` : ''}`]),
   ].map(([k, v]) => fact(k, v)).join('') : '<div class="empty" style="grid-column:1/-1">No resources recorded.</div>');
@@ -770,6 +772,12 @@ function renderStatus(x) {
   gate($('#cleanupBtn'), !cleanupOn || !d || x.running, !cleanupOn ? 'Cleanup is disabled in this release' : !d ? 'No active deployment' : 'An operation is running');
   gate($('#statusCheckBtn'), !base() || !x.authed || x.running, 'Requires a validated workspace and no running job');
   gate($('#statusRefresh'), !base());
+}
+function expiryText(e) {
+  if (!e?.expires_at) return 'Not recorded (older deployment)';
+  const h = e.hours_left, when = `${e.expires_at.replace('T', ' ').replace('Z', ' UTC')}`;
+  const left = h <= 0 ? 'expired: cleanup due' : h < 48 ? `${Math.round(h)} h left` : `${Math.round(h / 24)} days left`;
+  return `${when} · ${left}${e.host_report ? ` · host scan: ${e.host_report.status}` : ''}`;
 }
 function statusSource(x) {
   const s = x.s, mins = s.verified_at ? Math.max(0, Math.round((Date.now() / 1000 - s.verified_at) / 60)) : null;
