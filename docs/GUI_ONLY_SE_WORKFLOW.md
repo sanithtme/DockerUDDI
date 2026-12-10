@@ -11,6 +11,16 @@ python -m pip install -e .
 demo-portal --host 127.0.0.1 --port 8787   # registered by pip install -e . (also demo-workspace)
 ```
 
+On the controller, run the portal as a service instead, so it survives logouts and reboots (once per controller; adjust `User=` and the paths in the file first):
+
+```bash
+sudo cp deploy/systemd/infoblox-demo-portal.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now infoblox-demo-portal
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/     # expect 200
+```
+
+After a code update: `git pull --ff-only`, `python -m pip install -e .`, `docker build -t infoblox-nios-xaas-demo-backend-mvp:1.3.0 .`, then `sudo systemctl restart infoblox-demo-portal`. Logs: `journalctl -u infoblox-demo-portal -n 50`.
+
 Keep port 8787 private. SEs reach it through the approved AWS SSM port-forward workflow.
 
 The portal automatically builds `infoblox-nios-xaas-demo-backend-mvp:1.3.0` from the repository if the image is not present.

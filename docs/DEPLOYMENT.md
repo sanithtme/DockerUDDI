@@ -33,6 +33,19 @@ docker build -t infoblox-nios-xaas-demo-backend-mvp:1.3.0 .
 
 Both the installer and the Workspace Manager use this image tag.
 
+Install the Python commands (`demo-portal`, `demo-workspace`) in the host virtual environment, then run the portal as a service. Do this once per controller, however many SEs use it. Adjust `User=` and the paths in the unit first:
+
+```bash
+source ~/.venvs/uddi-demo/bin/activate
+python -m pip install -e .
+pkill -f demo-portal; pkill -f workspace_web_launcher        # stop any portal started by hand
+sudo cp deploy/systemd/infoblox-demo-portal.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now infoblox-demo-portal
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/     # expect 200
+```
+
+On later upgrades, after `pip install -e .` and `docker build`: `sudo systemctl restart infoblox-demo-portal`. Logs: `journalctl -u infoblox-demo-portal -n 50`.
+
 ## 4. Recreate runtimes
 
 - **Workspace Manager runtimes:** open each workspace in the Demo Center (or `demo-workspace start NAME`). Out-of-date containers are flagged as drift (older image, missing `/registry` mount, missing runtime token) and recreated when idle. The workspace directory and deployment records are kept.

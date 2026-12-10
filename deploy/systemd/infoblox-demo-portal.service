@@ -1,0 +1,25 @@
+# Demo Center Workspace Manager (demo-portal) on 127.0.0.1:8787, kept running across logouts and reboots.
+# SEs reach it only through an SSM port forward; never open 8787 in a security group.
+# Install once per controller (adjust User= and the two paths below to this controller), then:
+#   sudo cp deploy/systemd/infoblox-demo-portal.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now infoblox-demo-portal
+# After a code update: git pull, pip install -e ., docker build, then sudo systemctl restart infoblox-demo-portal
+[Unit]
+Description=Infoblox NIOS-XaaS Demo Center (Workspace Manager)
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+# The account that owns /var/lib/infoblox-nios-xaas-demo* and can run docker without sudo.
+User=ssm-user
+WorkingDirectory=/home/ssm-user/uddi-xaas/DockerUDDI
+# The virtual environment where "python -m pip install -e ." was run.
+ExecStart=/home/ssm-user/.venvs/uddi-demo/bin/demo-portal --host 127.0.0.1 --port 8787
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
