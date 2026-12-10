@@ -239,6 +239,41 @@ class VgwRoom(Harness):
         self.assertIn("WARNING: shared VGW is full", out); self.assertTrue(self.t.PLAN.exists())
 
 
+class ProvisioningWait(ToolCase):
+    """The wait for Cloud Service IPs says what it is waiting for, and never hides a CSP error."""
+
+    def csp(self, results):
+        c = object.__new__(self.t.CSP)
+        c.depid = DEP; c.cfg = {"provision_timeout_seconds": 1, "poll_interval_seconds": 0, "service_location": "x"}
+        seq = iter(results)
+        def discover(allow_partial=False):
+            r = next(seq, results[-1])
+            if isinstance(r, Exception): raise r
+            return r
+        c.discover = discover
+        return c
+
+    def run_ensure(self, c):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            try: res = c.ensure("eu-north-1", {}, [], {"dns": "10.20.7.3"}, False)
+            except RuntimeError as e: res = e
+        return res, out.getvalue()
+
+    def test_reports_an_unmatched_access_location_and_a_csp_error(self):
+        ep = {"name": self.t.ownership_name(DEP), "cnames": ["3.68.12.232", "3.125.54.32"]}
+        err = self.t.CSPHTTPError("GET", "/api/universalinfra/v1/accesslocations", 403, "", [])
+        res, out = self.run_ensure(self.csp([(ep, None, []), self.t.Missing(), (ep, None, ep["cnames"]), err]))   # first: still provisioning, never re-created
+        self.assertIn("waiting: endpoint not listed yet", out)
+        self.assertIn("2/2 Cloud Service IPs; access location", out)
+        self.assertIn("poll failed:", out); self.assertIn("403", out)
+        self.assertIsInstance(res, RuntimeError); self.assertIn("last state: poll failed", str(res))
+
+    def test_returns_once_both_are_present(self):
+        ep = {"name": self.t.ownership_name(DEP), "cnames": ["3.68.12.232", "3.125.54.32"]}
+        res, _ = self.run_ensure(self.csp([(ep, {"id": "al/1"}, ep["cnames"])]))
+        self.assertEqual(res[2], ["3.68.12.232", "3.125.54.32"])
+
+
 class Defaults(unittest.TestCase):
     def test_template_defaults(self):
         cfg = yaml.safe_load((ROOT / "config" / "unified.example.yaml").read_text())

@@ -276,16 +276,21 @@ class CSP:
                 try: ep0,_=self.owned_endpoint()
                 except Exception: ep0=None
                 on_created(ep0)
-        deadline=time.time()+int(self.cfg.get('provision_timeout_seconds',900))
+        deadline=time.time()+int(self.cfg.get('provision_timeout_seconds',900)); why=last=None
         while time.time()<deadline:
+            # Say what is still missing whenever it changes; errors are reported (redacted), never swallowed silently.
             try:
-                ep,al,ips=self.discover()
-                if len(ips)>=2:return ep,al,ips[:2],True
-            except Missing: pass
+                ep,al,ips=self.discover(allow_partial=True)
+                if al and len(ips)>=2:return ep,al,ips[:2],True
+                why=(f"endpoint {ep.get('name')!r} listed with {len(ips)}/2 Cloud Service IPs"
+                     +('' if al else f"; access location 'Infoblox-Sales-{safe(self.depid)}-SITE' not matched to it"))
+            except Missing: why='endpoint not listed yet'
             except RuntimeError as e:
                 if 'AMBIGUOUS' in str(e): raise
+                why=f'poll failed: {e}'
+            if why!=last: print(f'  waiting: {why}',flush=True); last=why
             time.sleep(int(self.cfg.get('poll_interval_seconds',20)))
-        raise RuntimeError('Timed out waiting for NIOS-XaaS/Cloud Service IPs')
+        raise RuntimeError(f'Timed out waiting for NIOS-XaaS/Cloud Service IPs (last state: {why})')
     def update(self,ep,al,outside_ips,services,tunnel_cidrs=None):
         if not endpoint_owned_by(ep,self.depid): ownership_block(ep,self.depid)
         if not al: raise RuntimeError('CSP access location is missing; refusing tunnel update')
