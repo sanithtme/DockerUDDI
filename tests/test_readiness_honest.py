@@ -166,6 +166,27 @@ class Engine(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Service location mismatch: demo-1 was created at 'AWS US West \\(Oregon\\)'"):
             self.t.deploy(types.SimpleNamespace(new=False, deployment_id=None, dry_run=False, config="config.yaml"))
 
+    def test_untouched_deployment_may_take_a_new_location(self):
+        # The portal refused the first CREATE (HTTP 400): still 'planned', nothing created, so the location may change.
+        Path("config.yaml").write_text(self.CFG % "AWS US East (N. Virginia)")
+        self.t.save("demo-1", {"deployment_id": "demo-1", "phase": "planned", "portal_url": "https://stage.csp.infoblox.com",
+                               "service_location": "AWS Europe (Frankfurt)", "service_network": {"cidr": "10.20.5.0/24"}})
+        class Reached(Exception): pass
+        def platform(*a): raise Reached()
+        self.t.Platform = platform
+        with self.assertRaises(Reached):        # got past the location check to the AWS step
+            self.t.deploy(types.SimpleNamespace(new=False, deployment_id=None, dry_run=False, config="config.yaml"))
+
+    def test_location_stays_fixed_once_anything_may_exist(self):
+        Path("config.yaml").write_text(self.CFG % "AWS US East (N. Virginia)")
+        for extra in ({"csp_create_posted_at": "2026-12-10T09:00:06Z"}, {"customer_gateway_ids": ["cgw-1"]}, {"phase": "csp-ready"}):
+            st = {"deployment_id": "demo-1", "phase": "planned", "portal_url": "https://stage.csp.infoblox.com",
+                  "service_location": "AWS Europe (Frankfurt)"}; st.update(extra)
+            self.t.save("demo-1", st)
+            self.t.Platform = lambda *a: self.fail("no AWS call on a location mismatch")
+            with self.assertRaisesRegex(RuntimeError, "Service location mismatch"):
+                self.t.deploy(types.SimpleNamespace(new=False, deployment_id=None, dry_run=False, config="config.yaml"))
+
     def test_new_deployment_needs_a_listed_location(self):
         Path("config.yaml").write_text(self.CFG % "AWS Europe (Frankfurt)")         # Stage refused Frankfurt
         self.t.Platform = lambda *a: self.fail("no AWS call for an unlisted location")

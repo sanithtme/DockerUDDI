@@ -102,6 +102,21 @@ class Parameters(unittest.TestCase):
             st.write_text(json.dumps({"deployment_id": "demo-1", "phase": "cleaned"}))
             self.app.save_config({"infoblox.service_location": "AWS US West (Oregon)"})
 
+    def test_location_can_change_while_the_deployment_created_nothing(self):
+        st = self.ws / "deployment" / "deployment-state" / "demo-1.json"
+        st.write_text(json.dumps({"deployment_id": "demo-1", "phase": "planned", "portal_url": "https://stage.csp.infoblox.com",
+                                  "service_location": "AWS Europe (Frankfurt)"}))
+        view = self.app.get_config_view()
+        self.assertTrue(view["locked"]); self.assertTrue(view["location_open"])
+        with self.assertRaisesRegex(ValueError, "locked while deployment demo-1"):      # other footprint fields stay locked
+            self.app.save_config({"infoblox.endpoint_size": "M"})
+        with self.assertRaisesRegex(ValueError, "not in the administrator's list"):     # still validated against the list
+            self.app.save_config({"infoblox.service_location": "AWS Mars (Olympus)"})
+        self.app.save_config({"infoblox.service_location": "AWS US East (N. Virginia)"})
+        self.assertEqual(self.cfg()["infoblox"]["service_location"], "AWS US East (N. Virginia)")
+        st.write_text(json.dumps({"deployment_id": "demo-1", "phase": "planned", "csp_create_posted_at": "2026-12-10T09:00:06Z"}))
+        self.assertFalse(self.app.get_config_view()["location_open"])
+
 
 class Setup(unittest.TestCase):
     def test_setup_takes_the_location_from_the_realm_list(self):

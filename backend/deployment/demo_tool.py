@@ -778,9 +778,17 @@ def deploy(a):
     url=check_state(c['infoblox'],existing_state or plan)
     # The service location is part of the footprint: a recorded deployment or plan keeps the one it was created with.
     loc=c['infoblox']['service_location']; saved_loc=(existing_state or plan or {}).get('service_location')
+    loc_changed=False
     if saved_loc and saved_loc!=loc:
-        raise RuntimeError(f"Service location mismatch: {depid} was created at {saved_loc!r} but config.yaml now says {loc!r}. "
-                           'Restore the original service location; no changes were made.')
+        if not (existing_state and demo_locations.untouched(existing_state)) and not (plan and not existing_state):
+            raise RuntimeError(f"Service location mismatch: {depid} was created at {saved_loc!r} but config.yaml now says {loc!r}. "
+                               'Restore the original service location; no changes were made.')
+        # Nothing was created yet (the portal refused the first CREATE, or this is only a plan): take the new location.
+        try: demo_locations.check(realm_for_url(url),loc)
+        except ValueError as e: raise RuntimeError(str(e)) from None
+        print(f'Service location changed from {saved_loc!r} to {loc!r}: {depid} has not created anything yet.',flush=True)
+        saved_loc=loc; loc_changed=True
+        if plan and plan.get('deployment_id')==depid: plan['service_location']=loc
     if is_new and not saved_loc:
         try: demo_locations.check(realm_for_url(url),loc)
         except ValueError as e: raise RuntimeError(str(e)) from None     # clean CLI error, not a traceback
@@ -820,6 +828,9 @@ def deploy(a):
     if not is_new:
         try:
             old_ep,_,_=cs.discover(allow_partial=True)
+            if loc_changed and old_ep:
+                raise RuntimeError(f"Deployment {depid} already has a NIOS-XaaS endpoint in the portal, so its service location cannot change. "
+                                   'Restore the original service location in step 3; no changes were made.')
             if not kpath(depid).exists() and not os.getenv(c['vpn'].get('pre_shared_key_env','IPSEC_PSK')) and not a.dry_run:
                 raise RuntimeError('Matching CSP deployment exists but its persisted PSKs are unavailable. Refusing to generate replacements. Restore .demo-secrets for this deployment or provide the known IPSEC_PSK.')
         except Missing:

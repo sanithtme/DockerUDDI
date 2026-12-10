@@ -62,3 +62,15 @@ def default(realm, current=None, path=None):
     if not allowed or (current and current in allowed):
         return current
     return allowed[0]
+
+
+# Checkpoint fields that prove something was created (or may have been) in Infoblox or AWS.
+_CREATED_FIELDS=('csp_create_posted_at','csp_created','csp_endpoint_id','csp_universal_service_id','csp_access_location_id',
+                 'customer_gateway_ids','vpn_connection_ids','client_instance_id','vgw_id')
+
+def untouched(state):
+    """True when a recorded deployment never created anything remotely: still 'planned', no CSP CREATE recorded
+    and no AWS resource IDs. Only then may its service location change (for example after the portal rejected the
+    first one with HTTP 400); once anything may exist, the location is part of its footprint."""
+    if not state or state.get('phase')!='planned': return False
+    return not any(state.get(k) for k in _CREATED_FIELDS)

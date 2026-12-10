@@ -438,7 +438,9 @@ def get_config_view():
             "fields":{k:{x:y for x,y in s.items()} for k,s in CONFIG_FIELDS.items()},
             "realms":REALM_CHOICES,"portal":pv,
             "realm_pinned":pv.get("pinned"),
-            "locked":bool(active),"locked_reason":(f"Deployment {active.get('deployment_id')} is active. Footprint parameters are locked until it is cleaned up." if active else "")}
+            "locked":bool(active),"locked_reason":(f"Deployment {active.get('deployment_id')} is active. Footprint parameters are locked until it is cleaned up." if active else ""),
+            # A deployment that never created anything may still change its service location (e.g. after a CREATE refused with 400).
+            "location_open":bool(active) and demo_locations.untouched(active)}
 
 def save_config(values):
     if not isinstance(values,dict): raise ValueError("values must be an object")
@@ -465,6 +467,8 @@ def save_config(values):
         if key=="infoblox.service_location" and (v!=current or not active):   # an existing deployment keeps its location
             try: v=demo_locations.check(realm,v)
             except ValueError as e: errors.append(str(e)); continue
+        if key=="infoblox.service_location" and active and v!=current and demo_locations.untouched(active):
+            _put(cfg,key,v); continue
         if spec.get("locked") and active and v!=current:
             errors.append(f"{key} is locked while deployment {active.get('deployment_id')} is active"); continue
         if key=="infoblox.realm":

@@ -527,7 +527,8 @@ function fieldHtml([key, label, type, opt], cfg) {
   const pinned = key === 'infoblox.realm' && !!cfg.realm_pinned;
   // AWS-side values are fixed by the shared environment; changing them here would only break the deployment.
   const admin = !!cfg.fields?.[key]?.admin && !cfg.admin_edit;
-  const locked = pinned || admin || (cfg.locked && cfg.fields?.[key]?.locked);
+  const openLoc = key === 'infoblox.service_location' && !!cfg.location_open;   // nothing created yet: location may change
+  const locked = pinned || admin || (cfg.locked && cfg.fields?.[key]?.locked && !openLoc);
   const lock = locked ? `<span class="lock" title="${pinned ? 'Fixed when the workspace was installed' : admin ? 'Managed by the controller administrator' : 'Locked while a deployment is active'}">${ico('lock', 13)}</span>` : '';
   const helpText = pinned ? `Fixed to ${realmByKey(cfg.realm_pinned)?.label || cfg.realm_pinned} when this workspace was installed. Create a new workspace for another realm.`
     : admin ? `${opt.help ? opt.help + ' ' : ''}Managed by the controller administrator for the shared AWS environment.`
@@ -556,7 +557,7 @@ function renderParams() {
   const notes = [];
   if (!cfg.exists) notes.push(banner('warn', 'info', 'Template defaults shown', 'This workspace has no config.yaml yet. Review the values and select <b>Save parameters</b> to create it.'));
   if (cfg.portal?.error) notes.push(banner('bad', 'alert', 'Infoblox portal configuration invalid', esc(cfg.portal.error)));
-  if (cfg.locked) notes.push(banner('warn', 'lock', 'Footprint parameters locked', `${esc(cfg.locked_reason)} Services, DHCP scope and traffic settings stay editable.`));
+  if (cfg.locked) notes.push(banner('warn', 'lock', 'Footprint parameters locked', `${esc(cfg.locked_reason)} Services, DHCP scope and traffic settings stay editable.${cfg.location_open ? ' The service location can still be changed: this deployment has not created anything yet. Save, then resume it in step 4.' : ''}`));
   ban.innerHTML = notes.join('<div style="height:10px"></div>');
   const groupCard = g => `<div class="card"><div class="card-head"><div class="row"><div class="ex-ico">${ico(g.ico)}</div><div><h3>${g.title}</h3><div class="sub">${g.sub}</div></div></div></div><div class="form-grid">${g.fields.map(f => fieldHtml(f, cfg)).join('')}</div></div>`;
   // Groups whose every field is administrator-managed (AWS, VPN & BGP) are folded into one read-only
