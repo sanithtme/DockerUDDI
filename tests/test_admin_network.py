@@ -61,9 +61,12 @@ class PolicyExamples(unittest.TestCase):
         ctrl = json.loads((d / "controller-role-policy.example.json").read_text())
         actions = {a for s in ctrl["Statement"] for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])}
         self.assertFalse(actions & {"ec2:CreateVpc", "ec2:CreateVpnGateway", "ec2:AttachVpnGateway"}, "shared network is admin bootstrap only")
-        destructive = next(s for s in ctrl["Statement"] if s["Sid"] == "ChangeOnlyDemoTaggedResources")
-        self.assertIn("ec2:TerminateInstances", destructive["Action"])
-        self.assertEqual(destructive["Condition"]["StringEquals"]["ec2:ResourceTag/ManagedBy"], "Infoblox-Sales-Demo")
+        for a in ("ec2:TerminateInstances", "ec2:DeleteSecurityGroup", "ec2:DeleteVpnConnection", "ec2:DeleteCustomerGateway"):
+            self.assertIn(a, actions)
+        for s in ctrl["Statement"]:                                             # every delete/terminate is tag-scoped
+            acts = [s["Action"]] if isinstance(s["Action"], str) else s["Action"]
+            if any(x.startswith(("ec2:Delete", "ec2:Terminate")) for x in acts):
+                self.assertEqual(s["Condition"]["StringEquals"]["ec2:ResourceTag/ManagedBy"], "Infoblox-Sales-Demo", s["Sid"])
 
 
 if __name__ == "__main__":

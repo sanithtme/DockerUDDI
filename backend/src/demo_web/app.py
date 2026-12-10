@@ -339,6 +339,7 @@ CONFIG_FIELDS={
     "infoblox.poll_interval_seconds":{"type":"int","min":5,"max":120},
     "platform.aws_region":{"admin":True,"type":"region","locked":True},
     "platform.lifetime_days":{"admin":True,"type":"int","min":1,"max":30,"optional":True},
+    "platform.traffic_execution":{"admin":True,"type":"choice","choices":["controller_container","dedicated_client"],"optional":True},
     "platform.client_instance_type":{"admin":True,"type":"str","locked":True,"pattern":r"^[a-z0-9]+\.[a-z0-9]+$"},
     "platform.shared_vpc.cidr":{"admin":True,"type":"cidr","locked":True},
     "platform.shared_vpc.client_subnet_cidr":{"admin":True,"type":"cidr","locked":True},
@@ -433,6 +434,7 @@ def get_config_view():
         inf=cfg.setdefault("infoblox",{}); inf["realm"]=pv["pinned"]
         inf["service_location"]=demo_locations.default(pv["pinned"],inf.get("service_location"))
     values={k:_dig(cfg,k) for k in CONFIG_FIELDS}; values["infoblox.realm"]=_realm_of(cfg)
+    values["platform.traffic_execution"]=values.get("platform.traffic_execution") or "controller_container"
     locs=demo_locations.choices(pv.get("pinned") or values["infoblox.realm"])
     return {"exists":exists,"values":values,"locations":locs,"location_validated":bool(locs),"admin_edit":_admin_edit(),
             "fields":{k:{x:y for x,y in s.items()} for k,s in CONFIG_FIELDS.items()},
@@ -652,7 +654,7 @@ def _traffic_view():
     from generators.dhcp import default_mac_prefix
     mp=default_mac_prefix()                                   # same rule the DHCP commands use
     import shutil as _sh
-    return {"dns_source_mode":dns.get("source_mode") or (cfg.get("telemetry_integration") or {}).get("dns_source_mode") or "direct",
+    return {"dns_source_mode":dns.get("source_mode") or (cfg.get("telemetry_integration") or {}).get("dns_source_mode") or "edns",
             "dns_server":dns.get("server"),"telemetry_config":bool(tc),
             "helpers":{"dnssend":bool(_sh.which("ibdemo-dnssend")),"dras":bool(_sh.which("dras")),
                        "checked":helper is not None,"ok":(helper or {}).get("ok"),"detail":(helper or {}).get("detail")},

@@ -100,7 +100,9 @@ After editing `frontend/static/`, run `./scripts/sync_frontend.sh` and `python s
 
 The runtime runs as a non-root user with no effective capabilities. Raw-socket and UDP 67 traffic goes only through two binaries with file capabilities:
 - `dras`: DHCP.
-- `ibdemo-dnssend`: spoof-mode DNS. It drops its capability after opening one socket, and sends only UDP 53 between private addresses.
+- `ibdemo-dnssend`: spoof-mode DNS. It drops its capability after opening one socket, and sends only UDP 53 between private addresses. The default DNS mode is `edns`, which needs no helper; spoof traffic is dropped by AWS while the controller's source/destination check is on.
+
+Demo traffic runs from the SE's runtime on the controller (`platform.traffic_execution: controller_container`, the default); no client EC2 is launched. An administrator can choose `dedicated_client` to launch a per-deployment t3.micro client instead.
 
 The container adds just `NET_RAW` and `NET_BIND_SERVICE` to its bounding set.
 

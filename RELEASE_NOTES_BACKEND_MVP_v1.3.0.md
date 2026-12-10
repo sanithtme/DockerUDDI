@@ -103,6 +103,22 @@ New in 1.3.0:
 - **Starting the GUI on the controller:** `demo-portal --host 127.0.0.1 --port 8787` on the controller, and the SSM port forward from the SE's own workstation (the SSO profile exists only there).
 - **Tests:** 464 passed offline. Step 3 checked headless (jsdom) for the locked, admin-edit and failed-save cases.
 
+## Traffic runs from the controller runtime; no client EC2 by default
+
+- **Why the client EC2 existed:** each deployment launched a t3.micro "demo client" with `ibdig`, but no code ever used it. Every traffic stage and the READY DNS check already ran from the SE's container on the controller.
+- **New setting `platform.traffic_execution`** (administrator-managed, step 3 "Traffic runs from"):
+  - `controller_container` (default): no EC2 instance, security group, AMI lookup or PassRole. Checkpoint phase `client-ready` now means "Route propagation".
+  - `dedicated_client`: the previous behaviour.
+  - The mode is stored in the plan and checkpoint. A record with a `client_instance_id` counts as `dedicated_client`, and a recorded mode wins over config, so existing deployments keep their client. Nothing is terminated.
+- **DNS source mode default is `edns`.** Spoof mode sends from device IPs, which AWS drops while the controller's source/destination check is on. Existing workspace `config.yaml` files keep their current mode until it is changed in step 3.
+- **New readiness card "Traffic path from this controller"** (IMDSv2 plus `ec2:DescribeInstanceAttribute`):
+  - PASS when the controller is in the shared subnet.
+  - FAIL only for spoof mode with the source/destination check on.
+  - UNVERIFIED otherwise.
+- **IAM example:** adds `DescribeInstanceAttribute`. Launch, AMI and PassRole permissions move to `DedicatedClientOnly*` statements; terminate and delete stay tag-scoped for legacy cleanup.
+- **Status, GUI and confirmation** show where traffic runs. The deploy confirmation says "No EC2 instance is launched" in the default mode.
+- **Tests:** 482 offline, including `tests/test_traffic_execution.py`. Not tested live: no deployment has run in `controller_container` mode on the controller yet (`docs/LIVE_VALIDATION_CHECKLIST.md` R8, T0).
+
 ## One command for demo traffic, and a simpler Demo Center
 
 - **`demo traffic` is the one command.** It runs these stages in order: deployment readiness, Asset Insights discovery, TIDE (fetched when no snapshot exists), asset correlation, demo zone and DHCP network, DNS, Threat Defense, synthetic DHCP, then the verification checklist and summary. `demo discover` and `demo prepare` stay for troubleshooting.

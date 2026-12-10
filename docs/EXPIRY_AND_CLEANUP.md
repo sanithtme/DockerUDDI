@@ -19,10 +19,10 @@ Nothing is deleted automatically. `demo cleanup` refuses (`CLEANUP_ENABLED=False
 2. **Service credential.** An unattended job cannot use an SE's interactive API key (held in memory only and gone after the session). Use a tenant-scoped service API key with the minimum roles, stored in a secret store the host job reads at run time (for example SSM Parameter Store SecureString or Secrets Manager, readable only by the controller's expiry role). Never store personal keys.
 3. **Ownership checks.** Delete only resources whose IDs are recorded in the checkpoint and whose tags (`DeploymentId`, `ManagedBy`) match; never delete by name, age or missing owner. Legacy records need `demo migrate-realm` first.
 4. **Locks.** The expiry job must take the same runtime and deployment locks as `demo deploy` and skip a deployment whose job is running.
-5. **Order and verification.** AWS: VPNs, then customer gateways, then the demo client and its security group; verify each is gone. CSP: access location, endpoint, universal service, credentials; verify. Keep the checkpoint and PSKs until both sides are verified, then mark `cleaned` and release the reservations (`demo_allocator.release`).
+5. **Order and verification.** AWS: VPNs, then customer gateways, then the demo client and its security group if the deployment has one (`dedicated_client` or legacy records); verify each is gone. CSP: access location, endpoint, universal service, credentials; verify. Keep the checkpoint and PSKs until both sides are verified, then mark `cleaned` and release the reservations (`demo_allocator.release`).
 6. **Retries and reporting.** Retry with backoff; record each attempt in the checkpoint; never report CLEANED while anything remains.
 7. **Live validation and approval.** Run the full sequence on a Stage deployment created for the purpose, with explicit approval, before switching `CLEANUP_ENABLED` on.
 
 ## Cost note
 
-Until cleanup runs, a deployment's VPN connections, demo client, storage, traffic and NIOS-XaaS service keep running and billing. The expiry report is the list to act on.
+Until cleanup runs, a deployment's VPN connections, demo client (if any), storage, traffic and NIOS-XaaS service keep running and billing. The expiry report is the list to act on.

@@ -13,6 +13,7 @@ For whoever validates a controller before SEs use it. Everything below was teste
 | R5 | TIDE class names | `demo td fetch`, then inspect `state/tide_domains.json` notes | `threat_defense.tide.suspicious_classes` matches the tenant's class names. |
 | R6 | Access codes | Create a workspace, open it from a second browser with and without the code | 401/403 without; opens with. Other SEs' workspaces not listed. |
 | R7 | Container runtime token | `curl 127.0.0.1:<port>/api/state` on the controller | HTTP 401. |
+| R8 | Traffic path from this controller | Step 2 card; compare with `aws ec2 describe-instance-attribute --attribute sourceDestCheck` for the controller | PASS when the controller is in the shared subnet; FAIL only with spoof mode while the source/destination check is on. |
 
 ## Deployment checks (create resources: approval needed)
 
@@ -31,6 +32,7 @@ For whoever validates a controller before SEs use it. Everything below was teste
 
 | # | Check | Expected |
 |---|---|---|
+| T0 | Controller-container mode (default) | Deploy launches no EC2 instance; `demo status` shows "Traffic: this runtime"; DNS (EDNS), TD and DHCP traffic reach the service IP from the controller. |
 | T1 | Normal DNS | Queries only configured normal names and demo zone records; none of the TIDE domains. |
 | T2 | Threat Defense scenarios | blocked-domain and suspicious-domain hits appear in Security Activity; suspicious only if the snapshot has suspicious-class domains. |
 | T3 | DHCP synthetic | DORA counts D1 O1 R1 A1 per client; leases visible with "Read leases back"; relay address valid for the scope. |

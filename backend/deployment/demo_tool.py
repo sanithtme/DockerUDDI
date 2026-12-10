@@ -18,6 +18,21 @@ CLEANUP_DISABLED_MSG=('Cleanup is disabled in this release: the CSP deletion con
 # Phase lifecycle: planned -> csp-ready -> aws-vpn-ready -> client-ready -> csp-tunnels-updated -> ready | bgp-attention
 # Cleanup: aws-cleaned (AWS resources verified deleted, CSP service still present) -> cleaned (everything verified gone).
 PHASE_ORDER=['planned','csp-ready','aws-vpn-ready','client-ready','csp-tunnels-updated','ready']
+# Where demo traffic runs. controller_container (default): every traffic operation (discovery, DNS, Threat Defense,
+# synthetic DHCP) and the READY DNS check run from this runtime on the shared controller, so no EC2 is launched.
+# dedicated_client: also launch one EC2 per deployment in the shared subnet (manual dig only; no code uses it).
+# The 'client-ready' phase keeps its name for existing checkpoints; it always enables VGW route propagation.
+TRAFFIC_MODES=('controller_container','dedicated_client')
+def traffic_execution(c,state=None,plan=None):
+    """The mode a deployment uses: what its record says (a recorded deployment never switches); a legacy record
+    with a client instance is dedicated_client; otherwise platform.traffic_execution (default controller_container)."""
+    for rec in (state,plan):
+        if rec:
+            if rec.get('traffic_execution') in TRAFFIC_MODES: return rec['traffic_execution']
+            if rec.get('client_instance_id'): return 'dedicated_client'
+    m=(c.get('platform') or {}).get('traffic_execution') or 'controller_container'
+    if m not in TRAFFIC_MODES: raise RuntimeError(f"platform.traffic_execution must be one of {', '.join(TRAFFIC_MODES)} (got {m!r})")
+    return m
 INACTIVE_PHASES={'cleaned','aws-cleaned'}   # not resumable and do not block a new deployment
 EXIT_ATTENTION=3                             # deploy stopped in a resumable attention state (e.g. BGP not up)
 
@@ -568,6 +583,7 @@ class AWS:
 def validate(c):
     for k in ('platform','infoblox','vpn','services'):
         if k not in c:raise RuntimeError(f'Missing config section {k}')
+    traffic_execution(c)      # rejects an unknown platform.traffic_execution
     if not c['platform'].get('aws_region'):raise RuntimeError('platform.aws_region required')
     if not c['infoblox'].get('service_location'):raise RuntimeError('infoblox.service_location required')
     check_runtime(c['infoblox'])   # supported portal, consistent realm/base_url, matches the runtime's pinned realm
@@ -630,6 +646,38 @@ def _vpn_quotas(p):
     detail=', '.join(f'{k} {used[k]}/{got[k]}' for k in got)
     return ('fail',f'not enough headroom for 2 more ({", ".join(short)})') if short else ('pass',f'{detail} in use; room for this deployment')
 
+def _imds(path,timeout=1.0):
+    """Read one EC2 instance metadata value (IMDSv2) from the host network; None if unavailable."""
+    try:
+        tok=requests.put('http://169.254.169.254/latest/api/token',headers={'X-aws-ec2-metadata-token-ttl-seconds':'60'},timeout=timeout).text
+        r=requests.get(f'http://169.254.169.254/latest/meta-data/{path}',headers={'X-aws-ec2-metadata-token':tok},timeout=timeout)
+        return r.text.strip() if r.status_code==200 else None
+    except requests.RequestException:
+        return None
+
+def _traffic_path(p,env,c):
+    """controller_container traffic leaves from the controller's own network interface. Checks (read-only) that the
+    controller sits in the shared subnet whose route tables learn the service routes, and reports the source/destination
+    check, which drops spoofed-source (device IP) DNS. Returns (state, detail); never blocks deployment."""
+    mode=(c.get('telemetry_integration') or {}).get('dns_source_mode','edns')
+    iid=_imds('instance-id'); mac=_imds('mac')
+    if not iid: return 'unverified','not running on EC2 (no instance metadata): traffic path not checked'
+    subnet=_imds(f'network/interfaces/macs/{mac}/subnet-id') if mac else None
+    notes=[]; state='pass'
+    if subnet and subnet==env.get('subnet_id'): notes.append(f'controller {iid} is in the shared subnet {subnet}')
+    elif subnet: state='unverified'; notes.append(f'controller {iid} is in {subnet}, not the shared subnet {env.get("subnet_id")}; READY still verifies DNS from this controller')
+    else: state='unverified'; notes.append(f'controller {iid}: subnet not readable')
+    try:
+        sdc=p.ec2.describe_instance_attribute(InstanceId=iid,Attribute='sourceDestCheck').get('SourceDestCheck',{}).get('Value')
+        if sdc and mode=='spoof':
+            state='fail'; notes.append('source/destination check is ON, so device-IP (spoof) DNS is dropped by AWS: use edns or direct, or ask the administrator to turn the check off')
+        elif sdc: notes.append(f'source/destination check is ON (fine for {mode} mode; device-IP spoof mode would be dropped)')
+        else: notes.append('source/destination check is OFF (device-IP spoof mode can leave the controller)')
+    except ClientError as e:
+        if state=='pass': state='unverified'
+        notes.append(f'source/destination check not readable ({_aws_code(e)}); grant ec2:DescribeInstanceAttribute to check')
+    return state,'; '.join(notes)
+
 def doctor(a):
     """Prerequisite checks, one result each: PASS, FAIL or UNVERIFIED (could not be checked). Prints a human report and a
     final 'DOCTOR-JSON {...}' line for the Demo Center. Exit 1 if any check fails."""
@@ -664,9 +712,13 @@ def doctor(a):
         add('Free service networks and tunnel ranges','pass' if free and tfree else 'fail',
             f'{free} free /{prefix} service network(s), {tfree} free tunnel pair(s) (shared by every realm; not reserved until deploy)')
         r1=_dry_run(p.ec2.create_customer_gateway,BgpAsn=int(c['vpn'].get('customer_gateway_asn',65500)),PublicIp='198.51.100.10',Type='ipsec.1')
-        r2=_dry_run(p.ec2.create_security_group,GroupName='infoblox-demo-dry-run',Description='permission check',VpcId=env['vpc_id']) if not missing else ('unverified','skipped: no shared VPC')
-        worst='fail' if 'fail' in (r1[0],r2[0]) else 'pass' if (r1[0],r2[0])==('pass','pass') else 'unverified'
-        add('EC2 permissions (dry run)',worst,f'CreateCustomerGateway: {r1[1]}; CreateSecurityGroup: {r2[1]}')
+        if traffic_execution(c)=='dedicated_client':
+            r2=_dry_run(p.ec2.create_security_group,GroupName='infoblox-demo-dry-run',Description='permission check',VpcId=env['vpc_id']) if not missing else ('unverified','skipped: no shared VPC')
+            worst='fail' if 'fail' in (r1[0],r2[0]) else 'pass' if (r1[0],r2[0])==('pass','pass') else 'unverified'
+            add('EC2 permissions (dry run)',worst,f'CreateCustomerGateway: {r1[1]}; CreateSecurityGroup (demo client): {r2[1]}')
+        else:
+            add('EC2 permissions (dry run)',r1[0],f'CreateCustomerGateway: {r1[1]} (no demo client EC2 in controller_container mode)')
+        add('Traffic path from this controller',*_traffic_path(p,env,c),scope='traffic')
         add('VPN and customer gateway quotas',*_vpn_quotas(p))
     icon={'pass':'✓','fail':'✗','unverified':'?','skipped':'–'}
     for x in checks: print(f"{icon[x['state']]} {x['name']}: {x['detail']}",flush=True)
@@ -792,6 +844,10 @@ def deploy(a):
     if is_new and not saved_loc:
         try: demo_locations.check(realm_for_url(url),loc)
         except ValueError as e: raise RuntimeError(str(e)) from None     # clean CLI error, not a traceback
+    mode=traffic_execution(c,existing_state,plan)
+    cfg_mode=(c.get('platform') or {}).get('traffic_execution') or 'controller_container'
+    if mode!=cfg_mode and (existing_state or plan):
+        print(f'NOTE: {depid} was recorded with traffic_execution={mode}; it keeps that mode (config says {cfg_mode}).',flush=True)
     # Lock before touching any shared infrastructure.
     lockfp=_lock_for(depid) if not a.dry_run else None  # noqa: F841 - holds the flock for the whole run
     p=Platform(c['platform'],c['vpn'])
@@ -839,15 +895,17 @@ def deploy(a):
                                    'Refusing to recreate it automatically; investigate in the Infoblox Portal.')
     if a.dry_run and (is_new or plan):      # a dry run of an existing deployment previews it but never becomes a saved plan
         _atomic_write(PLAN,json.dumps({'deployment_id':depid,'service_network':svc,'tunnel_inside_cidrs':tunnel_cidrs,'region':p.region,'vpc_id':env['vpc_id'],
-                                      'portal_url':url,'service_location':loc,'created_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())},indent=2))
+                                      'portal_url':url,'service_location':loc,'traffic_execution':mode,'created_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())},indent=2))
     keys=load_psks(depid,c['vpn'],a.dry_run)
     r=describe(url)
     print('Deployment ID:',depid); print('Mode:','NEW' if is_new else 'RECONCILE/RESUME'); print('Infoblox portal:',r['label'],r['url']); print('Shared VPC:',env['vpc_id']); print('Shared subnet:',env['subnet_id']); print('Route table(s):',', '.join(env['route_table_ids'])); print('Allocated service network:',svc['cidr'],'DNS:',svc['dns']); print('Tunnel inside CIDRs:',', '.join(tunnel_cidrs))
     if a.dry_run:
-        ep,al,pops,created=cs.ensure(p.region,vpn_cfg,keys,svc,True); aw=AWS(p,vpn_cfg,env); vgw=aw.vgw(True); aw.propagate(vgw,True); aw.client(depid,(ep or {}).get('service_ip',svc['dns']),True)
-        print('PLAN: NIOS-XaaS + DNS/DHCP/TD + CGWs/VPNs/BGP + dedicated client; no changes made'); print('PLAN SAVED: deploy it with "Deploy this plan" in the GUI (CLI: demo deploy). It reuses this deployment ID, service network and tunnel CIDRs.'); return
+        ep,al,pops,created=cs.ensure(p.region,vpn_cfg,keys,svc,True); aw=AWS(p,vpn_cfg,env); vgw=aw.vgw(True); aw.propagate(vgw,True)
+        if mode=='dedicated_client': aw.client(depid,(ep or {}).get('service_ip',svc['dns']),True)
+        print('PLAN: NIOS-XaaS + DNS/DHCP/TD + CGWs/VPNs/BGP + '+('dedicated client EC2' if mode=='dedicated_client' else 'traffic from this runtime (no client EC2)')+'; no changes made'); print('PLAN SAVED: deploy it with "Deploy this plan" in the GUI (CLI: demo deploy). It reuses this deployment ID, service network and tunnel CIDRs.'); return
     st=_checkpoint(depid,'planned' if _phase_index((existing_state or {}).get('phase'))<0 else existing_state['phase'],existing_state,
                    portal_url=url,service_location=saved_loc or (loc if is_new else None),region=p.region,vpc_id=env['vpc_id'],subnet_id=env['subnet_id'],route_table_ids=env['route_table_ids'],service_network=svc,tunnel_inside_cidrs=tunnel_cidrs,
+                   traffic_execution=mode,
                    created_at=(existing_state or {}).get('created_at') or time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
                    expires_at=_expires_at(existing_state,c))
     # The deployment is now recorded; a saved plan for it (or a stale one discarded by --new) must not be replayed.
@@ -866,14 +924,15 @@ def deploy(a):
         v=aw.vpn(g,vgw,tunnel_cidrs[i],keys[i],depid,i+1,False); vp.append(v); st=_checkpoint(depid,st['phase'],st,vpn_connection_ids=list(vp))
         outs.append(aw.outside(v,tunnel_cidrs[i]))
     st=_checkpoint(depid,'aws-vpn-ready' if _phase_index(st['phase'])<2 else st['phase'],st,vgw_id=vgw,customer_gateway_ids=cg,vpn_connection_ids=vp,aws_outside_ips=outs)
-    aw.propagate(vgw,False); client=aw.client(depid,ep.get('service_ip',svc['dns']),False)
-    st=_checkpoint(depid,'client-ready' if _phase_index(st['phase'])<3 else st['phase'],st,client_instance_id=client)
+    aw.propagate(vgw,False)
+    client=aw.client(depid,ep.get('service_ip',svc['dns']),False) if mode=='dedicated_client' else None
+    st=_checkpoint(depid,'client-ready' if _phase_index(st['phase'])<3 else st['phase'],st,traffic_execution=mode,**({'client_instance_id':client} if client else {}))
     with Progress('Updating CSP tunnel endpoints with AWS outside IPs'):
         cs.update(ep,al,outs,c['services'],tunnel_cidrs=tunnel_cidrs)
     print('  OK CSP primary and secondary AWS outside tunnel IPs updated.')
     st=_checkpoint(depid,'csp-tunnels-updated',st)
     st=_verify_connectivity(depid,st,aw,vp,outs,vgw,c)
-    print('DEMO READY deployment=',depid,'client=',client,'dns=',st['service_ip'])
+    print('DEMO READY deployment=',depid,('client='+client) if client else 'traffic=this runtime','dns=',st['service_ip'])
 
 def _dns_query_packet(qid,name='infoblox.com'):
     q=b''.join(bytes([len(p)])+p.encode() for p in name.strip('.').split('.'))+b'\x00'
@@ -959,8 +1018,9 @@ def status(a):
     xs=reserved_states()
     if a.deployment_id:xs=[x for x in xs if x.get('deployment_id')==a.deployment_id]
     if not xs: print('No active deployments'); return
-    labels=[('Plan','planned'),('NIOS-XaaS','csp-ready'),('AWS VPN','aws-vpn-ready'),('Demo client','client-ready'),('Tunnel endpoints','csp-tunnels-updated'),('BGP / routes','ready')]
     for x in xs:
+        dedicated=traffic_execution({'platform':{}},x)=='dedicated_client'
+        labels=[('Plan','planned'),('NIOS-XaaS','csp-ready'),('AWS VPN','aws-vpn-ready'),('Route propagation + demo client' if dedicated else 'Route propagation','client-ready'),('Tunnel endpoints','csp-tunnels-updated'),('BGP / routes','ready')]
         phase=x.get('phase','unknown'); running,pid=_deployment_running(x.get('deployment_id'))
         print('Infoblox NIOS-XaaS Demo Status'); print('-'*52)
         print('Deployment :',x.get('deployment_id')); print('Owner      :',os.environ.get('INFOBLOX_DEMO_OWNER','workspace'))
@@ -969,6 +1029,7 @@ def status(a):
         if x.get('service_location'): print('Location   :',x['service_location'])
         if x.get('expires_at'): print('Expires    :',x['expires_at'],'(cleanup is manual in this release)')
         print('Service IP :',x.get('service_ip') or (x.get('service_network') or {}).get('dns','pending'))
+        print('Traffic    :',f"dedicated client EC2 {x.get('client_instance_id') or '(not created yet)'}" if dedicated else 'from this runtime on the controller (no client EC2)')
         print('Process    :',('RUNNING (PID '+str(pid)+')') if running else 'NOT RUNNING / resumable')
         print('Updated    :',x.get('last_updated_at') or 'unknown','(checkpoint, not a live cloud check)')
         if phase=='aws-cleaned':

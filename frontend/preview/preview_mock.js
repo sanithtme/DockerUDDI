@@ -18,7 +18,7 @@
     'infoblox.provision_timeout_seconds': 900, 'infoblox.poll_interval_seconds': 20, 'platform.aws_region': 'eu-north-1', 'platform.client_instance_type': 't3.micro',
     'platform.shared_vpc.cidr': '10.10.0.0/16', 'platform.shared_vpc.client_subnet_cidr': '10.10.1.0/24', 'platform.service_network_pool.cidr': '10.20.0.0/16',
     'platform.service_network_pool.prefix': 24, 'vpn.customer_gateway_asn': 65500, 'vpn.aws_bgp_asn': 64512, 'services.dns_enabled': true, 'services.dhcp_enabled': true,
-    'services.threat_defense_enabled': true, 'services.security_policy': 'Default Global Policy', 'telemetry_integration.dns_source_mode': 'spoof',
+    'services.threat_defense_enabled': true, 'services.security_policy': 'Default Global Policy', 'telemetry_integration.dns_source_mode': 'edns', 'platform.traffic_execution': 'controller_container',
     'telemetry_integration.tide_limit': 100, 'telemetry_integration.max_assets': 500, 'telemetry_integration.dhcp.subnet': '10.40.0.0', 'telemetry_integration.dhcp.cidr': 24,
     'telemetry_integration.dhcp.range_start': '10.40.0.100', 'telemetry_integration.dhcp.range_end': '10.40.0.200',
     'telemetry_integration.dhcp.relay_agent_ip': null,
@@ -27,7 +27,7 @@
     { realm: 'au', label: 'Sydney', url: 'https://csp.au.infoblox.com' }, { realm: 'stage', label: 'Stage', url: 'https://stage.csp.infoblox.com' }];
   const PORTAL = { realm: 'eu', label: 'EU', url: 'https://csp.eu.infoblox.com', pinned: 'eu', error: null };
   // Mirrors the backend: AWS-side values are administrator-managed (read-only for the SE).
-  const CFG_ADMIN = ['platform.aws_region', 'platform.client_instance_type', 'platform.shared_vpc.cidr', 'platform.shared_vpc.client_subnet_cidr',
+  const CFG_ADMIN = ['platform.aws_region', 'platform.traffic_execution', 'platform.client_instance_type', 'platform.shared_vpc.cidr', 'platform.shared_vpc.client_subnet_cidr',
     'platform.service_network_pool.cidr', 'platform.service_network_pool.prefix', 'vpn.customer_gateway_asn', 'vpn.aws_bgp_asn'];
   const fields = Object.fromEntries(Object.keys(values).map(k => [k, { locked: CFG_LOCKED.includes(k), admin: CFG_ADMIN.includes(k) }]));
 
@@ -41,7 +41,7 @@
     if (i >= 1) Object.assign(d, { service_ip: '10.20.7.3', pop_ips: ['3.120.15.22', '18.196.40.7'], csp_endpoint_name: `Infoblox-Sales-${DEP}-Endpoint` });
     if (i >= 2) Object.assign(d, { vgw_id: 'vgw-0123abcd4567ef890', customer_gateway_ids: ['cgw-0aa11bb22cc33dd44', 'cgw-0ee55ff66aa77bb88'],
       vpn_connection_ids: ['vpn-0123456789abcdef1', 'vpn-0fedcba987654321f'], aws_outside_ips: ['13.48.10.5', '16.170.2.99'] });
-    if (i >= 3) d.client_instance_id = 'i-0abc123def4567890';
+    if (i >= 3) d.traffic_execution = 'controller_container';   // no client EC2: traffic runs from the runtime
     if (i >= 5) d.vpn_telemetry = d.aws_outside_ips.map((ip, n) => ({ vpn: d.vpn_connection_ids[n], outside_ip: ip, status: 'UP', routes: 2, message: '2 BGP ROUTES', observed_at: iso() }));
     return d;
   }
@@ -56,6 +56,7 @@
     ['Asset Insights API access', 'traffic', 'pass', 'API access confirmed (HTTP 200)'],
     ['TIDE API access', 'traffic', 'unverified', "HTTP 403: access denied (the key's role or tenant entitlement does not allow this API; not proof of a missing licence)"],
     ['Traffic helpers', 'traffic', 'pass', 'Available: dras (DHCP) ok; ibdemo-dnssend (DNS spoof) ok'],
+    ['Traffic path from this controller', 'traffic', 'pass', 'controller i-0c0ffee00000c0de1 is in the shared subnet subnet-0def; source/destination check is ON (fine for edns mode; device-IP spoof mode would be dropped)'],
     ['Threat Defense security policy', 'deployment', 'pass', 'policy found'], ['AWS identity', 'deployment', 'pass', 'account 123456789012 in eu-north-1'],
     ['Shared VPC, subnet and route table', 'deployment', 'pass', 'vpc-0abc · subnet-0def · rtb-0123'], ['Shared VGW attached to the VPC', 'deployment', 'pass', 'vgw-0456'],
     ['Free service networks and tunnel ranges', 'deployment', 'pass', '251 free /24 service network(s), 112 free tunnel pair(s) (shared by every realm; not reserved until deploy)'],
@@ -95,7 +96,7 @@
       rcodes: mode === 'spoof' ? { NOERROR: total } : { NOERROR: Math.round(total * 0.82), NXDOMAIN: Math.round(total * 0.15) }, source_mode: mode,
       achieved_qps: 9.8, devices: 10, dry_run: false, errors: [] });
   }
-  addDnsRun('threat-defense', 'mixed-workload', 'spoof', 150); addDnsRun('dns', 'normal', 'spoof', 300);
+  addDnsRun('threat-defense', 'mixed-workload', 'edns', 150); addDnsRun('dns', 'normal', 'edns', 300);
   for (let i = 3; i >= 1; i--) RUNS.unshift({ kind: 'dhcp', asset_id: `demo-dhcp-000${i}`, operation: 'request', ok: true, dora: { discover: 1, offer: 1, request: 1, ack: 1 }, mac: `02:5a:c3:00:00:0${i}`, ip: `10.40.0.10${i}`, message: 'ok', timestamp: iso() });
   function insights() {
     if (!M.authed) return { locked: true };

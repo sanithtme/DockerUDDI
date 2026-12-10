@@ -103,7 +103,7 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
         },
         "store": {"type": "json", "path": "state/assets.json"},
         "dns": {
-            "server": dns_ip, "port": 53, "source_mode": integ.get("dns_source_mode", "spoof"),
+            "server": dns_ip, "port": 53, "source_mode": integ.get("dns_source_mode", "edns"),
             # Normal traffic never uses the TIDE threat snapshot: configured benign names plus the demo zone's own records.
             "normal_domains": normal_domains, "query_types": ["A"],
             "rate_per_asset": float(integ.get("rate_per_asset", 1.0)), "duration": float(integ.get("duration", 10)),

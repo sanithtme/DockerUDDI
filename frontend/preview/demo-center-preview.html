@@ -859,7 +859,7 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
     'infoblox.provision_timeout_seconds': 900, 'infoblox.poll_interval_seconds': 20, 'platform.aws_region': 'eu-north-1', 'platform.client_instance_type': 't3.micro',
     'platform.shared_vpc.cidr': '10.10.0.0/16', 'platform.shared_vpc.client_subnet_cidr': '10.10.1.0/24', 'platform.service_network_pool.cidr': '10.20.0.0/16',
     'platform.service_network_pool.prefix': 24, 'vpn.customer_gateway_asn': 65500, 'vpn.aws_bgp_asn': 64512, 'services.dns_enabled': true, 'services.dhcp_enabled': true,
-    'services.threat_defense_enabled': true, 'services.security_policy': 'Default Global Policy', 'telemetry_integration.dns_source_mode': 'spoof',
+    'services.threat_defense_enabled': true, 'services.security_policy': 'Default Global Policy', 'telemetry_integration.dns_source_mode': 'edns', 'platform.traffic_execution': 'controller_container',
     'telemetry_integration.tide_limit': 100, 'telemetry_integration.max_assets': 500, 'telemetry_integration.dhcp.subnet': '10.40.0.0', 'telemetry_integration.dhcp.cidr': 24,
     'telemetry_integration.dhcp.range_start': '10.40.0.100', 'telemetry_integration.dhcp.range_end': '10.40.0.200',
     'telemetry_integration.dhcp.relay_agent_ip': null,
@@ -868,7 +868,7 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
     { realm: 'au', label: 'Sydney', url: 'https://csp.au.infoblox.com' }, { realm: 'stage', label: 'Stage', url: 'https://stage.csp.infoblox.com' }];
   const PORTAL = { realm: 'eu', label: 'EU', url: 'https://csp.eu.infoblox.com', pinned: 'eu', error: null };
   // Mirrors the backend: AWS-side values are administrator-managed (read-only for the SE).
-  const CFG_ADMIN = ['platform.aws_region', 'platform.client_instance_type', 'platform.shared_vpc.cidr', 'platform.shared_vpc.client_subnet_cidr',
+  const CFG_ADMIN = ['platform.aws_region', 'platform.traffic_execution', 'platform.client_instance_type', 'platform.shared_vpc.cidr', 'platform.shared_vpc.client_subnet_cidr',
     'platform.service_network_pool.cidr', 'platform.service_network_pool.prefix', 'vpn.customer_gateway_asn', 'vpn.aws_bgp_asn'];
   const fields = Object.fromEntries(Object.keys(values).map(k => [k, { locked: CFG_LOCKED.includes(k), admin: CFG_ADMIN.includes(k) }]));
 
@@ -882,7 +882,7 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
     if (i >= 1) Object.assign(d, { service_ip: '10.20.7.3', pop_ips: ['3.120.15.22', '18.196.40.7'], csp_endpoint_name: `Infoblox-Sales-${DEP}-Endpoint` });
     if (i >= 2) Object.assign(d, { vgw_id: 'vgw-0123abcd4567ef890', customer_gateway_ids: ['cgw-0aa11bb22cc33dd44', 'cgw-0ee55ff66aa77bb88'],
       vpn_connection_ids: ['vpn-0123456789abcdef1', 'vpn-0fedcba987654321f'], aws_outside_ips: ['13.48.10.5', '16.170.2.99'] });
-    if (i >= 3) d.client_instance_id = 'i-0abc123def4567890';
+    if (i >= 3) d.traffic_execution = 'controller_container';   // no client EC2: traffic runs from the runtime
     if (i >= 5) d.vpn_telemetry = d.aws_outside_ips.map((ip, n) => ({ vpn: d.vpn_connection_ids[n], outside_ip: ip, status: 'UP', routes: 2, message: '2 BGP ROUTES', observed_at: iso() }));
     return d;
   }
@@ -897,6 +897,7 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
     ['Asset Insights API access', 'traffic', 'pass', 'API access confirmed (HTTP 200)'],
     ['TIDE API access', 'traffic', 'unverified', "HTTP 403: access denied (the key's role or tenant entitlement does not allow this API; not proof of a missing licence)"],
     ['Traffic helpers', 'traffic', 'pass', 'Available: dras (DHCP) ok; ibdemo-dnssend (DNS spoof) ok'],
+    ['Traffic path from this controller', 'traffic', 'pass', 'controller i-0c0ffee00000c0de1 is in the shared subnet subnet-0def; source/destination check is ON (fine for edns mode; device-IP spoof mode would be dropped)'],
     ['Threat Defense security policy', 'deployment', 'pass', 'policy found'], ['AWS identity', 'deployment', 'pass', 'account 123456789012 in eu-north-1'],
     ['Shared VPC, subnet and route table', 'deployment', 'pass', 'vpc-0abc · subnet-0def · rtb-0123'], ['Shared VGW attached to the VPC', 'deployment', 'pass', 'vgw-0456'],
     ['Free service networks and tunnel ranges', 'deployment', 'pass', '251 free /24 service network(s), 112 free tunnel pair(s) (shared by every realm; not reserved until deploy)'],
@@ -936,7 +937,7 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
       rcodes: mode === 'spoof' ? { NOERROR: total } : { NOERROR: Math.round(total * 0.82), NXDOMAIN: Math.round(total * 0.15) }, source_mode: mode,
       achieved_qps: 9.8, devices: 10, dry_run: false, errors: [] });
   }
-  addDnsRun('threat-defense', 'mixed-workload', 'spoof', 150); addDnsRun('dns', 'normal', 'spoof', 300);
+  addDnsRun('threat-defense', 'mixed-workload', 'edns', 150); addDnsRun('dns', 'normal', 'edns', 300);
   for (let i = 3; i >= 1; i--) RUNS.unshift({ kind: 'dhcp', asset_id: `demo-dhcp-000${i}`, operation: 'request', ok: true, dora: { discover: 1, offer: 1, request: 1, ack: 1 }, mac: `02:5a:c3:00:00:0${i}`, ip: `10.40.0.10${i}`, message: 'ok', timestamp: iso() });
   function insights() {
     if (!M.authed) return { locked: true };
@@ -1237,7 +1238,7 @@ const STEPS = [
 ];
 /* How DNS / Threat Defense queries carry a device's identity (backend --source-mode). */
 const MODES = [
-  { v: 'spoof', label: 'Device IP', help: 'Each query leaves with the device\'s own IP as its source, so the portal attributes it to that asset. Sent through the ibdemo-dnssend helper; send-only, so answers are seen in the portal, not here.' },
+  { v: 'spoof', label: 'Device IP', help: 'Each query leaves with the device\'s own IP as its source, so the portal attributes it to that asset. Sent through the ibdemo-dnssend helper; send-only, so answers are seen in the portal, not here. AWS drops these packets while the controller\'s source/destination check is on (see the Traffic path check in step 2).' },
   { v: 'edns', label: 'EDNS tag', help: 'Queries come from this controller and carry the device IP (and MAC) in an EDNS option. The portal attributes them only if a NIOS/NIOS-X forwarder passes the option on; confirm with a capture.' },
   { v: 'direct', label: 'Controller', help: 'Queries come from this controller\'s IP. Activity is real but attributed to the controller, not the devices; answers are recorded.' },
   { v: 'bind', label: 'Bind', help: 'Binds to each device IP before sending. Works only for addresses this host actually owns (lab aliases); otherwise falls back to the controller.' },
@@ -1271,6 +1272,7 @@ const ENT_META = {
   'Asset Insights API access': { ico: 'users', api: 'POST /api/v1/assets/search', desc: 'Discovered device inventory' },
   'TIDE API access': { ico: 'bug', api: 'GET /tide/api/data/threats/state', desc: 'Active threat intelligence indicators' },
   'Traffic helpers': { ico: 'plug', api: 'dras (UDP 67) · ibdemo-dnssend (raw socket) — no packets sent', desc: 'Capability-scoped DHCP and spoof-DNS senders' },
+  'Traffic path from this controller': { ico: 'router', api: 'EC2 metadata · ec2:DescribeInstanceAttribute (sourceDestCheck)', desc: 'Traffic leaves from this runtime on the controller' },
   'AWS identity': { ico: 'server', api: 'sts:GetCallerIdentity', desc: 'Controller IAM role' },
   'Shared VPC, subnet and route table': { ico: 'server', api: 'ec2:DescribeVpcs / Subnets / RouteTables', desc: 'Administrator-managed shared network' },
   'Shared VGW attached to the VPC': { ico: 'router', api: 'ec2:DescribeVpnGateways', desc: 'Shared virtual private gateway' },
@@ -1284,7 +1286,7 @@ const PHASES = [
   { key: 'planned', title: 'Plan & allocate', desc: 'Reserve a dedicated service /24 and two tunnel inside /30s, then discover the shared VPC, subnet and route tables.', tech: 'deployment-state/<id>.json · phase=planned' },
   { key: 'csp-ready', title: 'NIOS-XaaS service', desc: 'Create the universal service, endpoint and Cloud VPN access location in the Infoblox Portal, then wait for the two PoP tunnel IPs.', tech: 'POST /api/universalinfra/v1/consolidated/configure' },
   { key: 'aws-vpn-ready', title: 'AWS site-to-site VPN', desc: 'Create one customer gateway per PoP, plus two VPN connections on the shared virtual private gateway.', tech: 'ec2:CreateCustomerGateway · ec2:CreateVpnConnection' },
-  { key: 'client-ready', title: 'Demo client', desc: 'Enable route propagation and launch a dedicated EC2 client that resolves through the NIOS-XaaS service IP.', tech: 'ec2:EnableVgwRoutePropagation · ec2:RunInstances' },
+  { key: 'client-ready', title: 'Route propagation', desc: 'Enable route propagation from the shared VGW so the VPC, and this runtime on the controller, reach the NIOS-XaaS service IP. Demo traffic runs from this runtime; a dedicated client EC2 is launched only when the administrator enables it.', tech: 'ec2:EnableVgwRoutePropagation' },
   { key: 'csp-tunnels-updated', title: 'Tunnel endpoints & services', desc: 'Point the CSP tunnels at the AWS outside IPs, and enable the DNS, DHCP and Threat Defense capabilities.', tech: 'consolidated/configure (UPDATE)' },
   { key: 'ready', title: 'IPsec + BGP up', desc: 'Wait for both IPsec tunnels to come UP, BGP to establish and routes to be learned. Only then is the demo READY.', tech: 'VgwTelemetry: Status=UP · AcceptedRouteCount > 0' },
 ];
@@ -1295,8 +1297,9 @@ const CFG_GROUPS = [
     ['infoblox.service_location', 'Service location', 'location', { help: 'Where NIOS-XaaS runs. Independent of the realm and of the AWS region; the choices come from the controller administrator.' }],
     ['infoblox.endpoint_size', 'Endpoint size', 'select', { options: [['S', 'S · small (demo)'], ['M', 'M · medium'], ['L', 'L · large']] }],
   ] },
-  { title: 'AWS', ico: 'server', sub: 'Shared demo VPC and the demo client', fields: [
+  { title: 'AWS', ico: 'server', sub: 'Shared demo VPC and where demo traffic runs', fields: [
     ['platform.aws_region', 'AWS region', 'select', { options: REGIONS.map(r => [r, r]), help: 'The shared VPC/VGW and this deployment\'s VPNs live here.' }],
+    ['platform.traffic_execution', 'Traffic runs from', 'select', { options: [['controller_container', 'This runtime on the controller (no client EC2)'], ['dedicated_client', 'Dedicated client EC2 per deployment']] }],
     ['platform.client_instance_type', 'Demo client instance type', 'text', { list: ['t3.micro', 't3.small', 't3.medium'] }],
   ] },
   { title: 'VPN & BGP', ico: 'sync', sub: 'Two redundant IPsec tunnels with dynamic routing', fields: [
@@ -1636,7 +1639,7 @@ function renderAccess(x) {
       <div class="stat ${r.traffic_verified ? 'ok' : 'warn'}"><div class="k">Traffic APIs</div><div class="v">${tally(trf)}</div></div>
       <div class="stat"><div class="k">Checked</div><div class="v" style="font-size:17px">${t.toLocaleTimeString()}</div></div></div>`;
   }
-  if (!r) { pill.className = 'pill'; pill.textContent = 'Not checked'; setHTML($('#entGrid'), Object.entries(ENT_META).map(([n, m]) => entCard({ name: n, state: 'pending', detail: m.desc, scope: /^(Asset Insights|TIDE|DNS API|DHCP|Traffic helpers)/.test(n) ? 'traffic' : 'deployment' })).join('')); }
+  if (!r) { pill.className = 'pill'; pill.textContent = 'Not checked'; setHTML($('#entGrid'), Object.entries(ENT_META).map(([n, m]) => entCard({ name: n, state: 'pending', detail: m.desc, scope: /^(Asset Insights|TIDE|DNS API|DHCP|Traffic helpers|Traffic path)/.test(n) ? 'traffic' : 'deployment' })).join('')); }
   else {
     pill.className = `pill ${r.deployment_ready ? 'ok' : 'bad'}`;
     pill.textContent = r.deployment_ready ? (r.traffic_ready ? 'Deploy + traffic ready' : 'Deploy ready') : 'Deployment blocked';
@@ -1699,7 +1702,8 @@ function fieldHtml([key, label, type, opt], cfg) {
   const pinned = key === 'infoblox.realm' && !!cfg.realm_pinned;
   // AWS-side values are fixed by the shared environment; changing them here would only break the deployment.
   const admin = !!cfg.fields?.[key]?.admin && !cfg.admin_edit;
-  const locked = pinned || admin || (cfg.locked && cfg.fields?.[key]?.locked);
+  const openLoc = key === 'infoblox.service_location' && !!cfg.location_open;   // nothing created yet: location may change
+  const locked = pinned || admin || (cfg.locked && cfg.fields?.[key]?.locked && !openLoc);
   const lock = locked ? `<span class="lock" title="${pinned ? 'Fixed when the workspace was installed' : admin ? 'Managed by the controller administrator' : 'Locked while a deployment is active'}">${ico('lock', 13)}</span>` : '';
   const helpText = pinned ? `Fixed to ${realmByKey(cfg.realm_pinned)?.label || cfg.realm_pinned} when this workspace was installed. Create a new workspace for another realm.`
     : admin ? `${opt.help ? opt.help + ' ' : ''}Managed by the controller administrator for the shared AWS environment.`
@@ -1728,7 +1732,7 @@ function renderParams() {
   const notes = [];
   if (!cfg.exists) notes.push(banner('warn', 'info', 'Template defaults shown', 'This workspace has no config.yaml yet. Review the values and select <b>Save parameters</b> to create it.'));
   if (cfg.portal?.error) notes.push(banner('bad', 'alert', 'Infoblox portal configuration invalid', esc(cfg.portal.error)));
-  if (cfg.locked) notes.push(banner('warn', 'lock', 'Footprint parameters locked', `${esc(cfg.locked_reason)} Services, DHCP scope and traffic settings stay editable.`));
+  if (cfg.locked) notes.push(banner('warn', 'lock', 'Footprint parameters locked', `${esc(cfg.locked_reason)} Services, DHCP scope and traffic settings stay editable.${cfg.location_open ? ' The service location can still be changed: this deployment has not created anything yet. Save, then resume it in step 4.' : ''}`));
   ban.innerHTML = notes.join('<div style="height:10px"></div>');
   const groupCard = g => `<div class="card"><div class="card-head"><div class="row"><div class="ex-ico">${ico(g.ico)}</div><div><h3>${g.title}</h3><div class="sub">${g.sub}</div></div></div></div><div class="form-grid">${g.fields.map(f => fieldHtml(f, cfg)).join('')}</div></div>`;
   // Groups whose every field is administrator-managed (AWS, VPN & BGP) are folded into one read-only
@@ -1873,7 +1877,7 @@ function phaseDetail(key, d) {
     planned: d.service_network ? `Service network ${d.service_network.cidr} · DNS ${d.service_network.dns} · tunnels ${(d.tunnel_inside_cidrs || []).join(', ')}` : '',
     'csp-ready': d.service_ip ? `Service IP ${d.service_ip} · PoP IPs ${(d.pop_ips || []).join(', ')}` : '',
     'aws-vpn-ready': d.vpn_connection_ids ? `VPNs ${(d.vpn_connection_ids || []).join(', ')} · VGW ${d.vgw_id}` : '',
-    'client-ready': d.client_instance_id ? `Client ${d.client_instance_id}` : '',
+    'client-ready': d.client_instance_id ? `Routes propagated · client ${d.client_instance_id}` : (['client-ready', 'csp-tunnels-updated', 'ready', 'bgp-attention'].includes(d.phase) ? 'Routes propagated · traffic runs from this runtime' : ''),
     'csp-tunnels-updated': d.aws_outside_ips ? `AWS outside IPs ${(d.aws_outside_ips || []).join(', ')}` : '',
     ready: tel.length ? tel.map((t, i) => `T${i + 1}: ${t.status || '?'} · ${t.routes ?? 0} routes`).join('  ·  ') : '',
   }[key] || '';
@@ -1910,7 +1914,7 @@ function renderProvision(x) {
   bind('#dPlan', () => deploy({ new: true, dry_run: true }, $('#dPlan')));
   bind('#dNew', async () => {
     const ok = await modal({ title: 'Deploy a new NIOS-XaaS demo?', icon: 'rocket', ok: 'Deploy now',
-      body: `<p>This creates <b>billable resources</b> owned by this workspace:</p><ul style="margin:0;padding-left:18px"><li>NIOS-XaaS universal service, endpoint and Cloud VPN access location in <b>${esc(v['infoblox.service_location'])}</b> on the <b>${esc(realmText(realmByKey(v['infoblox.realm'])))}</b> portal</li><li>2 customer gateways and 2 site-to-site VPN connections in <b>${esc(v['platform.aws_region'])}</b></li><li>1 demo client EC2 instance (${esc(v['platform.client_instance_type'])})</li></ul><p class="small">Takes about 15–25 minutes. You can close the browser; progress is checkpointed.</p>${x.s.cleanup_enabled ? '' : '<p class="small"><b>Cleanup is disabled in this release.</b> These resources keep running (and billing) until the controller administrator removes them in a reviewed cleanup.</p>'}` });
+      body: `<p>This creates <b>billable resources</b> owned by this workspace:</p><ul style="margin:0;padding-left:18px"><li>NIOS-XaaS universal service, endpoint and Cloud VPN access location in <b>${esc(v['infoblox.service_location'])}</b> on the <b>${esc(realmText(realmByKey(v['infoblox.realm'])))}</b> portal</li><li>2 customer gateways and 2 site-to-site VPN connections in <b>${esc(v['platform.aws_region'])}</b></li>${v['platform.traffic_execution'] === 'dedicated_client' ? `<li>1 demo client EC2 instance (${esc(v['platform.client_instance_type'])})</li>` : ''}</ul>${v['platform.traffic_execution'] === 'dedicated_client' ? '' : '<p class="small">No EC2 instance is launched: demo traffic runs from this workspace on the controller.</p>'}<p class="small">Takes about 15–25 minutes. You can close the browser; progress is checkpointed.</p>${x.s.cleanup_enabled ? '' : '<p class="small"><b>Cleanup is disabled in this release.</b> These resources keep running (and billing) until the controller administrator removes them in a reviewed cleanup.</p>'}` });
     if (ok) deploy({ new: true }, $('#dNew'));
   });
   bind('#dResume', () => deploy({}, $('#dResume')));
@@ -1958,7 +1962,7 @@ function renderStatus(x) {
   const allUp = tel.length > 0 && tel.every(t => String(t.status).toUpperCase() === 'UP' && (t.routes || 0) > 0);
   const node = (icon, title, sub, ok) => `<div class="node ${ok ? 'ok' : ''}"><div class="n-ico">${ico(icon, 20)}</div><b>${title}</b><span>${esc(sub || 'pending')}</span></div>`;
   const link = (label, st) => `<div class="link ${st}"><span>${label}</span><div class="wire"></div></div>`;
-  setHTML($('#topo'), node('laptop', 'Demo client', d?.client_instance_id, states[3] === 'ok')
+  setHTML($('#topo'), (d?.client_instance_id ? node('laptop', 'Demo client', d.client_instance_id, states[3] === 'ok') : node('server', 'Controller runtime', 'traffic source', states[3] === 'ok'))
     + link('VPC route', states[3] === 'ok' ? 'ok' : '')
     + node('router', 'AWS VGW', d?.vgw_id, states[2] === 'ok')
     + link('IPsec · BGP', allUp ? 'ok' : x.attention ? 'warn' : '')
@@ -1976,7 +1980,7 @@ function renderStatus(x) {
     ['Region', d.region], ['VPC', d.vpc_id], ['Subnet', d.subnet_id], ['Route tables', d.route_table_ids],
     ['Service network', d.service_network?.cidr], ['Service IP', d.service_ip || d.service_network?.dns], ['PoP IPs', d.pop_ips], ['VGW', d.vgw_id],
     ['Customer gateways', d.customer_gateway_ids], ['VPN connections', d.vpn_connection_ids], ['AWS outside IPs', d.aws_outside_ips], ['Tunnel inside CIDRs', d.tunnel_inside_cidrs],
-    ['Demo client', d.client_instance_id], ['Last updated', d.last_updated_at], ['Reconciliation', x.s.reconciliation?.state],
+    ['Traffic runs from', d.client_instance_id ? `Dedicated client ${d.client_instance_id}` : 'This runtime on the controller (no client EC2)'], ['Last updated', d.last_updated_at], ['Reconciliation', x.s.reconciliation?.state],
     ['Status source', statusSource(x)],
     ['Expires', expiryText(x.s.expiry)],
     // Checks the engine ran before READY: saved in the checkpoint, not re-run by the live check.
@@ -1984,8 +1988,8 @@ function renderStatus(x) {
   ].map(([k, v]) => fact(k, v)).join('') : '<div class="empty" style="grid-column:1/-1">No resources recorded.</div>');
   const cleanupOn = !!x.s.cleanup_enabled;
   setHTML($('#cleanupText'), cleanupOn
-    ? 'Deletes and verifies this deployment\'s AWS VPN connections, customer gateways, demo client and security groups; the shared VPC/VGW stays. The NIOS-XaaS service in the Infoblox Portal is <b>not</b> deleted automatically, and cleanup finishes once it is verified gone. A cleaned deployment cannot be resumed.'
-    : '<b>Disabled in this release.</b> Automatic cleanup stays off until the CSP deletion contract and AWS ownership checks have been validated. Nothing is deleted from this page. This deployment\'s VPNs, customer gateways, demo client and NIOS-XaaS service keep running, and billing, until the controller administrator removes them in a reviewed cleanup. The deployment record and PSKs are preserved for that.');
+    ? 'Deletes and verifies this deployment\'s AWS VPN connections, customer gateways, demo client (if any) and security groups; the shared VPC/VGW stays. The NIOS-XaaS service in the Infoblox Portal is <b>not</b> deleted automatically, and cleanup finishes once it is verified gone. A cleaned deployment cannot be resumed.'
+    : '<b>Disabled in this release.</b> Automatic cleanup stays off until the CSP deletion contract and AWS ownership checks have been validated. Nothing is deleted from this page. This deployment\'s VPNs, customer gateways, demo client (if any) and NIOS-XaaS service keep running, and billing, until the controller administrator removes them in a reviewed cleanup. The deployment record and PSKs are preserved for that.');
   $('#cleanupBtn').textContent = cleanupOn ? 'Clean up…' : 'Cleanup disabled';
   gate($('#cleanupBtn'), !cleanupOn || !d || x.running, !cleanupOn ? 'Cleanup is disabled in this release' : !d ? 'No active deployment' : 'An operation is running');
   gate($('#statusCheckBtn'), !base() || !x.authed || x.running, 'Requires a validated workspace and no running job');
@@ -2006,7 +2010,7 @@ function statusSource(x) {
 async function cleanup() {
   const x0 = derive(), d = x0.d; if (!d || !x0.s.cleanup_enabled) return;
   const ok = await modal({ title: 'Clean up this deployment?', tone: 'danger', ok: 'Clean up', icon: 'trash', confirmText: d.deployment_id,
-    body: `<p><b>Deleted (AWS):</b> this deployment's VPN connections, customer gateways, demo client and security groups. Each is checked for this deployment's tag before deletion and verified gone afterwards. The shared VPC/VGW stays.</p>
+    body: `<p><b>Deleted (AWS):</b> this deployment's VPN connections, customer gateways, demo client (if any) and security groups. Each is checked for this deployment's tag before deletion and verified gone afterwards. The shared VPC/VGW stays.</p>
       <p><b>Not deleted:</b> the NIOS-XaaS universal service, endpoint and access location in the Infoblox Portal, and any demo DNS zone or DHCP network created in step 6. Remove those in the Infoblox Portal; this page then verifies the endpoint is gone and finishes the cleanup.</p>
       <p>If any AWS deletion fails, nothing is marked cleaned and the PSKs are kept so you can retry. A cleaned deployment cannot be resumed.</p>` });
   if (!ok) return;
@@ -2188,7 +2192,7 @@ function renderTraffic(x) {
   ['dnsRun', 'tdRun', 'dhcpRun', 'fullRun', 'leasesBtn'].forEach(id => gate($('#' + id), !!why, why));
   const v = S.cfg?.values || {}, ins = S.insights || {}, tr = ins.traffic || {}, hp = tr.helpers || {}, dh = tr.dhcp || {};
   // Device identity: the deployment's configured mode until the SE picks one for this session.
-  const deflt = tr.dns_source_mode || v['telemetry_integration.dns_source_mode'] || 'spoof';
+  const deflt = tr.dns_source_mode || v['telemetry_integration.dns_source_mode'] || 'edns';
   for (const [id, key] of [['dnsMode', 'dns'], ['tdMode', 'td']]) {
     const cur = S[key].mode || deflt, m = MODES.find(z => z.v === cur);
     $$(`#${id} button`).forEach(b => b.classList.toggle('on', b.dataset.v === cur));

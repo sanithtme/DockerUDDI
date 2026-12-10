@@ -8,8 +8,12 @@ platform:
   service_network_pool:
     cidr: 10.20.0.0/16
     prefix: 24
-  client_instance_type: t3.micro
-  client_instance_profile_name: Infoblox-Demo-Client-Profile
+  # Where demo traffic runs: controller_container (default; every traffic operation runs from this runtime on the
+  # shared controller, no EC2 per deployment) or dedicated_client (also launch one EC2 per deployment in the shared
+  # subnet, for manual dig only). Administrator-managed; a recorded deployment keeps the mode it was created with.
+  traffic_execution: controller_container
+  client_instance_type: t3.micro                       # dedicated_client only
+  client_instance_profile_name: Infoblox-Demo-Client-Profile   # dedicated_client only
 
 infoblox:
   # Realm: us | eu | au (Sydney) | stage. base_url must be that realm's portal; the installer sets both.
@@ -35,7 +39,9 @@ services:
 
 # Post-deployment traffic settings. DNS server is populated automatically from deployment state.
 telemetry_integration:
-  dns_source_mode: spoof
+  # edns (default): queries leave from the controller's own IP and carry the device as EDNS client subnet.
+  # spoof (device IP as source) is dropped by AWS while the controller's source/destination check is on.
+  dns_source_mode: edns
   tide_limit: 100
   max_assets: 500
   zones:

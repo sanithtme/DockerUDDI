@@ -8,7 +8,9 @@ For the controller administrator. Applies to `main` after the architecture revie
 |---|---|
 | No deploy or traffic job running in any runtime | Runtimes are recreated during the upgrade. The Workspace Manager defers recreation while a job runs, but the installer path does not. |
 | Note every runtime that has a deployment (`docker ps --filter name=infoblox-demo-`, then `demo status` inside each) | Legacy records need `demo migrate-realm` (section 5). |
-| The controller IAM role allows `ec2:StartInstances` | Added in this release (a stopped demo client is restarted, not duplicated). |
+| The controller IAM role allows `ec2:DescribeInstanceAttribute` | New: the readiness card "Traffic path from this controller" reads the controller's own source/destination check. Without it the card shows UNVERIFIED (it does not block). |
+| Decide where demo traffic runs (`platform.traffic_execution`) | Default `controller_container`: traffic runs from the SE's runtime on the controller and **no client EC2 is launched**. `dedicated_client` restores the per-deployment t3.micro client and needs `RunInstances`, `CreateSecurityGroup`, `StartInstances`, `ssm:GetParameter` and `iam:PassRole` (see the `DedicatedClientOnly*` statements in `docs/iam/controller-role-policy.example.json`). Deployments that already have a client keep `dedicated_client`; nothing is terminated. |
+| DNS source mode default is now `edns` | New workspaces send EDNS Client Subnet queries from the controller's own address. `spoof` (device source IPs) is dropped by AWS while the controller's source/destination check is on. Existing workspace `config.yaml` files keep their current `dns_source_mode` until changed in step 3. |
 | Optional: `servicequotas:ListServiceQuotas` | Without it the readiness quota card shows UNVERIFIED (it does not block). |
 
 ## 2. Shared directories (once per controller)
