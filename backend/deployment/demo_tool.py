@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, hashlib, ipaddress, json, os, secrets, socket, string, struct, time, sys, threading, fcntl
+import argparse, hashlib, ipaddress, json, os, re, secrets, socket, string, struct, time, sys, threading, fcntl
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from demo_realm import portal, check_runtime, check_state, describe, realm_for_url
@@ -102,11 +102,36 @@ def load_psks(d,vpn,dry=False):
     return out
 
 class Missing(RuntimeError): pass
+_SECRETISH=re.compile(r'[A-Za-z0-9+/=_\-]{20,}')
+def _csp_reason(status,body,secrets_=()):
+    """A short, redacted reason for a CSP validation error (400/409/422) so a rejected request can be fixed.
+    Only the error/message/detail text is used, never other fields (which may echo request values); known
+    secrets (API key, PSKs) and any long token-like string are masked; capped at 300 characters."""
+    if status not in (400,409,422) or not body: return ''
+    try: data=json.loads(body)
+    except ValueError: return ''
+    out=[]
+    def walk(x,depth=0):
+        if depth>4 or len(out)>=3: return
+        if isinstance(x,dict):
+            for k,v in x.items():
+                if k.lower() in ('message','error','detail','msg','reason') and isinstance(v,str): out.append(v)
+                elif isinstance(v,(dict,list)): walk(v,depth+1)
+        elif isinstance(x,list):
+            for v in x: walk(v,depth+1)
+    walk(data)
+    text='; '.join(dict.fromkeys(s.strip() for s in out if s and s.strip()))
+    for s in secrets_:
+        if s and len(s)>=4: text=text.replace(s,'[redacted]')
+    text=_SECRETISH.sub('[redacted]',text)
+    return text[:300]
 class CSPHTTPError(RuntimeError):
     """Non-2xx CSP response. The body is kept on .body for internal decisions but never put in the
-    message, so API responses (which may echo credentials) are not printed or logged."""
-    def __init__(self,method,path,status,body=''):
-        super().__init__(f'CSP {method} {path}: HTTP {status}'); self.status=status; self.body=body or ''
+    message, so API responses (which may echo credentials) are not printed or logged. For validation
+    errors (400/409/422) only a redacted reason from the error/message fields is added (_csp_reason)."""
+    def __init__(self,method,path,status,body='',secrets_=()):
+        reason=_csp_reason(status,body,secrets_)
+        super().__init__(f'CSP {method} {path}: HTTP {status}'+(f' ({reason})' if reason else '')); self.status=status; self.body=body or ''
 class CSP:
     def __init__(self,cfg,depid,new_mode=False):
         key=os.getenv('INFOBLOX_API_KEY')
@@ -117,7 +142,12 @@ class CSP:
         # HTTPS with certificate verification; redirects refused so the API key is never replayed elsewhere.
         r=self.s.request(m,self.base+p,timeout=kw.pop('timeout',60),allow_redirects=False,verify=True,**kw)
         if r.status_code==404 and 'service deployment not found' in r.text.lower(): raise Missing()
-        if not 200<=r.status_code<300: raise CSPHTTPError(m,p,r.status_code,r.text)
+        if not 200<=r.status_code<300:
+            # Values that must never appear in an error message even if the API echoes them.
+            secret_vals=[os.getenv('INFOBLOX_API_KEY','')]
+            for c in ((kw.get('json') or {}).get('credentials') or {}).get('create') or []:
+                if isinstance(c,dict): secret_vals.append(str(c.get('value') or ''))
+            raise CSPHTTPError(m,p,r.status_code,r.text,secret_vals)
         return r.json() if r.text else {}
     def get(self,p): return self.req('GET',p)
     def post(self,p,x): return self.req('POST',p,json=x)

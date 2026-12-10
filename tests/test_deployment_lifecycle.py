@@ -238,6 +238,20 @@ class Discovery(ToolCase):
         self.assertIn("HTTP 400", str(e))
         self.assertIn("duplicate key name", e.body)
 
+    def test_validation_errors_carry_a_redacted_reason(self):
+        body = ('{"error":[{"message":"invalid service_location AWS Europe (Frankfurt) for psk IbDemoPSKvalue123"},'
+                '{"message":"token abcdefghijklmnopqrstuvwxyz0123"}],"value":"IbDemo_secret"}')
+        e = self.t.CSPHTTPError("POST", "/api/x", 400, body, ["IbDemoPSKvalue123", ""])
+        msg = str(e)
+        self.assertIn("HTTP 400", msg)
+        self.assertIn("invalid service_location AWS Europe (Frankfurt)", msg)
+        for leaked in ("IbDemoPSKvalue123", "abcdefghijklmnopqrstuvwxyz0123", "IbDemo_secret"):
+            self.assertNotIn(leaked, msg)
+        self.assertIn("[redacted]", msg)
+        # other statuses and non-JSON bodies add nothing
+        self.assertEqual(str(self.t.CSPHTTPError("GET", "/x", 401, '{"error":"bad key"}')), "CSP GET /x: HTTP 401")
+        self.assertEqual(str(self.t.CSPHTTPError("GET", "/x", 400, "<html>oops</html>")), "CSP GET /x: HTTP 400")
+
 
 class Realms(ToolCase):
     CFG = "platform: {aws_region: eu-north-1}\ninfoblox: {realm: %s, service_location: 'AWS US East (N. Virginia)'}\nvpn: {}\nservices: {}\n"
