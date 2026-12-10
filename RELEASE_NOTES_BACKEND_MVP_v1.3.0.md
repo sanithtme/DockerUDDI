@@ -119,6 +119,15 @@ New in 1.3.0:
 - **Status, GUI and confirmation** show where traffic runs. The deploy confirmation says "No EC2 instance is launched" in the default mode.
 - **Tests:** 482 offline, including `tests/test_traffic_execution.py`. Not tested live: no deployment has run in `controller_container` mode on the controller yet (`docs/LIVE_VALIDATION_CHECKLIST.md` R8, T0).
 
+## Demo Center as a URL with Infoblox SSO (AWS Verified Access)
+
+- **Optional publication** through an AWS Verified Access network-interface endpoint with an Okta (OIDC) trust provider. Set up with `docs/PUBLIC_ACCESS_VERIFIED_ACCESS.md`, `deploy/systemd/portal.env.example` and the `sso` extra (`pip install -e ".[sso]"`, PyJWT with cryptography).
+- **Every request is verified** (`demo_sso.py`): the ES384 signature of `x-amzn-ava-user-context` against AWS's public key, the `signer` must be the configured instance ARN, a header expiry is enforced, and the key ID cannot steer the key URL. Optional email-domain allowlist and administrator list.
+- **Workspaces belong to their creator** (Okta `sub`). Another user cannot list or open them, even with the access code. Pre-SSO workspaces are claimed with their access code. `demo-workspace clear-owner` hands one over.
+- **Default unchanged:** without `/etc/infoblox-demo/portal.env` the portal stays localhost-only with access codes.
+- **Portal service:** `deploy/systemd/infoblox-demo-portal.service` reads the optional settings file.
+- **Tests:** 510 offline, including `tests/test_sso.py` with tokens signed in the documented format. Not tested against a real Verified Access instance or Okta (checklist V1 to V5).
+
 ## Shared VGW VPN check
 
 - **New step 2 card "VPN connections on the shared VGW"** (read-only, `ec2:DescribeVpnConnections`). It counts live VPN connections on the shared gateway against its per-gateway limit, which is 10 by default (or the value Service Quotas reports, if readable). FAIL when fewer than 2 slots are left; the detail lists the DeploymentIds holding them, for the administrator's reviewed cleanup.

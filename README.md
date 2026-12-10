@@ -106,6 +106,8 @@ Demo traffic runs from the SE's runtime on the controller (`platform.traffic_exe
 
 The container adds just `NET_RAW` and `NET_BIND_SERVICE` to its bounding set.
 
+To publish the Demo Center as a URL with Infoblox SSO instead of SSM port forwarding, see `docs/PUBLIC_ACCESS_VERIFIED_ACCESS.md` (AWS Verified Access with Okta; the portal verifies the signed identity on every request and binds each workspace to its creator).
+
 In the Demo Center, workspaces are protected by per-workspace access codes, and each container's API by a runtime token only the Workspace Manager holds. Both web servers refuse cross-site requests and DNS rebinding. Typed SE names are still labels, and the shared SSM user, Docker access, host networking and the instance role do not give strong tenant isolation: anyone in the `docker` group or with root can inspect containers. Do not expose the controller to mutually untrusted users. Never put credentials in Git, the image build context, config or logs. CSP error messages omit response bodies.
 
 ## Repository layout

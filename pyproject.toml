@@ -13,6 +13,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "ruff>=0.4"]
+# Demo Center published through AWS Verified Access: verifies the signed ES384 identity header (demo_sso).
+sso = ["PyJWT[crypto]>=2.8,<3"]
 
 [project.scripts]
 demo = "demo_launcher:main"
@@ -21,7 +23,7 @@ demo-workspace = "demo_workspace_launcher:main"
 
 [tool.setuptools]
 package-dir = {"" = "backend/src"}
-py-modules = ["demo_launcher", "demo_identity", "demo_realm", "demo_workspace", "demo_workspace_launcher", "workspace_web_launcher", "traffic_helpers", "web_guard", "demo_locations", "demo_allocator", "demo_expiry"]
+py-modules = ["demo_launcher", "demo_identity", "demo_realm", "demo_workspace", "demo_workspace_launcher", "workspace_web_launcher", "traffic_helpers", "web_guard", "demo_locations", "demo_allocator", "demo_expiry", "demo_sso"]
 
 [tool.setuptools.packages.find]
 where = ["backend/src"]

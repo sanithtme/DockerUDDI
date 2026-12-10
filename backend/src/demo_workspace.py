@@ -140,6 +140,21 @@ def has_code(name):
     return bool((_registry_data().get(sanitize(name)) or {}).get('code_hash'))
 
 
+OWNER_FIELDS=('owner_sub','owner_email','owner_since')
+
+
+def set_owner(name, sub, email=''):
+    """Bind a workspace to a verified SSO user (Verified Access 'sub'). sub=None clears the owner (administrator)."""
+    name=sanitize(name)
+    with _registry_lock():
+        data=_registry_data(); rec=data.get(name)
+        if rec is None: raise ValueError(f'Workspace {name} is not registered')
+        if sub: rec.update(owner_sub=str(sub),owner_email=str(email or ''),owner_since=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
+        else:
+            for k in OWNER_FIELDS: rec.pop(k,None)
+        data[name]=rec; _write_registry(data)
+
+
 def public(r):
     """A record without its secrets, for any output."""
     return {k:v for k,v in r.items() if k not in SECRET_FIELDS}
@@ -282,7 +297,7 @@ def save_registry(r):
         clash=[k for k,v in data.items() if k!=r['workspace'] and v.get('port')==r.get('port')]
         if clash: raise RuntimeError(f"Port {r.get('port')} is already allocated to workspace {clash[0]}; refusing to record {r['workspace']}")
         old=data.get(r['workspace']) or {}
-        keep={k:old[k] for k in SECRET_FIELDS+('code_issued_at',) if k in old and k not in r}   # never drop secrets
+        keep={k:old[k] for k in SECRET_FIELDS+('code_issued_at',)+OWNER_FIELDS if k in old and k not in r}   # never drop secrets or the owner
         data[r['workspace']]={**{k:v for k,v in r.items() if k not in ('health','status')},**keep}
         _write_registry(data)
 

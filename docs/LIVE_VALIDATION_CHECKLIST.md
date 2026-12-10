@@ -39,6 +39,16 @@ For whoever validates a controller before SEs use it. Everything below was teste
 | T3 | DHCP synthetic | DORA counts D1 O1 R1 A1 per client; leases visible with "Read leases back"; relay address valid for the scope. |
 | T4 | Two runtimes sending DHCP | The second waits for the host-wide lock instead of failing on UDP 67. |
 
+## Verified Access publication (only if published; see docs/PUBLIC_ACCESS_VERIFIED_ACCESS.md)
+
+| # | Check | Expected |
+|---|---|---|
+| V1 | Open the application domain, sign in with Okta | Demo Center loads; rail footer names the signed-in user. |
+| V2 | Signed identity format | The portal accepts the real `x-amzn-ava-user-context` (signer, kid, ES384 as documented); no 401 after sign-in. |
+| V3 | Second user | First user's workspace not listed; opening it by name returns 403, also with its access code. |
+| V4 | Direct access inside the VPC | `curl http://<controller-private-ip>:8787/` returns 401. |
+| V5 | Host header | Requests are not refused as "Host not allowed" (check whether Verified Access preserves Host; adjust `INFOBLOX_DEMO_WEB_ALLOWED_HOSTS`). |
+
 ## Not to run until approved separately
 
 - Any cleanup (`CLEANUP_ENABLED` stays False) — see [EXPIRY_AND_CLEANUP.md](EXPIRY_AND_CLEANUP.md).

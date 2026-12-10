@@ -12,9 +12,13 @@ def main():
     for n in ('status','stop','start'): q=s.add_parser(n); q.add_argument('se_name')
     s.add_parser('list')
     q=s.add_parser('issue-code',help='issue or rotate a workspace access code (prints it once)'); q.add_argument('se_name')
+    q=s.add_parser('clear-owner',help='remove the SSO owner of a workspace; the next user with its access code claims it'); q.add_argument('se_name')
     a=p.parse_args()
     if a.cmd=='list': print(json.dumps(list_records(),indent=2)); return 0
     name=sanitize(a.se_name)
+    if a.cmd=='clear-owner':
+        import demo_workspace
+        demo_workspace.set_owner(name,None); print(f'SSO owner removed from {name}. Issue a new access code (demo-workspace issue-code {name}) for the new owner.'); return 0
     if a.cmd=='issue-code':
         print(f'Access code for {name} (shown once; give it to the SE who owns this workspace): {issue_code(name)}'); return 0
     if a.cmd=='create':

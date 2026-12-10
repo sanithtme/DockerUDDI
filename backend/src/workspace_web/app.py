@@ -7,6 +7,7 @@ import demo_workspace as dw
 from demo_workspace import create, get_record, list_records, sanitize, container_status
 from demo_realm import REALMS, LABELS
 import web_guard
+import demo_sso
 
 STATIC=Path(__file__).resolve().parent/'static'
 PRODUCT='Infoblox NIOS-XaaS Demo'
@@ -25,6 +26,25 @@ INSTALL_STEPS=[
 ]
 _installs={}
 _install_lock=threading.Lock()
+# Published through AWS Verified Access (demo_sso.settings()); None = localhost/SSM mode with access codes only.
+AUTH=None
+
+def may_open(name, who, code):
+    """Whether this request may use a workspace. Without SSO: its access code. With SSO: the verified owner, an
+    administrator, or (for a workspace nobody owns yet) its access code, which then binds it to this user. A code
+    never opens a workspace another user owns."""
+    if who is None: return dw.check_code(name,code)
+    if who.get('admin'): return True
+    owner=(dw.registered(name) or {}).get('owner_sub')
+    if owner: return owner==who['sub']
+    if dw.check_code(name,code):
+        dw.set_owner(name,who['sub'],who.get('email','')); return True
+    return False
+
+def listed(row, who, codes):
+    if who is None: return dw.check_code(row['workspace'],codes.get(row['workspace']))
+    if who.get('admin') or row.get('owner_sub')==who['sub']: return True
+    return not row.get('owner_sub') and dw.check_code(row['workspace'],codes.get(row['workspace']))
 
 def _install_view(job, reveal_code=False):
     if not job: return None
@@ -111,16 +131,17 @@ class AccessDenied(Exception):
     pass
 
 
-def start_install(name, customer, realm=None, code=None):
+def start_install(name, customer, realm=None, code=None, who=None):
     """Start (or rejoin) an install. A new workspace gets an access code, returned once as job['access_code_once'].
     An existing workspace needs its access code; one created before access codes needs an administrator-issued code."""
     name=sanitize(name); customer=customer.strip()
     existing=dw.registered(name)
-    if existing:
+    if existing and not may_open(name,who,code):
+        if who and existing.get('owner_sub'):
+            raise AccessDenied(f'Workspace {name} belongs to another user. Choose another name.')
         if not dw.has_code(name):
             raise AccessDenied(f'Workspace {name} was created before access codes. Ask the controller administrator to run: demo-workspace issue-code {name}')
-        if not dw.check_code(name,code):
-            raise AccessDenied(f'Workspace {name} already exists. Enter its access code to open or update it, or choose another name.')
+        raise AccessDenied(f'Workspace {name} already exists. Enter its access code to open or update it, or choose another name.')
     if not customer: raise ValueError('Customer / demo name is required')
     if len(customer)>80: raise ValueError('Customer / demo name is too long')
     realm=dw.resolve_realm(name,realm or None,dw.registered(name))   # validated before anything is started
@@ -133,6 +154,7 @@ def start_install(name, customer, realm=None, code=None):
         if not existing:
             r=dw.record(name,customer,realm); dw.ensure_dirs(r); dw.claim_port(r)   # claim the name before anything slow
             job['access_code_once']=dw.issue_code(name)
+            if who: dw.set_owner(name,who['sub'],who.get('email',''))
         t=threading.Thread(target=_run_install,args=(job,),daemon=True); job['thread']=t; t.start()
         return job
 
@@ -164,21 +186,26 @@ class H(BaseHTTPRequestHandler):
     def _refused(self,method):
         why=web_guard.rejection(self.headers,method)
         if why: self._json({'error':why},403); return True
+        self.who=None
+        if AUTH:
+            # Every request, static files included, needs a Verified Access identity signed by our instance.
+            try: self.who=demo_sso.verify(self.headers.get(demo_sso.HEADER),AUTH)
+            except demo_sso.Denied as e: self._json({'error':str(e),'sign_in':True},401); return True
         return False
     def do_GET(self):
         p=urlparse(self.path).path
         if self._refused('GET'): return
-        if p=='/api/health': return self._json({'ok':True,'product':PRODUCT,'mode':'workspace-manager','bind':'localhost','realms':REALM_CHOICES,'install_steps':[{'key':k,'label':l,'command':c} for k,l,c in INSTALL_STEPS]})
+        if p=='/api/health': return self._json({'ok':True,'product':PRODUCT,'mode':'workspace-manager','bind':'verified-access' if AUTH else 'localhost','auth':'verified-access' if AUTH else 'access-code','user':(self.who or {}).get('email'),'realms':REALM_CHOICES,'install_steps':[{'key':k,'label':l,'command':c} for k,l,c in INSTALL_STEPS]})
         if p=='/api/workspaces':
-            # Only the workspaces whose access codes this browser holds: SEs do not see each other's demos.
+            # Only the signed-in user's workspaces (SSO), or those whose access codes this browser holds: SEs do not see each other's demos.
             codes=_codes(self.headers)
-            rows=[r for r in list_records() if dw.check_code(r['workspace'],codes.get(r['workspace']))]
+            rows=[r for r in list_records() if listed(r,self.who,codes)]
             return self._json({'workspaces':rows})
         if p.startswith('/api/workspaces/') and p.count('/')>=4:
             try: name,tail=_split(p)
             except ValueError as e: return self._json({'error':str(e)},400)
-            if not dw.check_code(name,self.headers.get(web_guard.CODE_HEADER)):
-                return self._json({'error':f'Access code required for workspace {name}'},401)
+            if not may_open(name,self.who,self.headers.get(web_guard.CODE_HEADER)):
+                return self._json({'error':f'Access code required for workspace {name}' if self.who is None else f'Workspace {name} belongs to another user, or needs its access code'},401 if self.who is None else 403)
             if tail=='/install': return self._json(_install_view(_installs.get(name)) or {'error':'No installer run for this workspace in this portal session'},200 if name in _installs else 404)
             if tail not in PROXY_GET: return self._json({'error':'Unsupported workspace resource'},404)
             try: code,data=_proxy(name,'GET','/api'+tail); return self._json(data,code)
@@ -195,7 +222,7 @@ class H(BaseHTTPRequestHandler):
         except Exception as e: return self._json({'error':f'Invalid JSON: {e}'},400)
         if p=='/api/workspaces/install':
             try: return self._json(_install_view(start_install(body.get('workspace',''),str(body.get('customer','')),body.get('realm'),
-                                                               self.headers.get(web_guard.CODE_HEADER)),reveal_code=True),202)
+                                                               self.headers.get(web_guard.CODE_HEADER),self.who),reveal_code=True),202)
             except AccessDenied as e: return self._json({'error':str(e)},403)
             except ValueError as e: return self._json({'error':str(e)},400)
         if p=='/api/workspaces/open':
@@ -204,7 +231,7 @@ class H(BaseHTTPRequestHandler):
                 name=sanitize(body.get('workspace','')); customer=str(body.get('customer','')).strip(); key=str(body.get('infoblox_api_key','')).strip()
                 if not customer: return self._json({'error':'Customer / demo name is required'},400)
                 if not key: return self._json({'error':'Infoblox API key is required'},400)
-                if dw.registered(name) and not dw.check_code(name,self.headers.get(web_guard.CODE_HEADER)):
+                if dw.registered(name) and not may_open(name,self.who,self.headers.get(web_guard.CODE_HEADER)):
                     return self._json({'error':f'Access code required for workspace {name}'},403)
                 new=not dw.registered(name)
                 try: r=create(name,customer,realm=body.get('realm'))
@@ -215,14 +242,16 @@ class H(BaseHTTPRequestHandler):
                 if code>=400: return self._json(ready,code)
                 _,state=_proxy(name,'GET','/api/state')
                 out={'workspace':dw.public(r),'readiness':ready,'state':state}
-                if new: out['access_code']=dw.issue_code(name)
+                if new:
+                    out['access_code']=dw.issue_code(name)
+                    if self.who: dw.set_owner(name,self.who['sub'],self.who.get('email',''))
                 return self._json(out)
             except Exception as e: return self._json({'error':str(e)},500)
         if p.startswith('/api/workspaces/') and p.count('/')>=4:
             try: name,tail=_split(p)
             except ValueError as e: return self._json({'error':str(e)},400)
-            if not dw.check_code(name,self.headers.get(web_guard.CODE_HEADER)):
-                return self._json({'error':f'Access code required for workspace {name}'},401)
+            if not may_open(name,self.who,self.headers.get(web_guard.CODE_HEADER)):
+                return self._json({'error':f'Access code required for workspace {name}' if self.who is None else f'Workspace {name} belongs to another user, or needs its access code'},401 if self.who is None else 403)
             if tail not in PROXY_POST and not RUN_RE.match(tail): return self._json({'error':'Unsupported workspace action'},404)
             try:
                 long_call=tail in ('/readiness','/run/deploy')
@@ -232,8 +261,12 @@ class H(BaseHTTPRequestHandler):
     def log_message(self,*_): pass
 
 def serve(host='127.0.0.1',port=8787):
-    if host not in ('127.0.0.1','localhost','::1') and os.environ.get('INFOBLOX_DEMO_ALLOW_REMOTE_WEB')!='1': raise RuntimeError('Workspace Manager is localhost-only by default')
+    global AUTH
+    AUTH=demo_sso.settings()     # raises on a half-configured Verified Access setup
+    if host not in ('127.0.0.1','localhost','::1') and not AUTH and os.environ.get('INFOBLOX_DEMO_ALLOW_REMOTE_WEB')!='1':
+        raise RuntimeError('Workspace Manager is localhost-only unless published through Verified Access (INFOBLOX_DEMO_AUTH=verified-access)')
     print(f'{PRODUCT} Workspace Manager')
+    if AUTH: print(f"Sign-in: AWS Verified Access ({AUTH['signer']}); every request must carry a signed identity")
     print(f'Web UI: http://{host}:{port}')
     print('SE workflow is browser-only; Docker/CLI commands are admin/debug operations.')
     ThreadingHTTPServer((host,port),H).serve_forever()

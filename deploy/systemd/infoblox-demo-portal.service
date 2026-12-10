@@ -14,9 +14,13 @@ Requires=docker.service
 # The account that owns /var/lib/infoblox-nios-xaas-demo* and can run docker without sudo.
 User=ssm-user
 WorkingDirectory=/home/ssm-user/uddi-xaas/DockerUDDI
-# The virtual environment where "python -m pip install -e ." was run.
-ExecStart=/home/ssm-user/.venvs/uddi-demo/bin/demo-portal --host 127.0.0.1 --port 8787
 Environment=PYTHONUNBUFFERED=1
+# Default: localhost only (SSM port forwarding). For publication through AWS Verified Access, put the settings in
+# /etc/infoblox-demo/portal.env (see deploy/systemd/portal.env.example and docs/PUBLIC_ACCESS_VERIFIED_ACCESS.md).
+Environment=PORTAL_HOST=127.0.0.1
+EnvironmentFile=-/etc/infoblox-demo/portal.env
+# The virtual environment where "python -m pip install -e ." (plus ".[sso]" for Verified Access) was run.
+ExecStart=/home/ssm-user/.venvs/uddi-demo/bin/demo-portal --host ${PORTAL_HOST} --port 8787
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes
