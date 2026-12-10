@@ -59,6 +59,7 @@
     ['Traffic path from this controller', 'traffic', 'pass', 'controller i-0c0ffee00000c0de1 is in the shared subnet subnet-0def; source/destination check is ON (fine for edns mode; device-IP spoof mode would be dropped)'],
     ['Threat Defense security policy', 'deployment', 'pass', 'policy found'], ['AWS identity', 'deployment', 'pass', 'account 123456789012 in eu-north-1'],
     ['Shared VPC, subnet and route table', 'deployment', 'pass', 'vpc-0abc · subnet-0def · rtb-0123'], ['Shared VGW attached to the VPC', 'deployment', 'pass', 'vgw-0456'],
+    ['VPN connections on the shared VGW', 'deployment', 'pass', '6/10 VPN connections on vgw-0456 (AWS default; quota not readable); this deployment needs 2 more'],
     ['Free service networks and tunnel ranges', 'deployment', 'pass', '251 free /24 service network(s), 112 free tunnel pair(s) (shared by every realm; not reserved until deploy)'],
     ['EC2 permissions (dry run)', 'deployment', 'pass', 'CreateCustomerGateway: permitted; CreateSecurityGroup: permitted'],
     ['VPN and customer gateway quotas', 'deployment', 'unverified', 'quotas not readable (AccessDeniedException); grant servicequotas:ListServiceQuotas to check'],

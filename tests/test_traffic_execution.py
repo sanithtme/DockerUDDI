@@ -181,6 +181,64 @@ class TrafficPath(ToolCase):
             self.assertEqual(self.t._traffic_path(self.p(True), {"subnet_id": "subnet-1"}, {})[0], "unverified")
 
 
+def vpns(n, dep="demo-old", vgw="vgw-1", state="available"):
+    return [{"VpnConnectionId": f"vpn-{dep}-{i}", "VpnGatewayId": vgw, "State": state,
+             "Tags": [{"Key": "DeploymentId", "Value": dep}]} for i in range(n)]
+
+
+class VgwRoom(Harness):
+    """The shared VGW holds at most 10 VPN connections by default; a deployment needs 2."""
+
+    def platform(self, conns, quota=None):
+        p = self.t.Platform(None, None)
+        p.ec2 = types.SimpleNamespace(describe_vpn_connections=lambda **kw: {"VpnConnections": conns})
+        if quota is None:
+            p.s = types.SimpleNamespace(client=lambda name: (_ for _ in ()).throw(ClientError({"Error": {"Code": "AccessDeniedException"}}, "ListServiceQuotas")))
+        else:
+            page = {"Quotas": [{"QuotaName": "VPN connections per VGW", "Value": float(quota)}]}
+            p.s = types.SimpleNamespace(client=lambda name: types.SimpleNamespace(
+                get_paginator=lambda op: types.SimpleNamespace(paginate=lambda **kw: [page])))
+        return p
+
+    def test_room_for_two_more_passes(self):
+        r = self.t._vgw_vpn_room(self.platform(vpns(8) + vpns(1, state="deleted")), "vgw-1")
+        self.assertTrue(r["ok"]); self.assertIn("8/10", r["detail"]); self.assertIn("AWS default", r["detail"])
+
+    def test_full_gateway_fails_and_names_the_holders(self):
+        r = self.t._vgw_vpn_room(self.platform(vpns(6, "demo-a") + vpns(3, "demo-b")), "vgw-1")
+        self.assertFalse(r["ok"])
+        self.assertIn("demo-a (6)", r["detail"]); self.assertIn("demo-b (3)", r["detail"]); self.assertIn("reviewed cleanup", r["detail"])
+        self.assertNotIn("Options", r["detail"])
+
+    def test_own_vpns_are_not_counted_against_a_resume(self):
+        r = self.t._vgw_vpn_room(self.platform(vpns(9, "demo-a") + vpns(1, DEP)), "vgw-1", DEP)
+        self.assertTrue(r["ok"]); self.assertEqual((r["used"], r["need"]), (9, 1))
+
+    def test_raised_quota_is_read_from_service_quotas(self):
+        r = self.t._vgw_vpn_room(self.platform(vpns(12), quota=20), "vgw-1")
+        self.assertTrue(r["ok"]); self.assertIn("12/20", r["detail"]); self.assertIn("Service Quotas", r["detail"])
+
+    def test_unreadable_is_none(self):
+        p = self.t.Platform(None, None)
+        p.ec2 = types.SimpleNamespace(describe_vpn_connections=lambda **kw: (_ for _ in ()).throw(
+            ClientError({"Error": {"Code": "UnauthorizedOperation"}}, "DescribeVpnConnections")))
+        self.assertIsNone(self.t._vgw_vpn_room(p, "vgw-1"))
+
+    def test_deploy_stops_before_creating_anything_when_full(self):
+        self.config(); self.platform(vpns(9))
+        created = []
+        self.t.CSP.ensure = lambda *a, **kw: created.append("csp")
+        with self.assertRaisesRegex(RuntimeError, "no room for this deployment's VPNs.*This run made no changes"):
+            self.run_deploy(new=True)
+        self.assertEqual(created, []); self.assertEqual(self.calls, [])
+        self.assertEqual(list(self.t.STATE.glob("*.json")), [], "no checkpoint is written")
+
+    def test_dry_run_warns_but_still_saves_the_plan(self):
+        self.config(); self.platform(vpns(10))
+        out = self.run_deploy(new=True, dry_run=True)
+        self.assertIn("WARNING: shared VGW is full", out); self.assertTrue(self.t.PLAN.exists())
+
+
 class Defaults(unittest.TestCase):
     def test_template_defaults(self):
         cfg = yaml.safe_load((ROOT / "config" / "unified.example.yaml").read_text())

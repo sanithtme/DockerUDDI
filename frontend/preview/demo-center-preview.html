@@ -900,6 +900,7 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
     ['Traffic path from this controller', 'traffic', 'pass', 'controller i-0c0ffee00000c0de1 is in the shared subnet subnet-0def; source/destination check is ON (fine for edns mode; device-IP spoof mode would be dropped)'],
     ['Threat Defense security policy', 'deployment', 'pass', 'policy found'], ['AWS identity', 'deployment', 'pass', 'account 123456789012 in eu-north-1'],
     ['Shared VPC, subnet and route table', 'deployment', 'pass', 'vpc-0abc · subnet-0def · rtb-0123'], ['Shared VGW attached to the VPC', 'deployment', 'pass', 'vgw-0456'],
+    ['VPN connections on the shared VGW', 'deployment', 'pass', '6/10 VPN connections on vgw-0456 (AWS default; quota not readable); this deployment needs 2 more'],
     ['Free service networks and tunnel ranges', 'deployment', 'pass', '251 free /24 service network(s), 112 free tunnel pair(s) (shared by every realm; not reserved until deploy)'],
     ['EC2 permissions (dry run)', 'deployment', 'pass', 'CreateCustomerGateway: permitted; CreateSecurityGroup: permitted'],
     ['VPN and customer gateway quotas', 'deployment', 'unverified', 'quotas not readable (AccessDeniedException); grant servicequotas:ListServiceQuotas to check'],
@@ -1276,6 +1277,7 @@ const ENT_META = {
   'AWS identity': { ico: 'server', api: 'sts:GetCallerIdentity', desc: 'Controller IAM role' },
   'Shared VPC, subnet and route table': { ico: 'server', api: 'ec2:DescribeVpcs / Subnets / RouteTables', desc: 'Administrator-managed shared network' },
   'Shared VGW attached to the VPC': { ico: 'router', api: 'ec2:DescribeVpnGateways', desc: 'Shared virtual private gateway' },
+  'VPN connections on the shared VGW': { ico: 'router', api: 'ec2:DescribeVpnConnections (vpn-gateway-id)', desc: 'Room for two more VPNs on the shared gateway (10 per VGW by default)' },
   'Free service networks and tunnel ranges': { ico: 'list', api: 'Tagged AWS resources across all realms', desc: 'Address space left for a new deployment' },
   'EC2 permissions (dry run)': { ico: 'key', api: 'EC2 DryRun: CreateCustomerGateway, CreateSecurityGroup', desc: 'IAM allows the deployment actions' },
   'VPN and customer gateway quotas': { ico: 'server', api: 'servicequotas:ListServiceQuotas', desc: 'Room for two more VPNs and gateways' },
@@ -1759,14 +1761,18 @@ function renderParams() {
   $('#cfgSave').textContent = 'Save parameters';
 }
 function sharedSummary(groups, cfg) {
-  const fmt = ([k, label]) => {
+  const fmt = ([k, label, type, opt]) => {
     const v = cfg.values?.[k];
-    return `<div class="kv"><span>${esc(label)}</span><b id="sv-${k.replace(/\./g, '_')}">${esc(v == null || v === '' ? '—' : v)}</b></div>`;
+    const opts = type === 'select' && Array.isArray(opt?.options) ? opt.options : null;
+    const shown = opts ? (opts.find(o => String(o[0]) === String(v))?.[1] ?? v) : v;
+    return `<div class="kv"><span>${esc(label)}</span><b id="sv-${k.replace(/\./g, '_')}">${esc(shown == null || shown === '' ? '—' : shown)}</b></div>`;
   };
+  // The client instance type only matters when a dedicated client EC2 is launched.
+  const relevant = ([k]) => k !== 'platform.client_instance_type' || cfg.values?.['platform.traffic_execution'] === 'dedicated_client';
   return `<div class="card shared-net"><div class="card-head"><div class="row"><div class="ex-ico">${ico('server')}</div><div><h3>Shared AWS connection <span class="lock" title="Managed by the controller administrator">${ico('lock', 13)}</span></h3>`
     + `<div class="sub">Managed by the controller administrator · read-only</div></div></div></div>`
-    + `<div class="kv-row">${groups.flatMap(g => g.fields).map(fmt).join('')}</div>`
-    + `<small class="help">Every SE's deployment uses the same shared VPC, subnet and virtual private gateway in this region, and these BGP ASNs. Changing them would stop the tunnels or BGP from coming up. Your deployment's own service network, tunnel addresses, customer gateways and VPNs are chosen automatically when you deploy.</small></div>`;
+    + `<div class="kv-row">${groups.flatMap(g => g.fields).filter(relevant).map(fmt).join('')}</div>`
+    + `<small class="help">Every SE's deployment uses the same shared VPC, subnet and virtual private gateway in this region, and these BGP ASNs. Changing them would stop the tunnels or BGP from coming up. Your deployment's own service network, tunnel addresses, customer gateways and VPNs are chosen automatically when you deploy. ${cfg.values?.['platform.traffic_execution'] === 'dedicated_client' ? 'A dedicated client EC2 is launched per deployment.' : 'Demo traffic runs from this workspace on the controller; no EC2 instance is launched.'}</small></div>`;
 }
 function renderParamsFoot() {
   const btn = $('#cfgContinue'), note = $('#cfgFootNote');

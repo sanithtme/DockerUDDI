@@ -646,6 +646,43 @@ def _vpn_quotas(p):
     detail=', '.join(f'{k} {used[k]}/{got[k]}' for k in got)
     return ('fail',f'not enough headroom for 2 more ({", ".join(short)})') if short else ('pass',f'{detail} in use; room for this deployment')
 
+VGW_VPN_DEFAULT_LIMIT=10      # AWS default: Site-to-Site VPN connections per virtual private gateway
+
+def _vgw_vpn_limit(p):
+    """Per-VGW VPN connection quota from Service Quotas, else the AWS default. Returns (limit, source)."""
+    try:
+        sq=p.s.client('service-quotas')
+        for code in ('ec2','vpc'):
+            for page in sq.get_paginator('list_service_quotas').paginate(ServiceCode=code):
+                for q in page.get('Quotas',[]):
+                    n=(q.get('QuotaName') or '').lower()
+                    if 'vpn connections per' in n and ('vgw' in n or 'virtual private gateway' in n): return int(q.get('Value') or 0),'Service Quotas'
+    except Exception:
+        pass
+    return VGW_VPN_DEFAULT_LIMIT,'AWS default; quota not readable'
+
+def _vgw_vpn_room(p,vgw,depid=None,need=2):
+    """Read-only: VPN connections on the shared VGW versus its per-gateway limit. This deployment's own VPNs are not
+    counted against it (a resume reuses them). Returns None when it cannot be read, else a dict with ok and detail.
+    Only DeploymentId tag values are reported: never VPN options or customer gateway configuration."""
+    try:
+        xs=[x for x in p.ec2.describe_vpn_connections(Filters=[{'Name':'vpn-gateway-id','Values':[vgw]}]).get('VpnConnections',[])
+            if x.get('State')!='deleted' and x.get('VpnGatewayId',vgw)==vgw]
+    except Exception:
+        return None
+    dep=lambda x: tags(x.get('Tags')).get('DeploymentId') or 'untagged'
+    own=sum(1 for x in xs if depid and dep(x)==depid); used=len(xs)-own; want=max(0,need-own)
+    limit,src=_vgw_vpn_limit(p)
+    held={}
+    for x in xs:
+        if not (depid and dep(x)==depid): held[dep(x)]=held.get(dep(x),0)+1
+    by=', '.join(f'{k} ({v})' for k,v in sorted(held.items())[:8])+(' …' if len(held)>8 else '')
+    ok=used+want<=limit
+    detail=f'{used}/{limit} VPN connections on {vgw} ({src}); this deployment needs {want} more'
+    if not ok: detail+=(f'. Held by: {by}. Ask the controller administrator for a reviewed cleanup of old deployments '
+                        '(cleanup is disabled in this release); do not delete VPNs to get past it')
+    return {'ok':ok,'used':used,'limit':limit,'need':want,'detail':detail}
+
 def _imds(path,timeout=1.0):
     """Read one EC2 instance metadata value (IMDSv2) from the host network; None if unavailable."""
     try:
@@ -706,6 +743,10 @@ def doctor(a):
             vgw=AWS(p,c['vpn'],env).vgw(dry=True)
             add('Shared VGW attached to the VPC','fail' if vgw.startswith('<') else 'pass',
                 'no managed VGW attached; the administrator must attach one' if vgw.startswith('<') else vgw)
+            if not vgw.startswith('<'):
+                room=_vgw_vpn_room(p,vgw)
+                if room is None: add('VPN connections on the shared VGW','unverified','VPN connections not readable (ec2:DescribeVpnConnections)')
+                else: add('VPN connections on the shared VGW','pass' if room['ok'] else 'fail',room['detail'])
         pool=ipaddress.ip_network(c['platform']['service_network_pool']['cidr']); prefix=int(c['platform']['service_network_pool'].get('prefix',24))
         used=p.used_service_networks(); free=sum(1 for n in pool.subnets(new_prefix=prefix) if str(n) not in used)
         tused=p.used_tunnel_cidrs(); tfree=sum(1 for t in range(21,255) if f'169.254.{t}.0/30' not in tused)//2
@@ -896,6 +937,12 @@ def deploy(a):
     if a.dry_run and (is_new or plan):      # a dry run of an existing deployment previews it but never becomes a saved plan
         _atomic_write(PLAN,json.dumps({'deployment_id':depid,'service_network':svc,'tunnel_inside_cidrs':tunnel_cidrs,'region':p.region,'vpc_id':env['vpc_id'],
                                       'portal_url':url,'service_location':loc,'traffic_execution':mode,'created_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())},indent=2))
+    # A full shared VGW makes CreateVpnConnection fail after the NIOS-XaaS service exists; check first (read-only).
+    vgw0=AWS(p,vpn_cfg,env).vgw(a.dry_run)
+    room=None if str(vgw0).startswith('<') else _vgw_vpn_room(p,vgw0,depid)
+    if room and not room['ok']:
+        if a.dry_run: print('WARNING: shared VGW is full: '+room['detail'],flush=True)
+        else: raise RuntimeError('Shared VGW has no room for this deployment\'s VPNs: '+room['detail']+'. This run made no changes.')
     keys=load_psks(depid,c['vpn'],a.dry_run)
     r=describe(url)
     print('Deployment ID:',depid); print('Mode:','NEW' if is_new else 'RECONCILE/RESUME'); print('Infoblox portal:',r['label'],r['url']); print('Shared VPC:',env['vpc_id']); print('Shared subnet:',env['subnet_id']); print('Route table(s):',', '.join(env['route_table_ids'])); print('Allocated service network:',svc['cidr'],'DNS:',svc['dns']); print('Tunnel inside CIDRs:',', '.join(tunnel_cidrs))

@@ -13,6 +13,7 @@ For whoever validates a controller before SEs use it. Everything below was teste
 | R5 | TIDE class names | `demo td fetch`, then inspect `state/tide_domains.json` notes | `threat_defense.tide.suspicious_classes` matches the tenant's class names. |
 | R6 | Access codes | Create a workspace, open it from a second browser with and without the code | 401/403 without; opens with. Other SEs' workspaces not listed. |
 | R7 | Container runtime token | `curl 127.0.0.1:<port>/api/state` on the controller | HTTP 401. |
+| R9 | VPN connections on the shared VGW | Step 2 card; compare with `aws ec2 describe-vpn-connections --filters Name=vpn-gateway-id,Values=<vgw> --query 'VpnConnections[?State!=`deleted`].VpnConnectionId'` | Count matches; FAIL when fewer than 2 slots are left, listing the holding deployment IDs. A real deploy then stops before the NIOS-XaaS service is created. |
 | R8 | Traffic path from this controller | Step 2 card; compare with `aws ec2 describe-instance-attribute --attribute sourceDestCheck` for the controller | PASS when the controller is in the shared subnet; FAIL only with spoof mode while the source/destination check is on. |
 
 ## Deployment checks (create resources: approval needed)

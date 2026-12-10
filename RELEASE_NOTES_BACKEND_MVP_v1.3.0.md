@@ -119,6 +119,12 @@ New in 1.3.0:
 - **Status, GUI and confirmation** show where traffic runs. The deploy confirmation says "No EC2 instance is launched" in the default mode.
 - **Tests:** 482 offline, including `tests/test_traffic_execution.py`. Not tested live: no deployment has run in `controller_container` mode on the controller yet (`docs/LIVE_VALIDATION_CHECKLIST.md` R8, T0).
 
+## Shared VGW VPN check
+
+- **New step 2 card "VPN connections on the shared VGW"** (read-only, `ec2:DescribeVpnConnections`). It counts live VPN connections on the shared gateway against its per-gateway limit, which is 10 by default (or the value Service Quotas reports, if readable). FAIL when fewer than 2 slots are left; the detail lists the DeploymentIds holding them, for the administrator's reviewed cleanup.
+- **Deploy checks it before creating anything.** Previously a full gateway (`VpnConnectionLimitExceeded`) failed after the NIOS-XaaS service had been created. Now a real deploy stops first with "This run made no changes". A dry run only warns and still saves the plan. A resume does not count the deployment's own VPNs.
+- **Tests:** 489 offline. Not run against live AWS.
+
 ## One command for demo traffic, and a simpler Demo Center
 
 - **`demo traffic` is the one command.** It runs these stages in order: deployment readiness, Asset Insights discovery, TIDE (fetched when no snapshot exists), asset correlation, demo zone and DHCP network, DNS, Threat Defense, synthetic DHCP, then the verification checklist and summary. `demo discover` and `demo prepare` stay for troubleshooting.

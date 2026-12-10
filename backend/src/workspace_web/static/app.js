@@ -103,6 +103,7 @@ const ENT_META = {
   'AWS identity': { ico: 'server', api: 'sts:GetCallerIdentity', desc: 'Controller IAM role' },
   'Shared VPC, subnet and route table': { ico: 'server', api: 'ec2:DescribeVpcs / Subnets / RouteTables', desc: 'Administrator-managed shared network' },
   'Shared VGW attached to the VPC': { ico: 'router', api: 'ec2:DescribeVpnGateways', desc: 'Shared virtual private gateway' },
+  'VPN connections on the shared VGW': { ico: 'router', api: 'ec2:DescribeVpnConnections (vpn-gateway-id)', desc: 'Room for two more VPNs on the shared gateway (10 per VGW by default)' },
   'Free service networks and tunnel ranges': { ico: 'list', api: 'Tagged AWS resources across all realms', desc: 'Address space left for a new deployment' },
   'EC2 permissions (dry run)': { ico: 'key', api: 'EC2 DryRun: CreateCustomerGateway, CreateSecurityGroup', desc: 'IAM allows the deployment actions' },
   'VPN and customer gateway quotas': { ico: 'server', api: 'servicequotas:ListServiceQuotas', desc: 'Room for two more VPNs and gateways' },
