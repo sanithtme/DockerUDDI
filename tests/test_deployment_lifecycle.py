@@ -165,7 +165,8 @@ class Discovery(ToolCase):
         self.assertIsNone(ep)
         self.assertTrue(complete, "discovery accepts a single-object response as the whole list")
         self.assertFalse(f.csp.owned_endpoint(strict=True)[1], "cleanup never treats a single-object response as proof of absence")
-        f2 = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints/": {"results": [self.ep("demo-x")]}})
+        f2 = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints/": {"results": [self.ep("demo-x")]},
+                                        "/api/universalinfra/v1/accesslocations": {"results": []}})
         self.assertEqual(f2.csp.owned_endpoint(), (None, True))
 
     def test_tag_ownership_and_ambiguity(self):

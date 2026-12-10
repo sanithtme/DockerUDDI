@@ -274,6 +274,44 @@ class ProvisioningWait(ToolCase):
         self.assertEqual(res[2], ["3.68.12.232", "3.125.54.32"])
 
 
+class EndpointViaSite(ToolCase):
+    """Observed live: the deployment's endpoint is missing from the endpoint list but readable by ID."""
+    EPID = "blkjc6ry656rvqyvnezt73usben6ur3k"
+
+    def csp(self, als, ep):
+        c = object.__new__(self.t.CSP); c.depid = DEP; c.cfg = {}
+        lists = {"/api/universalinfra/v1/endpoints/": [], "/api/universalinfra/v1/accesslocations": als}
+        c.list_all = lambda path, strict=False: (lists[path], True)
+        self.got = []
+        def get(path):
+            self.got.append(path)
+            return {"result": ep}
+        c.get = get
+        return c
+
+    def site(self, epid=EPID, name=None):
+        return {"name": name or f"Infoblox-Sales-{DEP}-SITE", "endpoint_id": epid, "id": "infra/access_location/x"}
+
+    def test_found_through_its_access_location(self):
+        ep = {"id": f"infra/endpoint/{self.EPID}", "name": self.t.ownership_name(DEP), "cnames": ["3.68.12.232", "3.125.54.32"]}
+        with contextlib.redirect_stdout(io.StringIO()):
+            got, al, ips = self.csp([self.site()], ep).discover()
+        self.assertEqual(got["name"], ep["name"]); self.assertEqual(ips, ep["cnames"]); self.assertIsNotNone(al)
+        self.assertEqual(self.got, [f"/api/universalinfra/v1/endpoints/{self.EPID}"])
+
+    def test_foreign_endpoint_is_never_adopted(self):
+        ep = {"id": f"infra/endpoint/{self.EPID}", "name": "Someone-Else-Endpoint", "cnames": ["1", "2"]}
+        with self.assertRaises(self.t.Missing):
+            self.csp([self.site()], ep).discover()
+
+    def test_other_sites_are_ignored_and_conflicts_block(self):
+        with self.assertRaises(self.t.Missing):
+            self.csp([self.site(name="Infoblox-Sales-demo-other-SITE")], {}).discover()
+        self.assertEqual(self.got, [])
+        with self.assertRaisesRegex(RuntimeError, "AMBIGUOUS"):
+            self.csp([self.site(), self.site(epid="other")], {}).discover()
+
+
 class Defaults(unittest.TestCase):
     def test_template_defaults(self):
         cfg = yaml.safe_load((ROOT / "config" / "unified.example.yaml").read_text())

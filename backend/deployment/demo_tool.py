@@ -209,7 +209,25 @@ class CSP:
         owned=[e for e in items if endpoint_owned_by(e,self.depid)]
         if len(owned)>1:
             raise RuntimeError(f'AMBIGUOUS CSP STATE: {len(owned)} endpoints claim deployment {self.depid}. No CSP modification was attempted.')
-        return (owned[0] if owned else None),complete
+        if owned: return owned[0],complete
+        # Observed live (2026-12-10, large tenant): an existing endpoint missing from the endpoint list although
+        # readable by ID. Fall back to this deployment's own access location (exact site name) and read its endpoint
+        # by ID; adopt it only if the name/tag proves ownership.
+        ep=self._endpoint_via_site()
+        if ep: print(f"  NOTE: endpoint {ep.get('name')!r} was not in the endpoint list; found through its access location.",flush=True)
+        return ep,complete
+    def _endpoint_via_site(self):
+        site=f'Infoblox-Sales-{safe(self.depid)}-SITE'
+        try: als,_=self.list_all('/api/universalinfra/v1/accesslocations')
+        except CSPHTTPError: return None
+        ids={_rid(a.get('endpoint_id')) for a in als if a.get('name')==site and a.get('endpoint_id')}
+        if len(ids)>1:
+            raise RuntimeError(f'AMBIGUOUS CSP STATE: access location {site!r} points at {len(ids)} endpoints. No CSP modification was attempted.')
+        if not ids: return None
+        try: resp=self.get('/api/universalinfra/v1/endpoints/'+ids.pop())
+        except (CSPHTTPError,Missing): return None
+        ep=resp.get('result') if isinstance((resp or {}).get('result'),dict) else resp
+        return ep if isinstance(ep,dict) and endpoint_owned_by(ep,self.depid) else None
     def owned_access_location(self,ep):
         items,_=self.list_all('/api/universalinfra/v1/accesslocations')
         site=f'Infoblox-Sales-{safe(self.depid)}-SITE'; epid=_rid((ep or {}).get('id'))
