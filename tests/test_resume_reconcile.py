@@ -3,7 +3,8 @@
 Observed live 2026-12-10: a deployment stopped while waiting for Cloud Service IPs. Its endpoint existed but was
 missing from the endpoint list, and no AWS resources had been created yet, so Resume was refused as "not fully
 verified". Resume must be allowed once the owned endpoint is found by ID through the deployment's own access location
-and the AWS side legitimately has nothing yet. A record where nothing was created stays "stale"."""
+and the AWS side legitimately has nothing yet. A record where nothing was created is resumable (the engine refuses
+a new deployment while it is active, and resume never creates a second endpoint)."""
 from __future__ import annotations
 
 import importlib
@@ -81,8 +82,17 @@ class Reconcile(unittest.TestCase):
         r = self.run_rec({"phase": "planned", "csp_create_posted_at": "x"}, sites=[self.site(), self.site("other")])
         self.assertNotEqual(r["state"], "verified"); self.assertIn("ambiguous", r["detail"])
 
-    def test_nothing_created_stays_stale(self):
+    def test_nothing_created_is_resumable(self):
+        # The engine refuses "deploy --new" while this record is active, so the GUI must offer Resume.
         r = self.run_rec({"phase": "planned"})
+        self.assertEqual(r["state"], "verified"); self.assertIn("resume retries the create", r["detail"])
+
+    def test_recorded_create_with_endpoint_gone_is_not_verified(self):
+        r = self.run_rec({"phase": "planned", "csp_create_posted_at": "x"})
+        self.assertEqual(r["state"], "partial"); self.assertIn("not found", r["detail"])
+
+    def test_missing_gateways_and_endpoint_is_stale(self):
+        r = self.run_rec({"phase": "aws-vpn-ready", "customer_gateway_ids": ["cgw-1"]}, cgws=[])
         self.assertEqual(r["state"], "stale")
 
 

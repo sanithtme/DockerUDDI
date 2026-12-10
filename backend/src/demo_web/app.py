@@ -184,10 +184,8 @@ def _reconcile_state(st, cfg, key):
             cg=st["customer_gateway_ids"]
             got=[g for g in ec2.describe_customer_gateways(CustomerGatewayIds=cg).get("CustomerGateways",[]) if g.get("State")!="deleted"]
             aws_ok=len(got)==len(cg); aws_detail=f"{len(got)}/{len(cg)} recorded customer gateways found (no VPNs yet)"
-        elif (st.get("phase") in AWS_FREE_PHASES and not st.get("customer_gateway_ids")
-              and (st.get("csp_create_posted_at") or st.get("csp_created") or st.get("phase")=="csp-ready")):
-            # The NIOS-XaaS service was created but the run stopped before the AWS step: no AWS resources are expected
-            # yet. (A record where nothing was created at all stays "stale", as before.)
+        elif st.get("phase") in AWS_FREE_PHASES:
+            # Stopped before the AWS step: no AWS resources are expected yet, so there is nothing to mismatch.
             aws_ok=True; aws_detail=f"No AWS resources created yet (stopped at {st.get('phase')})"
     except Exception as e:
         aws_detail=f"AWS reconciliation failed: {e}"
@@ -227,7 +225,12 @@ def _reconcile_state(st, cfg, key):
                     csp_ok=isinstance(ep,dict) and owned(ep)
                     csp_detail="Owned CSP endpoint found through its access location"
                 elif len(ids)>1: ambiguous=True; csp_detail=f"Access location {site} points at {len(ids)} endpoints (ambiguous)"
-            if not csp_ok and not ambiguous: csp_detail="Owned CSP endpoint not found (absent, or not listed by the API)"
+            if not csp_ok and not ambiguous:
+                if st.get("phase")=="planned" and not (st.get("csp_create_posted_at") or st.get("csp_created")):
+                    # Nothing was created. The engine refuses a new deployment while this record is active, so it must
+                    # be resumable; resume looks for an owned endpoint before it creates one, so it never duplicates.
+                    csp_ok=True; csp_detail="No NIOS-XaaS service created yet; resume retries the create"
+                else: csp_detail="Owned CSP endpoint not found (absent, or not listed by the API)"
         else: csp_detail=f"CSP verification HTTP {r.status_code}"
     except (requests.RequestException, RuntimeError) as e:
         csp_detail=f"CSP verification failed: {e}"

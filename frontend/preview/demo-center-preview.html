@@ -1832,6 +1832,13 @@ function provDecision(x) {
   if (x.rec === 'partial') return banner('bad', 'alert', 'Review required', 'Only part of the saved deployment could be verified. No deployment changes are allowed until the ownership/state issue is resolved.');
   if (x.running) return banner('run', 'sync', `Running: ${esc(x.j.label)}`, 'Follow progress here and in the live console. Closing the browser does not stop the job.', '<button class="btn sm" id="dStop">Interrupt</button>');
   if (!x.cfgExists) return banner('warn', 'list', 'Save deployment parameters', 'This workspace has no config.yaml yet.', goto('params', 'Go to step 3', 'primary'));
+  if (!x.d && x.s.local_record_detected && x.s.local_record_phase && !['cleaned', 'aws-cleaned'].includes(x.s.local_record_phase)) {
+    // The engine treats this record as the active deployment and refuses "Deploy new", so do not offer it.
+    const rd = x.s.reconciliation?.detail;
+    return banner('warn', 'alert', 'Saved deployment not verified',
+      `This workspace has an active deployment record (stopped at “${esc(phaseTitle(x.s.local_record_phase))}”), but the live check could not confirm it${rd ? `:<br><small class="mono">${esc(rd)}</small>` : '.'}<br>A new deployment is refused while it exists. Re-run the access check; if this persists, update the workspace to the current code (Resume appears once it is verified).`,
+      goto('access', 'Re-run access check', 'primary'));
+  }
   if (!x.d) {
     const stale = x.rec === 'stale' ? ' A stale local record was found and will be ignored.' : '';
     const cp = x.s.cleanup_pending ? `<br><small>Previous deployment <b class="mono">${esc(x.s.cleanup_pending.deployment_id)}</b> still has a NIOS-XaaS service to remove (see step 5); its service network stays reserved.</small>` : '';
