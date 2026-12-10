@@ -50,7 +50,8 @@ class Locations(unittest.TestCase):
     def test_shipped_list_is_valid(self):
         data = demo_locations.load(ROOT / "config" / "service_locations.yaml")
         self.assertEqual(set(data), {"us", "eu", "au", "stage"})
-        self.assertNotIn("AWS Europe (Frankfurt)", data["stage"])   # observed: Stage rejected Frankfurt
+        for refused in ("AWS Europe (Frankfurt)", "AWS US East (N. Virginia)"):   # observed: Stage refused both
+            self.assertNotIn(refused, data["stage"])
 
 
 class Parameters(unittest.TestCase):

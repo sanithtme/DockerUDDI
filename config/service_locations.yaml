@@ -14,5 +14,7 @@ eu: []                            # not yet validated: add names confirmed in th
 
 au: []                            # not yet validated: add names confirmed in the Sydney portal
 
-stage:
-  - AWS US East (N. Virginia)     # observed: Stage accepted N. Virginia and rejected Frankfurt. Confirm the exact portal name.
+stage: []                         # observed 2026-12-10: Stage refused both "AWS Europe (Frankfurt)" and "AWS US East (N. Virginia)"
+                                  # ("Service location ... not supported"). The NIOS-XaaS Stage automation run of 2026-12-04 saw
+                                  # AWS locations refused on Stage too. Empty = any name, shown as unvalidated: type the exact
+                                  # name from the Stage portal's NIOS-XaaS service location list.
