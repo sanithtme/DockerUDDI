@@ -21,6 +21,7 @@ _session_api_key = None
 _readiness = None
 
 INACTIVE_PHASES={"cleaned","aws-cleaned"}  # mirrors demo_tool.INACTIVE_PHASES
+AWS_FREE_PHASES={"planned","csp-ready"}     # checkpoint phases before any AWS resource is created
 EXIT_ATTENTION=3                            # mirrors demo_tool.EXIT_ATTENTION
 CLEANUP_ENABLED=False                       # mirrors demo_tool.CLEANUP_ENABLED (cleanup blocked in this release)
 CLEANUP_DISABLED=("Cleanup is disabled in this release until the CSP deletion contract and AWS ownership checks are validated. "
@@ -178,6 +179,16 @@ def _reconcile_state(st, cfg, key):
         elif st.get("client_instance_id"):
             got=ec2.describe_instances(InstanceIds=[st["client_instance_id"]]).get("Reservations",[])
             aws_ok=bool(got); aws_detail="Recorded client instance found" if got else "Recorded client instance not found"
+        elif st.get("customer_gateway_ids"):
+            # Stopped after the customer gateways, before the VPNs (e.g. VpnConnectionLimitExceeded).
+            cg=st["customer_gateway_ids"]
+            got=[g for g in ec2.describe_customer_gateways(CustomerGatewayIds=cg).get("CustomerGateways",[]) if g.get("State")!="deleted"]
+            aws_ok=len(got)==len(cg); aws_detail=f"{len(got)}/{len(cg)} recorded customer gateways found (no VPNs yet)"
+        elif (st.get("phase") in AWS_FREE_PHASES and not st.get("customer_gateway_ids")
+              and (st.get("csp_create_posted_at") or st.get("csp_created") or st.get("phase")=="csp-ready")):
+            # The NIOS-XaaS service was created but the run stopped before the AWS step: no AWS resources are expected
+            # yet. (A record where nothing was created at all stays "stale", as before.)
+            aws_ok=True; aws_detail=f"No AWS resources created yet (stopped at {st.get('phase')})"
     except Exception as e:
         aws_detail=f"AWS reconciliation failed: {e}"
     # Verify that the CSP endpoint belongs to this deployment.
@@ -188,17 +199,35 @@ def _reconcile_state(st, cfg, key):
             raise RuntimeError(f"UNKNOWN REALM: this record predates realm metadata; verify it with demo migrate-realm --deployment-id {depid}")
         saved=st["portal_url"].rstrip("/"); base=portal(inf)
         if saved!=base: raise RuntimeError(f"deployment was created against {saved} but this workspace now uses {base}")
-        r=requests.get(base+"/api/universalinfra/v1/endpoints/",headers={"Authorization":f"{inf.get('auth_scheme','Token')} {key}","Accept":"application/json"},timeout=12,allow_redirects=False)
+        hdr={"Authorization":f"{inf.get('auth_scheme','Token')} {key}","Accept":"application/json"}
+        get=lambda p: requests.get(base+p,headers=hdr,timeout=12,allow_redirects=False)
+        def items(body):
+            raw=(body or {}).get("results") if isinstance((body or {}).get("results"),list) else (body or {}).get("result")
+            return raw if isinstance(raw,list) else ([raw] if isinstance(raw,dict) and raw else [])
+        name=''.join(c if c.isalnum() or c in '._-' else '-' for c in depid)[:48]
+        expected=f"Infoblox-Sales-{name}-Endpoint"; site=f"Infoblox-Sales-{name}-SITE"
+        def owned(ep):
+            tagsets=[ep.get("tags") or {}, (ep.get("universal_service") or {}).get("tags") or {}]
+            return ep.get("name")==expected or any(str(t.get("deployment-id") or t.get("DeploymentId") or "")==depid for t in tagsets)
+        r=get("/api/universalinfra/v1/endpoints/")
         if r.ok:
-            body=r.json() or {}
-            raw=body.get("results") if isinstance(body.get("results"),list) else body.get("result")
-            eps=raw if isinstance(raw,list) else ([raw] if isinstance(raw,dict) and raw else [])
-            expected=f"Infoblox-Sales-{''.join(c if c.isalnum() or c in '._-' else '-' for c in depid)[:48]}-Endpoint"
-            def owned(ep):
-                tagsets=[ep.get("tags") or {}, (ep.get("universal_service") or {}).get("tags") or {}]
-                return ep.get("name")==expected or any(str(t.get("deployment-id") or t.get("DeploymentId") or "")==depid for t in tagsets)
-            csp_ok=any(owned(e) for e in eps if isinstance(e,dict))
-            csp_detail="Owned CSP endpoint found" if csp_ok else "Owned CSP endpoint not found (absent, or not listed by the API)"
+            ambiguous=False
+            csp_ok=any(owned(e) for e in items(r.json()) if isinstance(e,dict))
+            csp_detail="Owned CSP endpoint found"
+            if not csp_ok:
+                # Same fallback as the deploy engine: the endpoint list can leave an existing endpoint out (observed
+                # live). Read it by ID through this deployment's own access location (exact site name).
+                a=get("/api/universalinfra/v1/accesslocations")
+                ids={str(x.get("endpoint_id")).rstrip("/").split("/")[-1] for x in (items(a.json()) if a.ok else [])
+                     if isinstance(x,dict) and x.get("name")==site and x.get("endpoint_id")}
+                if len(ids)==1:
+                    e=get("/api/universalinfra/v1/endpoints/"+ids.pop())
+                    ep=(e.json() or {}) if e.ok else {}
+                    ep=ep.get("result") if isinstance(ep.get("result"),dict) else ep
+                    csp_ok=isinstance(ep,dict) and owned(ep)
+                    csp_detail="Owned CSP endpoint found through its access location"
+                elif len(ids)>1: ambiguous=True; csp_detail=f"Access location {site} points at {len(ids)} endpoints (ambiguous)"
+            if not csp_ok and not ambiguous: csp_detail="Owned CSP endpoint not found (absent, or not listed by the API)"
         else: csp_detail=f"CSP verification HTTP {r.status_code}"
     except (requests.RequestException, RuntimeError) as e:
         csp_detail=f"CSP verification failed: {e}"
