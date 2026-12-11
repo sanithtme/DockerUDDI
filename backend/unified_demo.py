@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import socket
@@ -75,6 +76,54 @@ def local_ipv4() -> str:
         s.close()
 
 
+DEFAULT_ZONES = [{"fqdn": "demo.internal.", "comment": "unified demo zone", "records": [
+    {"name": "host1", "type": "A", "rdata": {"address": "10.99.0.10"}, "ttl": 300},
+    {"name": "host2", "type": "A", "rdata": {"address": "10.99.0.11"}, "ttl": 300},
+]}]
+
+
+def deployment_zones(zone_list: list, deployment_id: str) -> list:
+    """Each deployment gets its own zones, '<short id>.<configured zone>' (for example 3b1f8e.demo.internal),
+    served only by its own DNS host, so two deployments in one tenant never share or re-assign a zone."""
+    short = deployment_id.rsplit("-", 1)[-1].lower()
+    out = []
+    for z in zone_list:
+        base = str(z["fqdn"]).rstrip(".")
+        fq = base if base.startswith(short + ".") else f"{short}.{base}"
+        out.append({**z, "fqdn": fq + "."})
+    return out
+
+
+def dhcp_scope(dhcp: dict, relay: str, client_subnet: str | None) -> dict:
+    """The DHCP demo scope. The server answers only for a subnet that contains the relay address (giaddr), so the
+    scope is derived from the relay: the shared client subnet when the relay is in it, else the relay's /24.
+    A scope set by the administrator is kept only when it contains the relay. Range: 21 addresses near the top
+    of the subnet (.200-.220 in a /24). Each deployment has its own IP space and DHCP host, so SEs never collide."""
+    ip = ipaddress.ip_address(relay)
+    try:
+        conf = ipaddress.ip_network(f"{dhcp.get('subnet')}/{int(dhcp.get('cidr', 24))}", strict=False) if dhcp.get("subnet") else None
+    except ValueError:
+        conf = None
+    if conf and ip in conf and dhcp.get("range_start") and dhcp.get("range_end"):
+        return {"subnet": str(conf.network_address), "cidr": conf.prefixlen, "range_start": dhcp["range_start"],
+                "range_end": dhcp["range_end"], "derived": False}
+    net = None
+    if client_subnet:
+        try:
+            cs = ipaddress.ip_network(client_subnet, strict=False)
+            net = cs if ip in cs else None
+        except ValueError:
+            net = None
+    net = net or ipaddress.ip_network(f"{relay}/24", strict=False)
+    first, last = int(net.network_address) + 4, int(net.broadcast_address) - 1      # AWS reserves .0-.3 and the top
+    start = max(first, int(net.broadcast_address) - 55)
+    end = min(last, start + 20)
+    if int(ip) in range(start, end + 1):                                            # never hand out the relay itself
+        start, end = int(ip) + 1, min(last, int(ip) + 21)
+    return {"subnet": str(net.network_address), "cidr": net.prefixlen, "range_start": str(ipaddress.ip_address(start)),
+            "range_end": str(ipaddress.ip_address(end)), "derived": True}
+
+
 def build_telemetry_config(config_path: Path, state: dict) -> dict:
     parent = load_yaml(config_path)
     integ = parent.get("telemetry_integration", {})
@@ -88,7 +137,7 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
     zones = integ.get("zones", {})
     safety = integ.get("safety", {})
 
-    zone_list = zones.get("zones", [{"fqdn": "demo.internal.", "records": [{"name": "host1"}, {"name": "host2"}]}])
+    zone_list = deployment_zones(zones.get("zones") or DEFAULT_ZONES, state["deployment_id"])
     zone_names = [f"{r['name']}.{z['fqdn'].rstrip('.')}" for z in zone_list for r in (z.get("records") or []) if r.get("name")]
     normal_domains = list(integ.get("normal_domains") or ["www.example.com", "api.example.com", "updates.example.com", "cdn.example.com"]) + zone_names
     cfg = {
@@ -116,10 +165,7 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
         "zones": {
             "enabled": bool(zones.get("enabled", True)), "query_devices": int(zones.get("query_devices", 5)),
             "wait_seconds": int(zones.get("wait_seconds", 90)), "negative_names": zones.get("negative_names", ["does-not-exist"]),
-            "zones": zones.get("zones", [{"fqdn": "demo.internal.", "comment": "unified demo zone", "records": [
-                {"name": "host1", "type": "A", "rdata": {"address": "10.99.0.10"}, "ttl": 300},
-                {"name": "host2", "type": "A", "rdata": {"address": "10.99.0.11"}, "ttl": 300},
-            ]}]),
+            "zones": zone_list,
         },
         "safety": {
             "allowed_dns_servers": [dns_ip], "allow_public_dns_server": False,
@@ -135,11 +181,10 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
     server = dns_ip if services.get("dhcp_enabled", True) else None
     if dhcp.get("server") and dhcp["server"] != dns_ip:
         raise RuntimeError("DHCP target differs from deployment service IP")
-    subnet = dhcp.get("subnet")
-    range_start = dhcp.get("range_start")
-    range_end = dhcp.get("range_end")
     if server:
         relay = dhcp.get("relay_agent_ip") or local_ipv4()
+        scope = dhcp_scope(dhcp, relay, ((parent.get("platform") or {}).get("shared_vpc") or {}).get("client_subnet_cidr"))
+        subnet, range_start, range_end = scope["subnet"], scope["range_start"], scope["range_end"]
         # "auto" uses the image's capability-scoped dras (binds UDP 67 without root) and falls back to the
         # built-in relay client, which needs root, when dras is not installed.
         cfg["dhcp"] = {
@@ -152,7 +197,7 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
             cfg["ipam"] = {
                 "enabled": True, "ip_space": ip_space_name(state["deployment_id"]), "create_ip_space": True,
                 "wait_seconds": int(dhcp.get("wait_seconds", 60)),
-                "subnets": [{"address": subnet, "cidr": int(dhcp.get("cidr", 24)), "name": dhcp.get("subnet_name", "demo-subnet"),
+                "subnets": [{"address": subnet, "cidr": int(scope["cidr"]), "name": dhcp.get("subnet_name", "demo-subnet"),
                              "ranges": [{"start": range_start, "end": range_end, "name": dhcp.get("range_name", "demo-range")}]}],
             }
     return cfg

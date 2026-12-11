@@ -298,3 +298,8 @@ Guided GUI and DHCP network (2026-12-11):
 - **Traffic progress:** the full demo shows live stages from `job.stages`, parsed by `demo_web.app.traffic_stages` from the runner's `== N. stage` and mark lines.
 - **DHCP network:** `demo dhcp synthetic` runs `IpamManager.apply` first (`--no-ensure-network` skips it). Both DHCP paths refuse when the relay (giaddr) is outside the demo scope (`ddi_zones.relay_scope_problem`). The default scope `10.40.0.0/24` with the controller as relay fails this check.
 - **IP space name:** the deployment ID itself (`unified_demo.ip_space_name`).
+Per-deployment DNS and DHCP mapping (2026-12-11):
+- **Zone:** `<short id>.demo.internal` (`unified_demo.deployment_zones`).
+- **DHCP scope:** derived to contain the relay (`unified_demo.dhcp_scope`). The DHCP fields are admin-only.
+- **`demo map`:** writes `state/mapping.json`, shown in step 5. It runs automatically after READY, and `demo dns run` confirms the zone first.
+- **Step 2:** shows four grouped rows (`checkGroups` in `app.js`).

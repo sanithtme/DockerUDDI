@@ -107,9 +107,9 @@
         <p class="small faint" style="margin-top:10px" id="credState">The key is kept in backend memory for this session only. It is never written to config, state, logs or browser storage.</p>
       </div>
 
-      <div id="accessSummary" style="margin-top:16px"></div>
-      <div class="section-title"><h2>API access</h2><span class="line"></span><span class="pill" id="readyPill">Not checked</span></div>
-      <div class="grid g2" id="entGrid"></div>
+      <div class="section-title"><h2>Can this workspace deploy and run the demo?</h2><span class="line"></span><span class="pill" id="readyPill">Not checked</span></div>
+      <div id="accessSummary"></div>
+      <details class="adv" id="allChecks" style="margin-top:16px"><summary id="allChecksSum">Show every check (for the administrator)</summary><div class="grid g2" id="entGrid" style="margin-top:12px"></div></details>
       <div id="reconBox" style="margin-top:16px"></div>
 
       <div class="section-title"><h2>How validation works</h2><span class="line"></span></div>
@@ -195,6 +195,8 @@
       </div>
       <div class="section-title"><h2>VPN tunnels &amp; BGP</h2><span class="line"></span></div>
       <div class="grid g2" id="tunnels"></div>
+      <div class="section-title"><h2>DNS and DHCP on this deployment</h2><span class="line"></span><button class="btn sm" id="mapBtn">Check mapping</button></div>
+      <div class="grid g2" id="mapping"></div>
       <div class="section-title"><h2>Resources</h2><span class="line"></span></div>
       <div class="facts" id="statusFacts"></div>
       <div class="section-title"><h2>Danger zone</h2><span class="line"></span></div>

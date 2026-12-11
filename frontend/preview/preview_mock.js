@@ -28,7 +28,8 @@
   const PORTAL = { realm: 'eu', label: 'EU', url: 'https://csp.eu.infoblox.com', pinned: 'eu', error: null };
   // Mirrors the backend: AWS-side values are administrator-managed (read-only for the SE).
   const CFG_ADMIN = ['platform.aws_region', 'platform.traffic_execution', 'platform.client_instance_type', 'platform.shared_vpc.cidr', 'platform.shared_vpc.client_subnet_cidr',
-    'platform.service_network_pool.cidr', 'platform.service_network_pool.prefix', 'vpn.customer_gateway_asn', 'vpn.aws_bgp_asn'];
+    'platform.service_network_pool.cidr', 'platform.service_network_pool.prefix', 'vpn.customer_gateway_asn', 'vpn.aws_bgp_asn',
+    'telemetry_integration.dhcp.subnet', 'telemetry_integration.dhcp.cidr', 'telemetry_integration.dhcp.range_start', 'telemetry_integration.dhcp.range_end', 'telemetry_integration.dhcp.relay_agent_ip'];
   const fields = Object.fromEntries(Object.keys(values).map(k => [k, { locked: CFG_LOCKED.includes(k), admin: CFG_ADMIN.includes(k) }]));
 
   const CLEANUP_ENABLED = false;
@@ -68,11 +69,19 @@
     reconciliation: M.dep ? { state: 'verified', verified: true, detail: '2/2 recorded VPN connections found; Owned CSP endpoint found' } : { state: 'none', verified: true, detail: 'No local active deployment record' } });
 
   // ------------------------------------------------------------------ scenario state
+  const SHORT = DEP.split('-').pop();
+  // What `demo map` records in state/mapping.json for this deployment.
+  const mappingSample = () => ({ checked_at: iso(), ip_space: DEP,
+    dns: { status: 'ok', zones: [SHORT + '.demo.internal'], served_by: 'dns/host/2041789', server: '10.20.7.3', created: true, answered: 3, expected: 3,
+      detail: '3/3 names answered authoritatively by 10.20.7.3',
+      records: [{ name: 'host1.' + SHORT + '.demo.internal', type: 'A', value: '10.99.0.10' }, { name: 'host2.' + SHORT + '.demo.internal', type: 'A', value: '10.99.0.11' }] },
+    dhcp: { status: 'ok', ip_space: DEP, server: '10.20.7.3', relay: '10.10.1.123', served_by: 'dhcp/host/4569789', created: true,
+      subnets: ['10.10.1.0/24'], ranges: ['10.10.1.200-10.10.1.220'], detail: '1/1 subnet(s) present with their range and assigned to dhcp/host/4569789' } });
   const M = { portal: SC === 'portal', ws: null, workspaces: [], install: null, authed: true, readiness: null, dep: null, plan: null, cleanup: null,
     data: null, job: null, deploySim: null, configExists: true };
   if (SC === 'portal') { M.authed = false; M.configExists = false; }
   else M.readiness = readiness();
-  if (SC === 'ready') { M.lastDemo = null; M.dep = fullDeployment('ready'); M.data = { assets: 137, tide_domains: 100, tide_fetched_at: '2026-12-04T10:41:00Z' }; M.readiness = readiness(); }
+  if (SC === 'ready') { M.lastDemo = null; M.mapping = mappingSample(); M.dep = fullDeployment('ready'); M.data = { assets: 137, tide_domains: 100, tide_fetched_at: '2026-12-04T10:41:00Z' }; M.readiness = readiness(); }
   if (SC === 'plan') M.plan = { deployment_id: 'demo-20261204-120000-9f8e7d', service_network: { cidr: '10.20.8.0/24', dns: '10.20.8.3' }, tunnel_inside_cidrs: ['169.254.31.0/30', '169.254.32.0/30'], region: 'eu-north-1', portal_url: PORTAL.url, created_at: '2026-12-04T12:00:05Z' };
   if (SC === 'cleanup') M.cleanup = { deployment_id: 'demo-20261203-090000-112233', phase: 'aws-cleaned', csp_cleanup: 'manual-required', aws_cleaned_at: '2026-12-04T11:02:00Z',
     csp_cleanup_detail: "NIOS-XaaS endpoint 'Infoblox-Sales-demo-20261203-090000-112233-Endpoint' and its universal service/access location are not deleted by this tool", service_network: { cidr: '10.20.4.0/24' } };
@@ -112,7 +121,7 @@
       last_demo: have ? M.lastDemo : null,
       traffic: { dns_source_mode: 'spoof', dns_server: '10.20.7.3', telemetry_config: !!ready,
         helpers: { dnssend: true, dras: true, checked: true, ok: true, detail: 'Available: dras (DHCP) ok; ibdemo-dnssend (DNS spoof) ok' },
-        dhcp: { server: '10.20.7.3', provider: 'dras', relay: '10.10.1.123', ip_space: ready ? DEP : null, mac_prefix: '02:5a:c3', subnets: ['10.10.1.0/24'] } },
+        dhcp: { server: '10.20.7.3', provider: 'dras', relay: '10.10.1.123', ip_space: ready ? DEP : null, mac_prefix: '02:5a:c3', subnets: ['10.10.1.0/24'], ranges: ['10.10.1.200 – 10.10.1.220'] } },
     };
   }
 
@@ -201,7 +210,7 @@
       // Mirrors the backend's status confirmation: a verified live check of a ready deployment.
       ready_verified: !!(M.authed && M.dep && M.dep.phase === 'ready'), status_source: M.readiness ? 'live' : 'checkpoint',
       verified_at: M.readiness ? Date.now() / 1000 - 120 : null, live: null,
-      expiry: M.dep ? { status: 'active', expires_at: new Date(Date.now() + 9.5 * 86400000).toISOString().replace(/\.\d+Z$/, 'Z'), hours_left: 228, host_report: { status: 'active', generated_at: new Date().toISOString() } } : null, cleanup_enabled: false, pending_plan: M.authed ? M.plan : null, cleanup_pending: M.authed ? M.cleanup : null };
+      expiry: M.dep ? { status: 'active', expires_at: new Date(Date.now() + 9.5 * 86400000).toISOString().replace(/\.\d+Z$/, 'Z'), hours_left: 228, host_report: { status: 'active', generated_at: new Date().toISOString() } } : null, mapping: M.dep && M.dep.phase === 'ready' ? M.mapping : null, cleanup_enabled: false, pending_plan: M.authed ? M.plan : null, cleanup_pending: M.authed ? M.cleanup : null };
   }
   const configView = () => ({ exists: M.configExists, values: { ...values }, fields, locked: !!M.dep, realms: REALMS, portal: PORTAL, realm_pinned: 'eu', locations: [], location_validated: false, admin_edit: false,
     locked_reason: M.dep ? `Deployment ${M.dep.deployment_id} is active. Footprint parameters are locked until it is cleaned up.` : '' });
@@ -236,12 +245,16 @@
       tide: ['Fetch TIDE threat domains', 'service', ['+ demo telemetry -- td fetch', 'TIDE active indicators: 100 record(s) -> 100 distinct domain(s)', '✓ snapshot saved: state/tide_domains.json']],
       discover: ['Discover devices (Asset Insights)', 'service', ['+ demo telemetry -- discover', 'Asset Insights: 137 assets (124 with usable IPs), 3 new, 134 updated', '✓ inventory saved: state/assets.json']],
       dnsquery: [`Test query · ${body.qtype} ${body.name}`, 'traffic', ['+ demo telemetry -- dns query --asset ' + body.asset_id + ' --name ' + body.name + ' --type ' + body.qtype, 'source_mode=spoof via ibdemo-dnssend: 1 query sent as ' + body.asset_id, '✓ sent (send-only; see the portal for the answer)']],
+      map: ['Map DNS zone and DHCP scope to this NIOS-XaaS', 'service', ['+ demo telemetry -- map', 'DNS zone ' + SHORT + '.demo.internal: created, 2 record(s), served by dns/host/2041789',
+        'Checking that 10.20.7.3 answers authoritatively (up to 90s)…', '   ✓ 3/3 names answered authoritatively by 10.20.7.3',
+        "DHCP scope 10.10.1.0/24 range 10.10.1.200-10.10.1.220 in IP space '" + DEP + "': 1/1 subnet(s) present with their range and assigned to dhcp/host/4569789", 'Mapping complete.']],
       prepare: ['Prepare Asset Insights inventory + TIDE domains', 'service', ['+ demo telemetry -- prepare', 'Asset Insights: 137 assets (124 with usable IPs)', 'TIDE: 100 threat domains', '✓ data prepared']],
       status: ['Deployment status check', 'status', ['+ demo status', 'Deployment : ' + DEP, '✓ Plan', '✓ NIOS-XaaS', '✓ AWS VPN', '✓ Demo client', '✓ Tunnel endpoints', '✓ BGP / routes', 'Result     : ✓ DEMO READY']],
     };
     if (action === 'ipam' && body.operation === 'leases') map.ipam = ['DHCP leases · read back from the portal', 'service', ['+ demo telemetry -- ipam leases', 'IP space ' + DEP + ': 6 lease(s)', '02:5a:c3:00:00:01  10.10.1.201  demo-dhcp-0001  active', '02:5a:c3:00:00:02  10.10.1.202  demo-dhcp-0002  active', '✓ 6 leases read']];
     const m = map[action] || ['Operation', 'service', LINES.generic];
     const after = action === 'traffic' ? () => { M.lastDemo = demoSummary(body.dry_run); }
+      : action === 'map' ? () => { M.mapping = mappingSample(); }
       : action === 'dns' && !body.dry_run ? () => addDnsRun('dns', body.profile || 'normal', body.source_mode || 'spoof', Math.round((body.limit || 10) * (body.rate || 1) * (body.duration || 30)))
       : action === 'td' && !body.dry_run ? () => addDnsRun('threat-defense', body.scenario, body.source_mode || 'spoof', Math.round((body.limit || 5) * (body.rate || 1) * (body.duration || 30)))
       : action === 'dhcp' && !body.dry_run ? () => { for (let i = 1; i <= (body.count || 5); i++) RUNS.unshift({ kind: 'dhcp', asset_id: `demo-dhcp-${String(i).padStart(4, '0')}`, operation: body.operation, ok: true, dora: body.operation === 'discover' ? { discover: 1, offer: 1 } : { discover: 1, offer: 1, request: 1, ack: 1 }, mac: `02:5a:c3:00:00:${i.toString(16).padStart(2, '0')}`, ip: body.operation === 'discover' ? `offer 10.10.1.${205 + i}` : `10.10.1.${205 + i}`, message: 'ok', timestamp: iso() }); } : null;

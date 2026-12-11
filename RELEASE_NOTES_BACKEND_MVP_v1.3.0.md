@@ -134,6 +134,34 @@ New in 1.3.0:
 - **Deploy checks it before creating anything.** Previously a full gateway (`VpnConnectionLimitExceeded`) failed after the NIOS-XaaS service had been created. Now a real deploy stops first with "This run made no changes". A dry run only warns and still saves the plan. A resume does not count the deployment's own VPNs.
 - **Tests:** 489 offline. Not run against live AWS.
 
+## DNS zone and DHCP scope mapped per deployment, and a shorter step 2
+
+- **Each deployment gets its own DNS zone.** It is named `<short id>.<configured zone>`, for example `3b1f8e.demo.internal`, and served only by that deployment's NIOS-XaaS DNS host.
+  - Previously every deployment in a tenant used `demo.internal`, and each run added its own DNS host to that one shared zone.
+  - Records are unchanged: `host1` A `10.99.0.10` and `host2` A `10.99.0.11`.
+  - The normal DNS profile queries the deployment's own names.
+- **The DHCP scope is derived from the relay.** The DHCP server answers only for a subnet that contains the relay address (giaddr), which is this controller.
+  - The scope is therefore the shared client subnet when the relay is in it (otherwise the relay's /24), with a 21-address range near the top (`.200` to `.220` in a /24) that never includes the relay.
+  - It lives in the deployment's own IP space on its own DHCP host, so deployments never collide.
+  - An administrator scope in `config.yaml` is used only when it contains the relay.
+  - The scope and relay fields moved from step 3 to the administrator-only "Advanced" section.
+- **New `demo map` command** (`map` action in the web API) creates or confirms both mappings, then checks them:
+  - the zone's names must answer authoritatively from the service IP;
+  - the subnet and range must exist on the DHCP host.
+  - It records the outcome in `state/mapping.json`. Exit 3 when either needs attention.
+- **After DEMO READY** the Demo Center runs `map` automatically, then collects devices and threat domains.
+- **Step 5 has a "DNS and DHCP on this deployment" section** with two cards and a Check mapping button:
+  - **DNS zone:** the zone, its records, the DNS host it is served by, and how many names answer.
+  - **DHCP scope:** the IP space, subnet, range, DHCP host and relay.
+- **`demo dns run` (the DNS tab) confirms the zone first**, as the DHCP tab already does for its network (`--no-ensure-zone` skips it).
+- **Step 2 shows four plain-language rows** instead of 23 cards: Infoblox key, portal and controller; NIOS-XaaS, DNS, DHCP and Threat Defense; AWS shared network and VPN room; demo traffic.
+  - Each row reads Ready, "Works, with a limit" or "Fix needed".
+  - A failed check opens under its row.
+  - Checks that can never be verified (licensing, unreadable quotas) no longer raise a warning.
+  - Every check is still one click away for the administrator.
+- **Migration:** the next `map`, DHCP or DNS run creates the new zone and scope. Objects created under the old names are left as they are: the shared `demo.internal` zone, an IP space named `demo-demo-…`, and a `10.40.0.0/24` subnet. Remove them in the Infoblox Portal once no deployment uses them.
+- **Tests:** offline, `tests/test_mapping.py` (14). Not tested live: zone propagation time and authoritative answers from NIOS-XaaS, and DORA with the derived scope (checklist T3, T5).
+
 ## Guided step order, live traffic progress, and DHCP that sets up its own network
 
 - **Each step opens only after the one before it succeeded.**

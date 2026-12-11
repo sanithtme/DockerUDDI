@@ -45,7 +45,7 @@ class NormalDns(unittest.TestCase):
     def test_normal_traffic_does_not_use_the_tide_snapshot(self):
         dns = telemetry_config()["dns"]
         self.assertNotIn("domains_file", dns)
-        self.assertIn("host1.demo.internal", dns["normal_domains"])          # the demo zone answers authoritatively
+        self.assertIn("host1.1.demo.internal", dns["normal_domains"])        # this deployment's own zone (<short id>.demo.internal)
         self.assertTrue(all("tide" not in d for d in dns["normal_domains"]))
 
     def test_configured_normal_domains_are_used(self):

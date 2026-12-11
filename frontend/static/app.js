@@ -140,13 +140,6 @@ const CFG_GROUPS = [
     ['services.threat_defense_enabled', 'Threat Defense', 'bool', { help: 'DNS firewall using the security policy below.' }],
     ['services.security_policy', 'Security policy', 'text', { help: 'Threat Defense policy name. It must already exist in the tenant.' }],
   ] },
-  { title: 'DHCP demo scope', ico: 'plug', sub: 'IPAM objects created for synthetic DHCP clients', fields: [
-    ['telemetry_integration.dhcp.subnet', 'Subnet address', 'text', {}],
-    ['telemetry_integration.dhcp.cidr', 'Prefix length', 'number', {}],
-    ['telemetry_integration.dhcp.range_start', 'Range start', 'text', {}],
-    ['telemetry_integration.dhcp.range_end', 'Range end', 'text', {}],
-    ['telemetry_integration.dhcp.relay_agent_ip', 'Relay agent IP (optional)', 'text', { help: 'Must be reachable through the VPN from NIOS-XaaS. Leave blank to auto-detect.' }],
-  ] },
   { title: 'Traffic & telemetry', ico: 'wave', sub: 'How demo queries identify devices', fields: [
     ['telemetry_integration.dns_source_mode', 'Device identity mode', 'select', { options: [['spoof', 'spoof · source IP = device IP'], ['edns', 'edns · EDNS client-subnet'], ['direct', 'direct · controller IP'], ['bind', 'bind · local IP aliases']] }],
     ['telemetry_integration.tide_limit', 'TIDE domains to fetch', 'number', {}],
@@ -160,6 +153,13 @@ const CFG_ADVANCED = [
   ['platform.service_network_pool.prefix', 'Service network prefix', 'number', {}],
   ['infoblox.provision_timeout_seconds', 'Provision timeout (s)', 'number', {}],
   ['infoblox.poll_interval_seconds', 'Poll interval (s)', 'number', {}],
+  // DHCP scope: derived per deployment from the relay (this controller), so the SE does not set it. An administrator
+  // value is used only when it contains the relay; otherwise the controller's subnet is used (shown in step 5).
+  ['telemetry_integration.dhcp.subnet', 'DHCP scope override: subnet', 'text', { help: 'Normally derived automatically from the controller\'s subnet (see step 5). Used only if it contains the relay address.' }],
+  ['telemetry_integration.dhcp.cidr', 'DHCP scope override: prefix length', 'number', {}],
+  ['telemetry_integration.dhcp.range_start', 'DHCP scope override: range start', 'text', {}],
+  ['telemetry_integration.dhcp.range_end', 'DHCP scope override: range end', 'text', {}],
+  ['telemetry_integration.dhcp.relay_agent_ip', 'DHCP relay address (blank = this controller)', 'text', { help: 'DHCP cannot cross the VPN as a broadcast, so the controller relays it. Detected automatically.' }],
 ];
 const SCENARIOS = [
   { id: 'normal-dns', desc: 'Baseline realistic DNS only; no threat domains.', ratio: 0, mult: 1 },
@@ -349,7 +349,27 @@ function render() {
   const x = derive();
   renderTop(x); renderRail(x); renderInstall(x); renderAccess(x); renderProvision(x);
   renderStatus(x); renderDiscovery(x); renderServices(x); renderTraffic(x); renderConsole(x);
-  renderSvcStatus(x); renderFullResult(x); renderModuleRuns(x); renderNext(x);
+  renderSvcStatus(x); renderFullResult(x); renderModuleRuns(x); renderNext(x); renderMapping(x);
+}
+/* Step 5: this deployment's DNS zone and DHCP scope, mapped to its NIOS-XaaS service (state/mapping.json via `demo map`). */
+const MAP_PILL = { ok: ['ok', 'Mapped'], warn: ['warn', 'Check'], failed: ['bad', 'Failed'], planned: ['', 'Planned'] };
+function renderMapping(x) {
+  const el = $('#mapping'); if (!el) return;
+  const m = x.s.mapping, running = x.running && /^Map DNS zone/.test(x.j?.label || '');
+  gate($('#mapBtn'), !x.ready || x.running, !x.ready ? 'Requires a DEMO READY deployment' : 'Another operation is running');
+  $('#mapBtn').textContent = m ? 'Check mapping' : 'Map now';
+  const card = (icon, title, st, rows, note) => { const [cls, word] = running ? ['run', 'Checking…'] : (MAP_PILL[st?.status] || ['', 'Not mapped yet']);
+    return `<div class="card"><div class="card-head"><div class="row"><div class="ex-ico">${ico(icon)}</div><div><h3>${title}</h3><div class="sub">${esc(note)}</div></div></div><span class="pill ${cls}">${word}</span></div><div class="facts">${rows.join('')}</div>${st?.detail ? `<p class="small ${st.status === 'failed' ? 'bad-text' : 'muted'}" style="margin:10px 0 0">${esc(st.detail)}</p>` : ''}</div>`; };
+  if (!x.ready) { setHTML(el, `<div class="empty" style="grid-column:1/-1"><b>Available once the deployment is DEMO READY</b>The DNS zone and DHCP scope are then mapped to this NIOS-XaaS automatically.</div>`); return; }
+  const d = m?.dns, h = m?.dhcp;
+  const recs = (d?.records || []).map(r => `${r.name} ${r.type} ${r.value}`).join(' · ');
+  setHTML(el, card('globe', 'DNS zone', d, [fact('Zone', (d?.zones || []).join(', ') || '—'), fact('Records', recs || '—'),
+      fact('Served by', d?.served_by ? `${d.served_by} (${d.server})` : '—'), fact('Answering', d?.expected ? `${d.answered}/${d.expected} names authoritative` : '—')],
+      'Authoritative zone for this deployment only, on its NIOS-XaaS DNS service')
+    + card('plug', 'DHCP scope', h, [fact('IP space', h?.ip_space || '—'), fact('Scope', (h?.subnets || []).join(', ') || '—'), fact('Range', (h?.ranges || []).join(', ') || '—'),
+      fact('Served by', h?.served_by ? `${h.served_by} (${h.server})` : '—'), fact('Relay (this controller)', h?.relay || '—')],
+      'Own IP space, subnet and range, on its NIOS-XaaS DHCP service')
+    + (m?.checked_at ? `<p class="small muted" style="grid-column:1/-1;margin:0">Last mapped and checked ${esc(when(m.checked_at))}. The DNS and DHCP tabs also confirm the mapping before they send.</p>` : ''));
 }
 function renderTop(x) {
   const ws = S.mode === 'portal' ? (S.ws || 'No workspace') : (S.health?.customer || 'Workspace');
@@ -494,18 +514,12 @@ function renderAccess(x) {
   else if (!r) { sum.innerHTML = banner('', 'info', 'Not validated yet', 'Paste the API key and select <b>Validate key &amp; check access</b>. The AWS probe can take up to a minute.'); }
   else {
     const checks = r.checks || [];
-    const auth = checks.find(c => c.name === 'Infoblox authentication');
-    const dep = checks.filter(c => c.scope === 'deployment'), trf = checks.filter(c => c.scope === 'traffic');
     const okc = a => a.filter(c => cstate(c) === 'pass').length;
-    const tally = a => { const u = a.filter(c => cstate(c) === 'unverified').length, f = a.filter(c => cstate(c) === 'fail').length;
-      return `${okc(a)}<small> / ${a.length}${u ? ` · ${u} unverified` : ''}${f ? ` · ${f} failed` : ''}</small>`; };
     const t = new Date((r.checked_at || 0) * 1000);
-    sum.innerHTML = `<div class="grid g4">
-      <div class="stat ${auth && cstate(auth) === 'pass' ? 'ok' : auth && cstate(auth) === 'fail' ? 'bad' : 'warn'}"><div class="k">API key</div><div class="v">${!auth ? '—' : cstate(auth) === 'pass' ? 'Valid' : cstate(auth) === 'fail' ? 'Rejected' : 'Unknown'}</div></div>
-      <div class="stat ${r.deployment_ready ? 'ok' : 'bad'}"><div class="k">Deploy prerequisites</div><div class="v">${tally(dep)}</div></div>
-      <div class="stat ${r.traffic_verified ? 'ok' : 'warn'}"><div class="k">Traffic APIs</div><div class="v">${tally(trf)}</div></div>
-      <div class="stat"><div class="k">Checked</div><div class="v" style="font-size:17px">${t.toLocaleTimeString()}</div></div></div>`;
+    setHTML(sum, checkGroups(checks) + `<p class="small faint" style="margin:8px 0 0">Checked ${esc(t.toLocaleTimeString())} · ${okc(checks)} of ${checks.length} checks passed. Only a failed check blocks deployment.</p>`);
+    $('#allChecksSum').textContent = `Show all ${checks.length} checks (for the administrator)`;
   }
+  $('#allChecks').classList.toggle('hidden', !r);
   if (!r) { pill.className = 'pill'; pill.textContent = 'Not checked'; setHTML($('#entGrid'), Object.entries(ENT_META).map(([n, m]) => entCard({ name: n, state: 'pending', detail: m.desc, scope: /^(Asset Insights|TIDE|DNS API|DHCP|Traffic helpers|Traffic path)/.test(n) ? 'traffic' : 'deployment' })).join('')); }
   else {
     pill.className = `pill ${r.deployment_ready ? 'ok' : 'bad'}`;
@@ -516,6 +530,35 @@ function renderAccess(x) {
   const recMap = { verified: ['ok', 'check', 'Saved deployment verified', 'The saved deployment was found in AWS and Infoblox, and this workspace owns it.'], partial: ['bad', 'alert', 'Saved deployment only partly verified', 'Only part of it could be verified remotely. Resume and Deploy new stay blocked until the ownership issue is resolved.'], stale: ['warn', 'info', 'Stale local record', 'The local record does not match an owned active deployment. It will not be resumed.'] };
   const m = recMap[rec?.state];
   $('#reconBox').innerHTML = m ? banner(m[0], m[1], m[2], `${m[3]}<br><small class="mono">${esc(rec.detail)}</small>`) : '';
+}
+/* Step 2 summary: four plain-language rows instead of every probe. Failed checks open automatically under their row;
+ * the full list stays one click away. Checks that can never be verified (licensing, unreadable quotas) are notes, not warnings. */
+const CHECK_GROUPS = [
+  { title: 'Infoblox API key, portal and this controller', ico: 'key', names: ['Infoblox authentication', 'Infoblox portal', 'Portal DNS resolution', 'Portal HTTPS and TLS', 'Controller workspace', 'Controller disk', 'Controller memory'],
+    ok: cs => { const p = cs.find(c => c.name === 'Infoblox portal'); return `API key valid · ${p ? esc(String(p.detail || '').split(' (')[0]) : 'portal reachable'} · controller has room`; } },
+  { title: 'NIOS-XaaS, DNS, DHCP and Threat Defense', ico: 'cloud', names: ['NIOS-XaaS API access', 'Licences and entitlements', 'DNS API access', 'DHCP / IPAM API access', 'Threat Defense security policy'],
+    ok: () => 'The key can create the service and manage its DNS zone, DHCP scope and security policy' },
+  { title: 'AWS shared network and VPN room', ico: 'router', names: ['AWS identity', 'Shared VPC, subnet and route table', 'Shared VGW attached to the VPC', 'VPN connections on the shared VGW', 'Free service networks and tunnel ranges', 'EC2 permissions (dry run)', 'VPN and customer gateway quotas'],
+    ok: cs => { const v = cs.find(c => c.name === 'VPN connections on the shared VGW'), m = String(v?.detail || '').match(/(\d+)\/(\d+) VPN/); return `Shared network ready${m ? ` · VPN gateway ${m[1]} of ${m[2]} slots used, this deployment needs 2` : ''}`; } },
+  { title: 'Demo traffic', ico: 'wave', names: ['Asset Insights API access', 'TIDE API access', 'Traffic helpers', 'Traffic path from this controller'],
+    ok: () => 'Devices, threat intelligence and traffic senders available from this controller' },
+];
+const INFO_ONLY = new Set(['Licences and entitlements', 'VPN and customer gateway quotas']);
+const WHY_ATTN = { 'TIDE API access': 'Threat intelligence (TIDE) is not readable with this key, so Threat Defense scenarios that need TIDE domains are skipped.',
+  'Asset Insights API access': 'Device inventory is not readable with this key, so DNS and Threat Defense traffic are skipped; DHCP still runs.' };
+function checkGroups(checks) {
+  const byName = Object.fromEntries(checks.map(c => [c.name, c]));
+  const known = new Set(CHECK_GROUPS.flatMap(g => g.names));
+  const groups = CHECK_GROUPS.map(g => ({ ...g, cs: g.names.map(n => byName[n]).filter(Boolean) }));
+  const other = checks.filter(c => !known.has(c.name));
+  if (other.length) groups.push({ title: 'Other checks', ico: 'list', cs: other, ok: () => 'Passed' });
+  return `<div class="cgroups">${groups.filter(g => g.cs.length).map(g => {
+    const fail = g.cs.filter(c => cstate(c) === 'fail'), attn = g.cs.filter(c => cstate(c) === 'unverified' && !INFO_ONLY.has(c.name));
+    const st = fail.length ? 'bad' : attn.length ? 'warn' : 'ok';
+    const line = fail.length ? `Blocked: ${fail.map(c => esc(c.name)).join(', ')}` : attn.length ? attn.map(c => esc(WHY_ATTN[c.name] || `${c.name}: ${String(c.detail || '').split('(')[0]}`)).join(' ') : g.ok(g.cs);
+    const pill = st === 'bad' ? '<span class="pill bad">Fix needed</span>' : st === 'warn' ? '<span class="pill warn">Works, with a limit</span>' : '<span class="pill ok">Ready</span>';
+    return `<div class="cgroup ${st}">${si(st === 'bad' ? 'bad' : st)}<div class="cg-body"><b>${g.title}</b><div class="det">${line}</div>${fail.length ? `<div class="grid g2" style="margin-top:10px">${fail.map(entCard).join('')}</div>` : ''}</div>${pill}</div>`;
+  }).join('')}</div>`;
 }
 function entCard(c) {
   const m = ENT_META[c.name] || { ico: 'info', api: '' };
@@ -549,11 +592,20 @@ async function reverify() {
 }
 // Once a deployment is confirmed READY, collect Asset Insights devices and TIDE threat domains without a click
 // (read-only API calls; shown in the live console and interruptible). Once per deployment.
+// After READY, once per deployment: first map its DNS zone and DHCP scope to the NIOS-XaaS service,
+// then collect devices and threat domains. Only one job runs at a time, so the second starts on a later refresh.
 async function maybeAutoPrepare() {
   const x = derive(), id = x.d?.deployment_id;
-  if (!x.ready || x.running || !id || S.insights?.discovery || store.get('ib.prepared.' + id)) return;
+  if (!x.ready || x.running || !id) return;
+  if (!x.s.mapping && !store.get('ib.mapped.' + id)) {
+    store.set('ib.mapped.' + id, '1');
+    toast('Deployment ready: mapping its DNS zone and DHCP scope to this NIOS-XaaS.');
+    try { await runAction('map', {}); } catch (e) { reportError(e, 'Mapping: '); }
+    return;
+  }
+  if (S.insights?.discovery || store.get('ib.prepared.' + id)) return;
   store.set('ib.prepared.' + id, '1');
-  toast('Deployment ready: collecting devices (Asset Insights) and threat domains (TIDE) for the demo.');
+  toast('Collecting devices (Asset Insights) and threat domains (TIDE) for the demo.');
   try { await runAction('prepare', {}); } catch (e) { reportError(e, 'Discovery: '); }
 }
 
@@ -599,7 +651,7 @@ function renderParams() {
   const notes = [];
   if (!cfg.exists) notes.push(banner('warn', 'info', 'Template defaults shown', 'This workspace has no config.yaml yet. Review the values and select <b>Save parameters</b> to create it.'));
   if (cfg.portal?.error) notes.push(banner('bad', 'alert', 'Infoblox portal configuration invalid', esc(cfg.portal.error)));
-  if (cfg.locked) notes.push(banner('warn', 'lock', 'Footprint parameters locked', `${esc(cfg.locked_reason)} Services, DHCP scope and traffic settings stay editable.${cfg.location_open ? ' The service location can still be changed: this deployment has not created anything yet. Save, then resume it in step 4.' : ''}`));
+  if (cfg.locked) notes.push(banner('warn', 'lock', 'Footprint parameters locked', `${esc(cfg.locked_reason)} Services and traffic settings stay editable.${cfg.location_open ? ' The service location can still be changed: this deployment has not created anything yet. Save, then resume it in step 4.' : ''}`));
   ban.innerHTML = notes.join('<div style="height:10px"></div>');
   const groupCard = g => `<div class="card"><div class="card-head"><div class="row"><div class="ex-ico">${ico(g.ico)}</div><div><h3>${g.title}</h3><div class="sub">${g.sub}</div></div></div></div><div class="form-grid">${g.fields.map(f => fieldHtml(f, cfg)).join('')}</div></div>`;
   // Groups whose every field is administrator-managed (AWS, VPN & BGP) are folded into one read-only
@@ -1098,8 +1150,8 @@ function renderTraffic(x) {
   setHTML($('#tdDomains'), t?.sample?.length ? t.sample.slice(0, 10).map(s => `<li>${esc(s.name)}<small>${esc(s.category || '')}</small></li>`).join('') : '<li class="faint">No snapshot yet.</li>');
   const provider = dh.provider === 'dras' ? 'dras (capability-scoped)' : dh.provider === 'built-in' ? 'built-in relay (needs root)' : (dh.provider || '—');
   $('#dhcpFacts').innerHTML = fact('DHCP server', dh.server || x.d?.service_ip || '—') + fact('Relay (giaddr)', dh.relay || 'auto-detected')
-    + fact('Scope', (dh.subnets || []).join(', ') || (v['telemetry_integration.dhcp.subnet'] ? `${v['telemetry_integration.dhcp.subnet']}/${v['telemetry_integration.dhcp.cidr']}` : '—'))
-    + fact('Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`)
+    + fact('Scope', (dh.subnets || []).join(', ') || '—')
+    + fact('Range', (dh.ranges || []).join(', ') || '—')
     + fact('IP space', dh.ip_space || x.d?.deployment_id || '—') + fact('MAC prefix', dh.mac_prefix || '—') + fact('Sent by', provider);
   const dr = (ins.runs || []).filter(r => r.kind === 'dhcp').slice(0, 20);
   // DORA per client: Discover and Request sent, Offer and ACK (or NAK) received. Older results have no counts.
@@ -1345,6 +1397,7 @@ function bindStatic() {
   $('#statusRefresh').onclick = () => busy($('#statusRefresh'), 'Refreshing…', refresh);
   $('#statusCheckBtn').onclick = () => runAction('status').catch(e => reportError(e));
   $('#cleanupBtn').onclick = cleanup;
+  $('#mapBtn').onclick = () => busy($('#mapBtn'), 'Starting…', () => runAction('map').catch(e => reportError(e, 'Mapping: ')));
   $('#svcApply').onclick = applyServices;
   $('#prepareBtn').onclick = () => busy($('#prepareBtn'), 'Starting…', () => runAction('prepare').catch(e => reportError(e, 'Prepare: ')));
   $('#discoverBtn').onclick = () => busy($('#discoverBtn'), 'Starting…', () => runAction('discover').catch(e => reportError(e, 'Discovery: ')));

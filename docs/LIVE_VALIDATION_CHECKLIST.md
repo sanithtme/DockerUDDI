@@ -37,6 +37,7 @@ For whoever validates a controller before SEs use it. Everything below was teste
 | T1 | Normal DNS | Queries only configured normal names and demo zone records; none of the TIDE domains. |
 | T2 | Threat Defense scenarios | blocked-domain and suspicious-domain hits appear in Security Activity; suspicious only if the snapshot has suspicious-class domains. |
 | T3 | DHCP synthetic | The DHCP tab first creates the IP space (named after the deployment ID), subnet and range on the deployment's DHCP host; the DHCP demo scope contains the relay address (the run refuses otherwise); DORA counts D1 O1 R1 A1 per client; leases visible with "Read leases back". |
+| T5 | DNS and DHCP mapping | After READY, `demo map` (automatic in the Demo Center) creates `<short id>.demo.internal` on this deployment's DNS host and both names answer authoritatively from the service IP; the IP space named after the deployment holds the controller's subnet with range .200-.220 on its DHCP host; step 5 shows both cards as Mapped; a second deployment gets its own zone and IP space. |
 | T4 | Two runtimes sending DHCP | The second waits for the host-wide lock instead of failing on UDP 67. |
 
 ## Verified Access publication (only if published; see docs/PUBLIC_ACCESS_VERIFIED_ACCESS.md)

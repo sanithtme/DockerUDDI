@@ -20,7 +20,7 @@ from demo_core.models import Asset
 from generators.dhcp import OPERATIONS, DRADHCPProvider, NativeDHCPProvider, build_dhcp_provider, default_mac_prefix, run_dhcp_operation, synthetic_mac
 from generators.dns import DNSTrafficGenerator, RunSummary, edns_options_for, expand_ip_streams
 from generators.domains import StaticDomainSelector, parse_domain_entries
-from ddi_zones import DdiApiError, IpamManager, ZoneManager, relay_scope_problem
+from ddi_zones import DdiApiError, IpamManager, ZoneManager, parse_ipam_specs, relay_scope_problem
 from generators.threat_defense import ThreatDefenseGenerator
 from generators.tide import TideClient, save_snapshot
 from orchestrator import DemoOptions, DemoOrchestrator
@@ -288,7 +288,102 @@ def _chunk_report(summaries: list[RunSummary], chunks: int) -> tuple[str, int]:
     return text, 0 if ok else 3
 
 
+def _ensure_dns_zone(cfg: Config, dry_run: bool) -> None:
+    """Create or confirm this deployment's demo zone and records on its DNS host before DNS traffic, so the
+    zone names in the normal profile answer authoritatively (idempotent; the full demo does the same)."""
+    if not cfg.zones.enabled:
+        return
+    mgr = ZoneManager(cfg)
+    res = mgr.apply(dry_run=dry_run)
+    zones = ", ".join(z.fqdn.rstrip(".") for z in mgr.specs)
+    verb = "would create" if dry_run else "created"
+    print(f"DNS zone: {zones} {verb if res.zones_created else 'present'}; records {verb} {len(res.records_created)}, "
+          f"updated {len(res.records_updated)}, unchanged {len(res.records_unchanged)}; served by {mgr.dns_host or cfg.zones.nsg}",
+          flush=True)
+    if res.zones_created and not dry_run:
+        print("  note: a new zone takes up to a minute to reach the DNS server; its names may not answer until then.", flush=True)
+
+
+def _write_mapping(cfg: Config, data: dict[str, Any]) -> None:
+    path = Path(cfg.reporting.state_dir) / "mapping.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def cmd_map(cfg: Config, args: argparse.Namespace) -> int:
+    """Map this deployment's DNS and DHCP services: its own demo zone and records on its DNS host, and its own IP
+    space, subnet and range on its DHCP host. Creates what is missing, then checks both live, and records the
+    outcome in state/mapping.json for the Demo Center (step 5)."""
+    from demo_core.models import utcnow_iso
+    out: dict[str, Any] = {"checked_at": utcnow_iso(), "ip_space": cfg.ipam.ip_space if cfg.ipam.enabled else None,
+                           "dns": None, "dhcp": None}
+    worst = 0
+    if cfg.zones.enabled:
+        d: dict[str, Any] = {"status": "failed"}
+        try:
+            mgr = ZoneManager(cfg)
+            res = mgr.apply(dry_run=args.dry_run)
+            d.update(zones=[z.fqdn.rstrip(".") for z in mgr.specs], served_by=mgr.dns_host or cfg.zones.nsg,
+                     server=cfg.dns.server, created=bool(res.zones_created),
+                     records=[{"name": z.absolute(r).rstrip("."), "type": r.type,
+                               "value": " ".join(str(v) for v in (r.rdata or {}).values())} for z in mgr.specs for r in z.records])
+            print(f"DNS zone {', '.join(d['zones'])}: {'created' if res.zones_created else 'present'}, "
+                  f"{len(d['records'])} record(s), served by {d['served_by']}", flush=True)
+            if args.dry_run:
+                d.update(status="planned", detail="dry run: nothing created")
+            else:
+                print(f"Checking that {cfg.dns.server} answers authoritatively (up to {cfg.zones.wait_seconds:.0f}s)…", flush=True)
+                rows = mgr.verify(cfg.dns.server, cfg.dns.port, timeout=cfg.dns.timeout)
+                ok = sum(1 for r in rows if r.ok)
+                d.update(answered=ok, expected=len(rows), status="ok" if ok == len(rows) else "warn",
+                         detail=f"{ok}/{len(rows)} names answered authoritatively by {cfg.dns.server}")
+                mark = "\u2713" if ok == len(rows) else "\u26a0"      # no backslash inside f-string braces (Python 3.11)
+                print(f"   {mark} {d['detail']}", flush=True)
+        except (DemoError, DdiApiError) as exc:
+            d["detail"] = str(exc).splitlines()[0]
+            print(f"   \u2717 DNS zone: {d['detail']}", flush=True)
+        out["dns"] = d
+        worst = max(worst, {"ok": 0, "planned": 0, "warn": 1}.get(d["status"], 2))
+    if cfg.dhcp.server and cfg.ipam.enabled:
+        h: dict[str, Any] = {"status": "failed", "ip_space": cfg.ipam.ip_space, "server": cfg.dhcp.server,
+                             "relay": cfg.dhcp.dra.relay_agent_ip}
+        try:
+            specs = parse_ipam_specs(cfg)
+            h.update(subnets=[f"{x.address}/{x.cidr}" for x in specs],
+                     ranges=[f"{r.start}-{r.end}" for x in specs for r in x.ranges])
+            problem = relay_scope_problem(cfg)
+            if problem:
+                raise ConfigError(problem)
+            mgr2 = IpamManager(cfg)
+            res2 = mgr2.apply(dry_run=args.dry_run)
+            h.update(served_by=mgr2.dhcp_host, created=bool(res2.space_created or res2.subnets_created or res2.ranges_created))
+            if args.dry_run:
+                h.update(status="planned", detail="dry run: nothing created")
+            else:
+                st = mgr2.status()
+                good = [r for r in st if r["exists"] and r["dhcp_host"] == mgr2.dhcp_host and r["ranges_found"] == r["ranges_expected"]]
+                h.update(status="ok" if len(good) == len(st) else "warn",
+                         detail=f"{len(good)}/{len(st)} subnet(s) present with their range and assigned to {mgr2.dhcp_host}")
+                if h["created"]:
+                    h["detail"] += f"; allow about {cfg.ipam.wait_seconds:.0f}s for the new configuration to reach the server"
+            print(f"DHCP scope {', '.join(h['subnets'])} range {', '.join(h['ranges'])} in IP space {cfg.ipam.ip_space!r}: "
+                  f"{h['detail']}", flush=True)
+        except (DemoError, DdiApiError) as exc:
+            h["detail"] = str(exc).splitlines()[0]
+            print(f"   \u2717 DHCP scope: {h['detail']}", flush=True)
+        out["dhcp"] = h
+        worst = max(worst, {"ok": 0, "planned": 0, "warn": 1}.get(h["status"], 2))
+    if not args.dry_run:
+        _write_mapping(cfg, out)
+    _out(out, "Mapping " + ("complete." if worst == 0 else "needs attention (see above)."))
+    return 0 if worst == 0 else 3
+
+
 def cmd_dns_run(cfg: Config, args: argparse.Namespace) -> int:
+    if not getattr(args, "no_ensure_zone", False):
+        _ensure_dns_zone(cfg, args.dry_run)
     with runtime(cfg) as (provider, store):
         assets = _select(store, args, "dns")
         gen = DNSTrafficGenerator(cfg)
@@ -746,6 +841,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    p = sub.add_parser("map", help="map this deployment's DNS zone and DHCP scope to its NIOS-XaaS service, then check both")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_map)
     p = sub.add_parser("prepare", help="fetch Asset Insights inventory and TIDE domains, then persist both")
     p.add_argument("--td-limit", type=int, help="max TIDE records (default threat_defense.tide.limit)")
     p.set_defaults(func=cmd_prepare)
@@ -785,6 +883,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--profile", choices=["normal", "security-demo"], default="normal")
     p.add_argument("--query-types", help="comma list, e.g. A,AAAA,TXT")
     p.add_argument("--domains", help="comma list overriding the profile's domains")
+    p.add_argument("--no-ensure-zone", action="store_true", help="do not create/confirm the deployment's demo zone first")
     _traffic_opts(p)
     p.set_defaults(func=cmd_dns_run)
 

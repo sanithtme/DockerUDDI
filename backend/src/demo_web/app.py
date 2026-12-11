@@ -409,12 +409,13 @@ CONFIG_FIELDS={
     "telemetry_integration.dns_source_mode":{"type":"choice","choices":["spoof","edns","direct","bind"]},
     "telemetry_integration.tide_limit":{"type":"int","min":1,"max":1000},
     "telemetry_integration.max_assets":{"type":"int","min":0,"max":5000},
-    "telemetry_integration.dhcp.subnet":{"type":"ip"},
-    "telemetry_integration.dhcp.cidr":{"type":"int","min":8,"max":30},
-    "telemetry_integration.dhcp.range_start":{"type":"ip"},
-    "telemetry_integration.dhcp.range_end":{"type":"ip"},
-    # (dhcp.ip_space is no longer editable: each deployment gets its own IP space "demo-<deployment id>".)
-    "telemetry_integration.dhcp.relay_agent_ip":{"type":"ip","optional":True},
+    "telemetry_integration.dhcp.subnet":{"admin":True,"type":"ip"},
+    "telemetry_integration.dhcp.cidr":{"admin":True,"type":"int","min":8,"max":30},
+    "telemetry_integration.dhcp.range_start":{"admin":True,"type":"ip"},
+    "telemetry_integration.dhcp.range_end":{"admin":True,"type":"ip"},
+    # The DHCP scope is derived from the relay (the controller) per deployment, in the deployment's own IP space
+    # (named after the deployment ID); the values here apply only when the administrator sets a scope that contains it.
+    "telemetry_integration.dhcp.relay_agent_ip":{"admin":True,"type":"ip","optional":True},
 }
 
 def _dig(d, dotted):
@@ -577,6 +578,7 @@ def _source_mode(body):
 def telemetry_plan(action, body):
     """Translate a validated browser request into (label, kind, demo-telemetry argv)."""
     if action=="prepare": return "Prepare Asset Insights inventory + TIDE domains","service",["prepare"]
+    if action=="map": return "Map DNS zone and DHCP scope to this NIOS-XaaS","service",["map"]
     if action=="discover": return "Discover devices (Asset Insights)","service",["discover"]
     if action=="tide": return "Fetch TIDE threat domains","service",["td","fetch"]
     if action=="zones":
@@ -632,7 +634,7 @@ def telemetry_plan(action, body):
         return f"DHCP · {count} synthetic clients ({op})","traffic",args
     raise ValueError("unsupported action")
 
-TELEMETRY_ACTIONS={"prepare","discover","tide","zones","ipam","dns","dnsquery","td","dhcp"}
+TELEMETRY_ACTIONS={"prepare","map","discover","tide","zones","ipam","dns","dnsquery","td","dhcp"}
 
 SOURCE_MODES={"spoof","edns","direct","bind"}
 
@@ -715,7 +717,17 @@ def _traffic_view():
                        "checked":helper is not None,"ok":(helper or {}).get("ok"),"detail":(helper or {}).get("detail")},
             "dhcp":{"server":dhcp.get("server"),"provider":("dras" if _sh.which("dras") else "built-in") if dhcp.get("provider","auto") in ("auto","dra") else dhcp.get("provider"),
                     "relay":(dhcp.get("dra") or {}).get("relay_agent_ip"),"ip_space":ipam.get("ip_space"),"mac_prefix":mp,
-                    "subnets":[f"{s.get('address')}/{s.get('cidr')}" for s in (ipam.get("subnets") or [])]}}
+                    "subnets":[f"{s.get('address')}/{s.get('cidr')}" for s in (ipam.get("subnets") or [])],
+                    "ranges":[f"{r.get('start')} – {r.get('end')}" for s in (ipam.get("subnets") or []) for r in (s.get("ranges") or [])]}}
+
+def _mapping_view(visible):
+    """DNS zone and DHCP scope mapping of the visible deployment (state/mapping.json, written by `demo map`)."""
+    if not visible: return None
+    try: x=json.loads((WORKSPACE/"state"/"mapping.json").read_text())
+    except (OSError,ValueError): return None
+    space=x.get("ip_space")
+    if space and space!=visible.get("deployment_id"): return None      # mapped for another deployment (the IP space is named after it)
+    return x
 
 def _last_demo():
     """Per-module outcome of the newest `demo traffic` run (reports/demo-*/summary.json), without raw data."""
@@ -782,7 +794,7 @@ class H(BaseHTTPRequestHandler):
         if path=="/api/state":
             local=_active_state(); authed=bool(_session_api_key or os.environ.get("INFOBLOX_API_KEY"))
             sv=_status_view(local,authed); rec=sv["reconciliation"]; visible=sv["visible"]
-            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"shared_identity":identity()=="ssm-user","deployment":visible,"ready_verified":sv["ready_verified"],"expiry":_expiry_view(local),"status_source":sv["status_source"],"verified_at":sv["verified_at"],"live":sv["live"],"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"portal":_portal_view(),"cleanup_enabled":CLEANUP_ENABLED,"pending_plan":_pending_plan() if authed else None,"cleanup_pending":_cleanup_pending_state() if authed else None,"data":_data_inventory() if visible else None})
+            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"shared_identity":identity()=="ssm-user","deployment":visible,"ready_verified":sv["ready_verified"],"expiry":_expiry_view(local),"status_source":sv["status_source"],"verified_at":sv["verified_at"],"live":sv["live"],"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"portal":_portal_view(),"cleanup_enabled":CLEANUP_ENABLED,"pending_plan":_pending_plan() if authed else None,"cleanup_pending":_cleanup_pending_state() if authed else None,"data":_data_inventory() if visible else None,"mapping":_mapping_view(visible)})
         if path in ("/","/index.html"): path="/index.html"
         f=(STATIC/path.lstrip("/")).resolve()
         if STATIC.resolve() not in f.parents or not f.is_file(): self.send_error(404); return

@@ -447,3 +447,13 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
 #fullNow:not(:empty){margin-top:12px}
 .modrun:not(:empty){margin-bottom:16px}
 .modcard{border-color:var(--ib-blue)}
+
+/* Step 2: four plain-language check groups */
+.cgroups{display:flex;flex-direction:column;gap:10px}
+.cgroup{display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface,#fff)}
+.cgroup.bad{border-color:var(--bad-line,#E05252)}
+.cgroup.warn{border-color:#F2B33D}
+.cgroup .cg-body{flex:1;min-width:0}
+.cgroup .cg-body b{display:block;font-size:14.5px}
+.cgroup .det{font-size:13px;color:var(--text-2);margin-top:3px}
+.bad-text{color:var(--bad)}
