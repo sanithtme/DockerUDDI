@@ -140,13 +140,12 @@ const CFG_GROUPS = [
     ['services.threat_defense_enabled', 'Threat Defense', 'bool', { help: 'DNS firewall using the security policy below.' }],
     ['services.security_policy', 'Security policy', 'text', { help: 'Threat Defense policy name. It must already exist in the tenant.' }],
   ] },
-  { title: 'Traffic & telemetry', ico: 'wave', sub: 'How demo queries identify devices', fields: [
-    ['telemetry_integration.dns_source_mode', 'Device identity mode', 'select', { options: [['spoof', 'spoof · source IP = device IP'], ['edns', 'edns · EDNS client-subnet'], ['direct', 'direct · controller IP'], ['bind', 'bind · local IP aliases']] }],
-    ['telemetry_integration.tide_limit', 'TIDE domains to fetch', 'number', {}],
-    ['telemetry_integration.max_assets', 'Max Asset Insights devices', 'number', { help: '0 = whole inventory.' }],
-  ] },
 ];
 const CFG_ADVANCED = [
+  // Demo traffic defaults: they work as shipped, so SEs need not see them (step 6 can still change device identity per run).
+  ['telemetry_integration.dns_source_mode', 'Default device identity', 'select', { options: [['edns', 'edns · EDNS client-subnet (recommended)'], ['spoof', 'spoof · source IP = device IP'], ['direct', 'direct · controller IP'], ['bind', 'bind · local IP aliases']], help: 'How each demo DNS query is tied to a device. Spoof needs the controller\'s source/destination check turned off.' }],
+  ['telemetry_integration.tide_limit', 'TIDE threat domains to fetch', 'number', {}],
+  ['telemetry_integration.max_assets', 'Max Asset Insights devices', 'number', { help: '0 = whole inventory.' }],
   ['platform.shared_vpc.cidr', 'Shared VPC CIDR', 'text', {}],
   ['platform.shared_vpc.client_subnet_cidr', 'Client subnet CIDR', 'text', {}],
   ['platform.service_network_pool.cidr', 'Service network pool', 'text', { help: 'Each deployment takes one prefix from this pool.' }],
@@ -516,10 +515,12 @@ function renderAccess(x) {
     const checks = r.checks || [];
     const okc = a => a.filter(c => cstate(c) === 'pass').length;
     const t = new Date((r.checked_at || 0) * 1000);
-    setHTML(sum, checkGroups(checks) + `<p class="small faint" style="margin:8px 0 0">Checked ${esc(t.toLocaleTimeString())} · ${okc(checks)} of ${checks.length} checks passed. Only a failed check blocks deployment.</p>`);
-    $('#allChecksSum').textContent = `Show all ${checks.length} checks (for the administrator)`;
+    // SEs see the four rows only; the per-check list (IDs, HTTP codes, IAM actions) is for the administrator.
+    const admin = !!S.cfg?.admin_edit;
+    setHTML(sum, checkGroups(checks) + `<p class="small faint" style="margin:8px 0 0">Checked ${esc(t.toLocaleTimeString())}${admin ? ` · ${okc(checks)} of ${checks.length} checks passed` : ''}. Only a failed check blocks deployment.</p>`);
+    $('#allChecksSum').textContent = `Show all ${checks.length} checks (administrator)`;
   }
-  $('#allChecks').classList.toggle('hidden', !r);
+  $('#allChecks').classList.toggle('hidden', !r || !S.cfg?.admin_edit);
   if (!r) { pill.className = 'pill'; pill.textContent = 'Not checked'; setHTML($('#entGrid'), Object.entries(ENT_META).map(([n, m]) => entCard({ name: n, state: 'pending', detail: m.desc, scope: /^(Asset Insights|TIDE|DNS API|DHCP|Traffic helpers|Traffic path)/.test(n) ? 'traffic' : 'deployment' })).join('')); }
   else {
     pill.className = `pill ${r.deployment_ready ? 'ok' : 'bad'}`;
@@ -677,7 +678,7 @@ function renderParams() {
     else if (g === shared[0]) cards.push(sharedCard);
   });
   box.innerHTML = cards.join('')
-    + `<details class="adv"><summary>Advanced network &amp; timing</summary><div class="form-grid">${CFG_ADVANCED.map(f => fieldHtml(f, cfg)).join('')}</div></details>`
+    + `<details class="adv"><summary>Advanced: demo traffic defaults, network &amp; timing</summary><div class="form-grid">${CFG_ADVANCED.map(f => fieldHtml(f, cfg)).join('')}</div></details>`
     + `<div class="actions row params-foot"><span class="sub" id="cfgFootNote"></span><button class="btn primary" id="cfgContinue">Save and continue to Provision →</button></div>`;
   $('#cfgContinue').onclick = continueToProvision;
   renderParamsFoot();

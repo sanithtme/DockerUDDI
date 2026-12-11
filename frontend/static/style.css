@@ -340,6 +340,8 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
 /* ---------------------------------------------------------------- console */
 .console{position:fixed;left:0;right:288px;bottom:0;z-index:25;background:var(--ib-black);color:#D7DEE4;border-top:3px solid var(--ib-green);box-shadow:0 -8px 30px rgba(0,0,0,.2);display:flex;flex-direction:column;max-height:var(--console-h);transition:max-height .25s ease}
 .console.open{max-height:min(46vh,440px)}
+/* An open console must not hide the end of the page (the "Continue to step N" bar): make room for it. */
+body:has(.console.open) main{padding-bottom:calc(min(46vh,440px) + 40px)}
 .console-head{display:flex;align-items:center;gap:12px;height:41px;padding:0 16px;flex:none;cursor:pointer}
 .console-head .title{font-weight:600;color:#fff;font-size:13px;white-space:nowrap}
 .console-head .label{font-family:var(--mono);font-size:12px;color:#AEB8C1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
