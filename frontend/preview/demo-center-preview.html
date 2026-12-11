@@ -1784,8 +1784,20 @@ const CHECK_GROUPS = [
     ok: () => 'Devices, threat intelligence and traffic senders available from this controller' },
 ];
 const INFO_ONLY = new Set(['Licences and entitlements', 'VPN and customer gateway quotas']);
-const WHY_ATTN = { 'TIDE API access': 'Threat intelligence (TIDE) is not readable with this key, so Threat Defense scenarios that need TIDE domains are skipped.',
-  'Asset Insights API access': 'Device inventory is not readable with this key, so DNS and Threat Defense traffic are skipped; DHCP still runs.' };
+// What an amber traffic check means for the demo, worded from the probe's real reason (HTTP code or network error).
+const ATTN_API = {
+  'TIDE API access': { what: 'Threat intelligence (TIDE)', effect: 'Threat Defense scenarios that need TIDE domains (blocked-domain, suspicious-domain) are skipped', retry: 'The traffic run fetches TIDE again with a longer timeout and retries, so those scenarios may still run.' },
+  'Asset Insights API access': { what: 'Device inventory (Asset Insights)', effect: 'DNS and Threat Defense traffic are skipped; DHCP still runs', retry: 'The traffic run discovers devices again, so DNS and Threat Defense may still run.' } };
+function attnReason(c) {
+  const a = ATTN_API[c.name]; if (!a) return null;
+  const d = String(c.detail || ''), code = (d.match(/^HTTP (\d{3})/) || [])[1];
+  if (code === '403') return `${a.what}: access denied for this key (HTTP 403). The key's role or tenant does not allow this API, so ${a.effect}. Ask the tenant administrator for access.`;
+  if (code === '404') return `${a.what}: not available at this realm's portal (HTTP 404), so ${a.effect}. Check the realm in step 3.`;
+  if (Number(code) >= 500) return `${a.what}: the service did not answer (HTTP ${code}). ${a.retry}`;
+  if (/^not reachable/.test(d)) return `${a.what}: no answer within the check's time limit (${esc(d.replace(/^not reachable:\s*/, ''))}). Access may be fine. ${a.retry}`;
+  if (code) return `${a.what}: unexpected answer (HTTP ${code}). ${a.retry}`;
+  return `${a.what} could not be checked. ${a.retry}`;
+}
 function checkGroups(checks) {
   const byName = Object.fromEntries(checks.map(c => [c.name, c]));
   const known = new Set(CHECK_GROUPS.flatMap(g => g.names));
@@ -1795,7 +1807,7 @@ function checkGroups(checks) {
   return `<div class="cgroups">${groups.filter(g => g.cs.length).map(g => {
     const fail = g.cs.filter(c => cstate(c) === 'fail'), attn = g.cs.filter(c => cstate(c) === 'unverified' && !INFO_ONLY.has(c.name));
     const st = fail.length ? 'bad' : attn.length ? 'warn' : 'ok';
-    const line = fail.length ? `Blocked: ${fail.map(c => esc(c.name)).join(', ')}` : attn.length ? attn.map(c => esc(WHY_ATTN[c.name] || `${c.name}: ${String(c.detail || '').split('(')[0]}`)).join(' ') : g.ok(g.cs);
+    const line = fail.length ? `Blocked: ${fail.map(c => esc(c.name)).join(', ')}` : attn.length ? attn.map(c => attnReason(c) || esc(`${c.name}: ${String(c.detail || '').split('(')[0]}`)).join(' ') : g.ok(g.cs);
     const pill = st === 'bad' ? '<span class="pill bad">Fix needed</span>' : st === 'warn' ? '<span class="pill warn">Works, with a limit</span>' : '<span class="pill ok">Ready</span>';
     return `<div class="cgroup ${st}">${si(st === 'bad' ? 'bad' : st)}<div class="cg-body"><b>${g.title}</b><div class="det">${line}</div>${fail.length ? `<div class="grid g2" style="margin-top:10px">${fail.map(entCard).join('')}</div>` : ''}</div>${pill}</div>`;
   }).join('')}</div>`;
