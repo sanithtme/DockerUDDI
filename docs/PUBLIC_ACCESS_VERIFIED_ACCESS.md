@@ -102,5 +102,6 @@ To go back to localhost-only: remove `/etc/infoblox-demo/portal.env` and restart
 |---|---|
 | Who owns which workspace | `demo-workspace list` (`owner_email`) |
 | Hand a workspace to another SE | `demo-workspace clear-owner <workspace>`, then `demo-workspace issue-code <workspace>` and give the code to the new owner; their first open with it claims the workspace |
-| Administrators who may open every workspace | `INFOBLOX_DEMO_SSO_ADMINS` in `/etc/infoblox-demo/portal.env`, then restart the service |
+| Administrators who may open every workspace and get the administrator view (every readiness check, administrator-managed parameters) | `INFOBLOX_DEMO_SSO_ADMINS` in `/etc/infoblox-demo/portal.env`, then restart the service |
+| Administrator view without SSO (localhost/SSM mode) | `demo-workspace admin-code` prints a code once; enter it under **Administrator** at the bottom of the left rail. `demo-workspace admin-code --remove` turns it off. Not used when SSO is on. |
 | Logs | `journalctl -u infoblox-demo-portal` |

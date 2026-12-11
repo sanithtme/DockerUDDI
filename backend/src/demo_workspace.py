@@ -140,6 +140,55 @@ def has_code(name):
     return bool((_registry_data().get(sanitize(name)) or {}).get('code_hash'))
 
 
+# Administrator code (localhost/SSM mode): switches a browser session to the administrator view of the Demo Center.
+# One per controller, beside the registry, mode 0600; only its salted hash is stored. With Verified Access the
+# administrator list in portal.env (INFOBLOX_DEMO_SSO_ADMINS) is used instead.
+def admin_code_file():
+    return REGISTRY.parent/'admin-code.json'
+
+
+_admin_ok = {}   # sha256(code) -> stored hash it matched; avoids a PBKDF2 run on every polled request
+
+
+def issue_admin_code():
+    """Issue (or rotate) the controller's administrator code; returned once."""
+    code=secrets.token_urlsafe(18); salt=secrets.token_hex(16)
+    f=admin_code_file(); f.parent.mkdir(parents=True,exist_ok=True)
+    tmp=f.with_name(f.name+'.tmp')
+    tmp.write_text(json.dumps({'code_hash':_code_hash(code,salt),'code_salt':salt,
+                               'issued_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())})+'\n')
+    os.chmod(tmp,0o600); os.replace(tmp,f); _admin_ok.clear()
+    return code
+
+
+def remove_admin_code():
+    """Turn the administrator code off. Returns True when one existed."""
+    _admin_ok.clear()
+    try: admin_code_file().unlink(); return True
+    except FileNotFoundError: return False
+
+
+def _admin_record():
+    try: d=json.loads(admin_code_file().read_text())
+    except (OSError,ValueError): return {}
+    return d if isinstance(d,dict) and d.get('code_hash') and d.get('code_salt') else {}
+
+
+def has_admin_code():
+    return bool(_admin_record())
+
+
+def check_admin_code(code):
+    """True when ``code`` is the controller's administrator code (constant-time; a rotated code stops matching)."""
+    rec=_admin_record()
+    if not (code and rec): return False
+    key=hashlib.sha256(code.encode()).hexdigest()
+    if _admin_ok.get(key)==rec['code_hash']: return True
+    if hmac.compare_digest(_code_hash(code,rec['code_salt']),rec['code_hash']):
+        _admin_ok.clear(); _admin_ok[key]=rec['code_hash']; return True
+    return False
+
+
 OWNER_FIELDS=('owner_sub','owner_email','owner_since')
 
 

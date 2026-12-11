@@ -212,7 +212,7 @@
       verified_at: M.readiness ? Date.now() / 1000 - 120 : null, live: null,
       expiry: M.dep ? { status: 'active', expires_at: new Date(Date.now() + 9.5 * 86400000).toISOString().replace(/\.\d+Z$/, 'Z'), hours_left: 228, host_report: { status: 'active', generated_at: new Date().toISOString() } } : null, mapping: M.dep && M.dep.phase === 'ready' ? M.mapping : null, cleanup_enabled: false, pending_plan: M.authed ? M.plan : null, cleanup_pending: M.authed ? M.cleanup : null };
   }
-  const configView = () => ({ exists: M.configExists, values: { ...values }, fields, locked: !!M.dep, realms: REALMS, portal: PORTAL, realm_pinned: 'eu', locations: [], location_validated: false, admin_edit: false,
+  const configView = () => ({ exists: M.configExists, values: { ...values }, fields, locked: !!M.dep, realms: REALMS, portal: PORTAL, realm_pinned: 'eu', locations: [], location_validated: false, admin_edit: !!M.admin,
     locked_reason: M.dep ? `Deployment ${M.dep.deployment_id} is active. Footprint parameters are locked until it is cleaned up.` : '' });
 
   function run(action, body) {
@@ -281,9 +281,11 @@
       log: steps.filter(s => s.status !== 'pending').map(s => '$ ' + s.command), steps };
   }
 
-  async function route(method, path, body) {
+  async function route(method, path, body, headers) {
+    // Administrator view: the real portal checks the controller's administrator code; the preview accepts any code.
+    M.admin = M.portal && !!(headers || {})['X-Infoblox-Demo-Admin-Code'];
     if (path === '/api/health') return M.portal
-      ? { ok: true, mode: 'workspace-manager', product: 'Infoblox NIOS-XaaS Demo', realms: REALMS, install_steps: [
+      ? { ok: true, mode: 'workspace-manager', product: 'Infoblox NIOS-XaaS Demo', realms: REALMS, admin: M.admin, admin_login: 'code', install_steps: [
           { key: 'docker', label: 'Docker daemon accessible', command: 'docker info' }, { key: 'runtime', label: 'Isolated runtime directory ready', command: 'mkdir -m 700 <users-root>/<workspace>' },
           { key: 'image', label: 'Demo image current', command: 'docker build (only when missing or the source changed)' },
           { key: 'container', label: 'Isolated container started', command: 'docker run --network host --user <uid:gid> --cap-drop ALL --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e INFOBLOX_DEMO_REALM=<realm>' },
@@ -315,7 +317,7 @@
     let body = null; try { body = opt.body ? JSON.parse(opt.body) : null; } catch { body = null; }
     await new Promise(r => setTimeout(r, 120));
     try {
-      const data = await route(method, u.pathname, body);
+      const data = await route(method, u.pathname, body, opt.headers);
       return new Response(JSON.stringify(data), { status: method === 'POST' && /\/run\//.test(u.pathname) ? 202 : 200, headers: { 'Content-Type': 'application/json' } });
     } catch (e) {
       return new Response(JSON.stringify({ error: e.message }), { status: e.status || 500, headers: { 'Content-Type': 'application/json' } });

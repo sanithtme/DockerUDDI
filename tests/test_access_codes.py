@@ -105,7 +105,7 @@ class WorkspaceManager(Base):
         self.wa = importlib.import_module("workspace_web.app")
         self.wa._installs.clear()
         self.p2 = [mock.patch.object(self.wa, "_run_install", lambda job: job.update(done=True)),
-                   mock.patch.object(self.wa, "_proxy", lambda name, method, path, body=None, timeout=30: (200, {"ok": True, "name": name}))]
+                   mock.patch.object(self.wa, "_proxy", lambda name, method, path, body=None, timeout=30, admin=False: (200, {"ok": True, "name": name}))]
         for p in self.p2: p.start()
         self.srv = self.wa.ThreadingHTTPServer(("127.0.0.1", 0), self.wa.H)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()

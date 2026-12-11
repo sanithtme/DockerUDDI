@@ -26,6 +26,9 @@ RUNTIME_HEADER = 'X-Infoblox-Demo-Runtime'  # sent by the Workspace Manager: the
 RUNTIME_TOKEN_HEADER = 'X-Infoblox-Demo-Runtime-Token'  # Workspace Manager -> container secret
 CODE_HEADER = 'X-Infoblox-Demo-Code'        # browser -> Workspace Manager: the workspace's access code
 CODES_HEADER = 'X-Infoblox-Demo-Codes'      # browser -> Workspace Manager: JSON {workspace: code} for the list
+ADMIN_CODE_HEADER = 'X-Infoblox-Demo-Admin-Code'  # browser -> Workspace Manager: the administrator code (local mode)
+ADMIN_HEADER = 'X-Infoblox-Demo-Admin'      # Workspace Manager -> container: "1" for an administrator request; the
+                                            # container trusts it only together with its runtime token
 LOOPBACK = frozenset({'127.0.0.1', 'localhost', '::1'})
 
 

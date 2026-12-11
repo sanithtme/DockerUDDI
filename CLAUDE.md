@@ -303,3 +303,9 @@ Per-deployment DNS and DHCP mapping (2026-12-11):
 - **DHCP scope:** derived to contain the relay (`unified_demo.dhcp_scope`). The DHCP fields are admin-only.
 - **`demo map`:** writes `state/mapping.json`, shown in step 5. It runs automatically after READY, and `demo dns run` confirms the zone first.
 - **Step 2:** shows four grouped rows (`checkGroups` in `app.js`).
+Administrator view (2026-12-11):
+- **Who is an administrator:** decided per request by the Workspace Manager (`workspace_web.is_admin`).
+  - With SSO: `INFOBLOX_DEMO_SSO_ADMINS`.
+  - Otherwise: the administrator code from `demo-workspace admin-code` (hash in `admin-code.json` beside the registry). It is entered under "Administrator" in the rail and kept per browser tab.
+- **Forwarding:** the portal sends `X-Infoblox-Demo-Admin` to the container, which trusts it only with its runtime token. `INFOBLOX_DEMO_ADMIN_EDIT=1` still applies per container.
+- **SE view:** steps 2 and 3 hide administrator detail (the per-check list; Traffic & telemetry is under Advanced). The code is not a security boundary against Docker or root users.

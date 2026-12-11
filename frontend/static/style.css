@@ -93,6 +93,9 @@ p{margin:0}
 .navtext span{display:block;font-size:12px;color:#8F9AA3}
 .rail-foot{margin:22px 10px 0;padding:14px;border-radius:10px;background:#232A31;font-size:12px;color:#9AA4AD}
 .rail-foot b{color:#DDE3E8}
+.rail-foot .admin-link{display:block;width:max-content;margin-top:10px;color:#AEB8C1;text-decoration:underline}
+.rail-foot .admin-tag{display:flex;align-items:center;gap:6px;margin-top:10px;color:#F2B33D;font-weight:600}
+.rail-foot .admin-tag a{color:#DDE3E8}
 
 main{padding:28px 32px calc(var(--console-h) + 40px);min-width:0}
 .panel{display:none;max-width:1180px;margin:0 auto;animation:fade .2s ease}

@@ -13,8 +13,19 @@ def main():
     s.add_parser('list')
     q=s.add_parser('issue-code',help='issue or rotate a workspace access code (prints it once)'); q.add_argument('se_name')
     q=s.add_parser('clear-owner',help='remove the SSO owner of a workspace; the next user with its access code claims it'); q.add_argument('se_name')
+    q=s.add_parser('admin-code',help='issue or rotate the Demo Center administrator code for localhost/SSM mode (prints it once)')
+    q.add_argument('--remove',action='store_true',help='turn the administrator code off')
     a=p.parse_args()
     if a.cmd=='list': print(json.dumps(list_records(),indent=2)); return 0
+    if a.cmd=='admin-code':
+        import demo_workspace
+        if a.remove:
+            print('Administrator code removed.' if demo_workspace.remove_admin_code() else 'No administrator code was set.'); return 0
+        code=demo_workspace.issue_admin_code()
+        print(f'Administrator code (shown once; any earlier code stops working): {code}')
+        print('In the Demo Center, select "Administrator" at the bottom of the left rail and enter it. It shows every readiness')
+        print('check and lets you change administrator-managed parameters. It never opens another SE\'s workspace.')
+        return 0
     name=sanitize(a.se_name)
     if a.cmd=='clear-owner':
         import demo_workspace

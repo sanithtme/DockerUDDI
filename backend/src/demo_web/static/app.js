@@ -184,6 +184,13 @@ const codes = {
   get(ws) { return this.all()[ws] || ''; },
   set(ws, code) { const c = this.all(); if (code) c[ws] = code; else delete c[ws]; store.set('ib.codes', JSON.stringify(c)); },
 };
+// Administrator view (portal mode). With Infoblox SSO it follows the administrator list; otherwise the controller's
+// administrator code (demo-workspace admin-code), kept for this browser tab only and checked by the portal on every call.
+const adminCode = {
+  get() { try { return sessionStorage.getItem('ib.adminCode') || ''; } catch { return ''; } },
+  set(v) { try { v ? sessionStorage.setItem('ib.adminCode', v) : sessionStorage.removeItem('ib.adminCode'); } catch { /* storage unavailable */ } },
+};
+const isAdmin = () => !!(S.health?.admin || S.cfg?.admin_edit);
 async function api(path, { method = 'GET', body, code } = {}) {
   // X-Infoblox-Demo: required by both servers on POST; a foreign page cannot send it without a CORS preflight.
   const headers = { 'Content-Type': 'application/json', 'X-Infoblox-Demo': '1' };
@@ -191,6 +198,7 @@ async function api(path, { method = 'GET', body, code } = {}) {
   if (m) headers['X-Infoblox-Demo-Code'] = codes.get(decodeURIComponent(m[1]));
   else if (path === '/api/workspaces') headers['X-Infoblox-Demo-Codes'] = JSON.stringify(codes.all());
   if (code) headers['X-Infoblox-Demo-Code'] = code;
+  if (adminCode.get()) headers['X-Infoblox-Demo-Admin-Code'] = adminCode.get();
   const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' });
   let j = {};
   try { j = await r.json(); } catch { /* non-JSON */ }
@@ -516,11 +524,11 @@ function renderAccess(x) {
     const okc = a => a.filter(c => cstate(c) === 'pass').length;
     const t = new Date((r.checked_at || 0) * 1000);
     // SEs see the four rows only; the per-check list (IDs, HTTP codes, IAM actions) is for the administrator.
-    const admin = !!S.cfg?.admin_edit;
+    const admin = isAdmin();
     setHTML(sum, checkGroups(checks) + `<p class="small faint" style="margin:8px 0 0">Checked ${esc(t.toLocaleTimeString())}${admin ? ` · ${okc(checks)} of ${checks.length} checks passed` : ''}. Only a failed check blocks deployment.</p>`);
     $('#allChecksSum').textContent = `Show all ${checks.length} checks (administrator)`;
   }
-  $('#allChecks').classList.toggle('hidden', !r || !S.cfg?.admin_edit);
+  $('#allChecks').classList.toggle('hidden', !r || !isAdmin());
   if (!r) { pill.className = 'pill'; pill.textContent = 'Not checked'; setHTML($('#entGrid'), Object.entries(ENT_META).map(([n, m]) => entCard({ name: n, state: 'pending', detail: m.desc, scope: /^(Asset Insights|TIDE|DNS API|DHCP|Traffic helpers|Traffic path)/.test(n) ? 'traffic' : 'deployment' })).join('')); }
   else {
     pill.className = `pill ${r.deployment_ready ? 'ok' : 'bad'}`;
@@ -1428,6 +1436,35 @@ function bindStatic() {
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#modal').classList.contains('open')) $('#mCancel').click(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(100); });
 }
+function renderRailFoot() {
+  if (S.mode !== 'portal') return;
+  const h = S.health || {};
+  const who = h.auth === 'verified-access'
+    ? `Signed in as <b>${esc(h.user || 'unknown')}</b> through Infoblox SSO (AWS Verified Access). You see only your own workspaces.`
+    : 'Workspace manager mode. Each SE workspace is an isolated container, reached only through <b>localhost</b>.';
+  const adm = h.admin
+    ? `<div class="admin-tag">${ico('key', 13)}<span>Administrator view${h.admin_login === 'code' ? ' · <a href="#" id="adminOut">Leave</a>' : ''}</span></div>`
+    : h.admin_login === 'code' ? '<a href="#" id="adminIn" class="admin-link">Administrator</a>' : '';
+  $('#railFoot').innerHTML = who + adm;
+  $('#adminIn')?.addEventListener('click', e => { e.preventDefault(); adminSignIn(); });
+  $('#adminOut')?.addEventListener('click', e => { e.preventDefault(); adminCode.set(null); adminChanged().then(() => toast('Administrator view off.')); });
+}
+async function adminChanged() {
+  try { S.health = await api('/api/health'); } catch { /* keep the last health */ }
+  renderRailFoot(); await loadConfig(); render();
+}
+async function adminSignIn() {
+  const ok = await modal({ title: 'Administrator view', icon: 'key', ok: 'Switch to administrator view',
+    body: '<p>For the controller administrator. Shows every readiness check and lets you change administrator-managed parameters (AWS, VPN and DHCP). It does not open other SEs\' workspaces.</p>'
+      + '<label class="field"><span>Administrator code</span><input type="password" id="adminCodeIn" autocomplete="off" spellcheck="false"></label>'
+      + '<p class="small faint">Issued on the controller with <code>demo-workspace admin-code</code>. Kept for this browser tab only.</p>' });
+  const v = ($('#adminCodeIn')?.value || '').trim();
+  if (!ok || !v) return;
+  adminCode.set(v);
+  await adminChanged();
+  if (S.health?.admin) toast('Administrator view on for this browser tab.');
+  else { adminCode.set(null); renderRailFoot(); toast('Administrator code not accepted.', 'bad'); }
+}
 async function boot() {
   hydrateIcons(); buildRail(); bindStatic(); buildTraffic();
   try { S.health = await api('/api/health'); }
@@ -1437,9 +1474,8 @@ async function boot() {
     await loadWorkspaces();
     const saved = store.get('ib.ws');
     if (saved && S.workspaces.some(w => w.workspace === saved)) S.ws = saved;
-    $('#railFoot').innerHTML = S.health.auth === 'verified-access'
-      ? `Signed in as <b>${esc(S.health.user || 'unknown')}</b> through Infoblox SSO (AWS Verified Access). You see only your own workspaces.`
-      : 'Workspace manager mode. Each SE workspace is an isolated container, reached only through <b>localhost</b>.';
+    if (adminCode.get() && !S.health.admin) adminCode.set(null);   // rotated or removed since this tab stored it
+    renderRailFoot();
   }
   await refresh();
   await loadConfig();

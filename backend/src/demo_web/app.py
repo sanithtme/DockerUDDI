@@ -474,9 +474,13 @@ def _realm_of(cfg):
     inf=cfg.get("infoblox") or {}
     return inf.get("realm") or realm_for_url(inf.get("base_url") or REALMS["us"])
 
+_request=threading.local()   # per-request facts set by the handler (ThreadingHTTPServer: one thread per request)
+
 def _admin_edit():
-    """AWS-side parameters belong to the controller administrator; the GUI may change them only when enabled."""
-    return os.environ.get("INFOBLOX_DEMO_ADMIN_EDIT")=="1"
+    """Administrator view and administrator-managed parameters. On for the whole container with
+    INFOBLOX_DEMO_ADMIN_EDIT=1, or for one request the Workspace Manager marks as an administrator's (SSO admin list or
+    administrator code). That mark is trusted only on a request that also carries this container's runtime token."""
+    return os.environ.get("INFOBLOX_DEMO_ADMIN_EDIT")=="1" or bool(getattr(_request,"admin",False))
 
 def _footprint_state():
     """Newest deployment that still owns cloud resources (anything not fully cleaned): footprint stays locked."""
@@ -771,12 +775,15 @@ class H(BaseHTTPRequestHandler):
         n=int(self.headers.get("Content-Length","0") or 0); return json.loads(self.rfile.read(n) or b"{}")
     def _refused(self,method):
         """Send an error and return True when the request fails the shared CSRF/Host guard, or names another runtime."""
+        _request.admin=False
         why=web_guard.rejection(self.headers,method)
         if why: self._json({"error":why},403); return True
         if RUNTIME_TOKEN and urlparse(self.path).path.startswith("/api/"):
             import hmac
             if not hmac.compare_digest(self.headers.get(web_guard.RUNTIME_TOKEN_HEADER,""),RUNTIME_TOKEN):
                 self._json({"error":"This workspace is managed by the Workspace Manager: open it there with its access code"},401); return True
+            # Token proven: the request came through the Workspace Manager, which sets this header itself.
+            _request.admin=self.headers.get(web_guard.ADMIN_HEADER)=="1"
         want=self.headers.get(web_guard.RUNTIME_HEADER)
         if want and want!=RUNTIME_ID:
             # Workspace Manager reached the wrong container (for example, a port collision): never act on it.

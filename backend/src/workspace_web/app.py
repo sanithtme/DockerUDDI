@@ -41,6 +41,14 @@ def may_open(name, who, code):
         dw.set_owner(name,who['sub'],who.get('email','')); return True
     return False
 
+def is_admin(who, admin_code):
+    """Administrator view for this request. With Verified Access: the signed-in email is in INFOBLOX_DEMO_SSO_ADMINS
+    (signed by AWS; a code is never accepted instead). Without it: the controller's administrator code, issued with
+    `demo-workspace admin-code`. That is only as strong as keeping the code private, and it unlocks the administrator
+    view and administrator-managed parameters only, never another SE's workspace."""
+    if AUTH: return bool(who and who.get('admin'))
+    return dw.check_admin_code(admin_code)
+
 def listed(row, who, codes):
     if who is None: return dw.check_code(row['workspace'],codes.get(row['workspace']))
     if who.get('admin') or row.get('owner_sub')==who['sub']: return True
@@ -166,10 +174,12 @@ RUN_RE=re.compile(r'^/run/[a-z]+$')
 def _target(name):
     r=get_record(name); return r, f"http://127.0.0.1:{r['port']}"
 
-def _proxy(name, method, path, body=None, timeout=30):
+def _proxy(name, method, path, body=None, timeout=30, admin=False):
     r,base=_target(name)
     if container_status(r)!='running': raise RuntimeError(f"Workspace {name} is not running")
-    q=requests.request(method,base+path,json=body,headers=dw.runtime_headers(r),timeout=timeout)
+    # Headers are built here, never copied from the browser: only the portal can mark a request as administrator.
+    headers={**dw.runtime_headers(r),**({web_guard.ADMIN_HEADER:'1'} if admin else {})}
+    q=requests.request(method,base+path,json=body,headers=headers,timeout=timeout)
     try: payload=q.json()
     except Exception: payload={'error':q.text[:1000]}
     return q.status_code,payload
@@ -186,16 +196,18 @@ class H(BaseHTTPRequestHandler):
     def _refused(self,method):
         why=web_guard.rejection(self.headers,method)
         if why: self._json({'error':why},403); return True
-        self.who=None
+        self.who=None; self.admin=False
         if AUTH:
             # Every request, static files included, needs a Verified Access identity signed by our instance.
             try: self.who=demo_sso.verify(self.headers.get(demo_sso.HEADER),AUTH)
             except demo_sso.Denied as e: self._json({'error':str(e),'sign_in':True},401); return True
+        self.admin=is_admin(self.who,self.headers.get(web_guard.ADMIN_CODE_HEADER))
         return False
     def do_GET(self):
         p=urlparse(self.path).path
         if self._refused('GET'): return
-        if p=='/api/health': return self._json({'ok':True,'product':PRODUCT,'mode':'workspace-manager','bind':'verified-access' if AUTH else 'localhost','auth':'verified-access' if AUTH else 'access-code','user':(self.who or {}).get('email'),'realms':REALM_CHOICES,'install_steps':[{'key':k,'label':l,'command':c} for k,l,c in INSTALL_STEPS]})
+        if p=='/api/health': return self._json({'ok':True,'product':PRODUCT,'mode':'workspace-manager','bind':'verified-access' if AUTH else 'localhost','auth':'verified-access' if AUTH else 'access-code','user':(self.who or {}).get('email'),
+                                                 'admin':self.admin,'admin_login':'sso' if AUTH else ('code' if dw.has_admin_code() else None),'realms':REALM_CHOICES,'install_steps':[{'key':k,'label':l,'command':c} for k,l,c in INSTALL_STEPS]})
         if p=='/api/workspaces':
             # Only the signed-in user's workspaces (SSO), or those whose access codes this browser holds: SEs do not see each other's demos.
             codes=_codes(self.headers)
@@ -208,7 +220,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json({'error':f'Access code required for workspace {name}' if self.who is None else f'Workspace {name} belongs to another user, or needs its access code'},401 if self.who is None else 403)
             if tail=='/install': return self._json(_install_view(_installs.get(name)) or {'error':'No installer run for this workspace in this portal session'},200 if name in _installs else 404)
             if tail not in PROXY_GET: return self._json({'error':'Unsupported workspace resource'},404)
-            try: code,data=_proxy(name,'GET','/api'+tail); return self._json(data,code)
+            try: code,data=_proxy(name,'GET','/api'+tail,admin=self.admin); return self._json(data,code)
             except Exception as e: return self._json({'error':str(e)},503)
         if p=='/': p='/index.html'
         f=(STATIC/p.lstrip('/')).resolve()
@@ -255,7 +267,7 @@ class H(BaseHTTPRequestHandler):
             if tail not in PROXY_POST and not RUN_RE.match(tail): return self._json({'error':'Unsupported workspace action'},404)
             try:
                 long_call=tail in ('/readiness','/run/deploy')
-                code,data=_proxy(name,'POST','/api'+tail,body,timeout=120 if long_call else 30); return self._json(data,code)
+                code,data=_proxy(name,'POST','/api'+tail,body,timeout=120 if long_call else 30,admin=self.admin); return self._json(data,code)
             except Exception as e: return self._json({'error':str(e)},503)
         return self._json({'error':'Not found'},404)
     def log_message(self,*_): pass

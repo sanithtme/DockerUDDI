@@ -134,6 +134,22 @@ New in 1.3.0:
 - **Deploy checks it before creating anything.** Previously a full gateway (`VpnConnectionLimitExceeded`) failed after the NIOS-XaaS service had been created. Now a real deploy stops first with "This run made no changes". A dry run only warns and still saves the plan. A resume does not count the deployment's own VPNs.
 - **Tests:** 489 offline. Not run against live AWS.
 
+## Administrator view, and simpler steps 2 and 3 for SEs
+
+- **SEs see less.**
+  - Step 2 shows only its four summary rows. A failing check still shows its card inside its row.
+  - The per-check list ("Show all N checks") and the passed count are for administrators only.
+  - Step 3's "Traffic & telemetry" card (default device identity, TIDE domains to fetch, maximum devices) moved under **Advanced**. The defaults are unchanged: EDNS, 100, 500.
+- **Step 2 warnings give the real reason.** The TIDE and Asset Insights rows are worded from the probe's result: HTTP 403 (access denied for this key), 404 (not at this realm's portal), 5xx or a timeout (access may be fine; the traffic run retries).
+- **Administrator view.** The Workspace Manager decides for each request who is an administrator:
+  - **With Infoblox SSO (Verified Access):** the signed-in email is in `INFOBLOX_DEMO_SSO_ADMINS`. A code is never accepted instead.
+  - **Localhost/SSM mode:** the controller's administrator code, issued with `demo-workspace admin-code` (shown once; `--remove` turns it off). Only its salted hash is stored, in `admin-code.json` beside the workspace registry (mode 0600). In the GUI, select **Administrator** at the bottom of the left rail and enter it. It is kept for that browser tab only.
+  - The administrator view shows every readiness check and allows changes to administrator-managed parameters (AWS, VPN and DHCP overrides). It never opens another SE's workspace in local mode.
+  - The portal forwards the decision to the workspace container as `X-Infoblox-Demo-Admin`. The container trusts it only on a request that also carries its runtime token, so a browser cannot set it. `INFOBLOX_DEMO_ADMIN_EDIT=1` still turns the administrator view on for a whole container, for example for `demo web` without the portal.
+  - Limits: the administrator code is only as strong as keeping it private. Anyone with Docker or root access on the controller can still read every workspace.
+- **Live console:** when it is open, the page gets room at the bottom, so the "Continue to step N" bar is not hidden behind it.
+- **Tests:** 544 offline, including `tests/test_admin_view.py`. Not validated against a live Verified Access instance.
+
 ## DNS zone and DHCP scope mapped per deployment, and a shorter step 2
 
 - **Each deployment gets its own DNS zone.** It is named `<short id>.<configured zone>`, for example `3b1f8e.demo.internal`, and served only by that deployment's NIOS-XaaS DNS host.
