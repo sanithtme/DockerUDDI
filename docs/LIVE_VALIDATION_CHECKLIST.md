@@ -36,7 +36,7 @@ For whoever validates a controller before SEs use it. Everything below was teste
 | T0 | Controller-container mode (default) | Deploy launches no EC2 instance; `demo status` shows "Traffic: this runtime"; DNS (EDNS), TD and DHCP traffic reach the service IP from the controller. |
 | T1 | Normal DNS | Queries only configured normal names and demo zone records; none of the TIDE domains. |
 | T2 | Threat Defense scenarios | blocked-domain and suspicious-domain hits appear in Security Activity; suspicious only if the snapshot has suspicious-class domains. |
-| T3 | DHCP synthetic | DORA counts D1 O1 R1 A1 per client; leases visible with "Read leases back"; relay address valid for the scope. |
+| T3 | DHCP synthetic | The DHCP tab first creates the IP space (named after the deployment ID), subnet and range on the deployment's DHCP host; the DHCP demo scope contains the relay address (the run refuses otherwise); DORA counts D1 O1 R1 A1 per client; leases visible with "Read leases back". |
 | T4 | Two runtimes sending DHCP | The second waits for the host-wide lock instead of failing on UDP 67. |
 
 ## Verified Access publication (only if published; see docs/PUBLIC_ACCESS_VERIFIED_ACCESS.md)

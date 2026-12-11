@@ -20,7 +20,7 @@ from demo_core.models import Asset
 from generators.dhcp import OPERATIONS, DRADHCPProvider, NativeDHCPProvider, build_dhcp_provider, default_mac_prefix, run_dhcp_operation, synthetic_mac
 from generators.dns import DNSTrafficGenerator, RunSummary, edns_options_for, expand_ip_streams
 from generators.domains import StaticDomainSelector, parse_domain_entries
-from ddi_zones import DdiApiError, IpamManager, ZoneManager
+from ddi_zones import DdiApiError, IpamManager, ZoneManager, relay_scope_problem
 from generators.threat_defense import ThreatDefenseGenerator
 from generators.tide import TideClient, save_snapshot
 from orchestrator import DemoOptions, DemoOrchestrator
@@ -388,6 +388,31 @@ def _synthetic_mac(prefix: str, index: int) -> str:
     return synthetic_mac(prefix, index)   # shared with the full demo (generators.dhcp)
 
 
+def _ensure_dhcp_network(cfg: Config, dry_run: bool) -> None:
+    """Create or confirm this deployment's IP space, subnet and range, assigned to its DHCP host, before any DHCP
+    packet is sent (idempotent; the same as the full demo's 'DHCP network' stage). Refuses when the relay address
+    is outside the scope, because the server would not answer."""
+    problem = relay_scope_problem(cfg)
+    if problem:
+        raise ConfigError("DHCP not sent: " + problem)
+    if not cfg.ipam.enabled:
+        print("DHCP network: IPAM is not configured for this deployment; sending without creating it.", flush=True)
+        return
+    mgr = IpamManager(cfg)
+    res = mgr.apply(dry_run=dry_run)
+    made = res.space_created or res.subnets_created or res.ranges_created
+    verb = "would create" if dry_run else "created"
+    print(f"DHCP network: IP space {res.space!r} {verb if res.space_created else 'present'}; "
+          f"subnets {verb} {len(res.subnets_created)}, present {len(res.subnets_existing)}; "
+          f"ranges {verb} {len(res.ranges_created)}, present {len(res.ranges_existing)}; "
+          f"served by {mgr.dhcp_host}", flush=True)
+    for n in res.notes:
+        print(f"  note: {n}", flush=True)
+    if made and not dry_run and cfg.ipam.wait_seconds:
+        print(f"Waiting {cfg.ipam.wait_seconds:.0f}s for the new DHCP configuration to reach the server…", flush=True)
+        time.sleep(cfg.ipam.wait_seconds)
+
+
 def cmd_dhcp_synthetic(cfg: Config, args: argparse.Namespace) -> int:
     """Run DHCP with generated identities, completely independent of Asset Insights."""
     if not cfg.dhcp.server:
@@ -399,6 +424,8 @@ def cmd_dhcp_synthetic(cfg: Config, args: argparse.Namespace) -> int:
         raise ConfigError("--count must be between 1 and 1000")
     if args.start < 1:
         raise ConfigError("--start must be >= 1")
+    if not args.no_ensure_network:
+        _ensure_dhcp_network(cfg, args.dry_run)
 
     clients = []
     for i in range(args.start, args.start + args.count):
@@ -791,6 +818,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--operation", dest="dhcp_operation", choices=["discover", "request"], default="request",
                    help="discover only, or full DORA request (default request)")
     p.add_argument("--state-dir", default="state/dhcp-synthetic", help="synthetic client state directory")
+    p.add_argument("--no-ensure-network", action="store_true",
+                   help="do not create/confirm the deployment's IP space, subnet and range first")
     p.add_argument("--dry-run", action="store_true", help="show clients/packets but send nothing")
     p.set_defaults(func=cmd_dhcp_synthetic)
 

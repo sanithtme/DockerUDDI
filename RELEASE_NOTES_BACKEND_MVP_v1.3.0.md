@@ -134,6 +134,23 @@ New in 1.3.0:
 - **Deploy checks it before creating anything.** Previously a full gateway (`VpnConnectionLimitExceeded`) failed after the NIOS-XaaS service had been created. Now a real deploy stops first with "This run made no changes". A dry run only warns and still saves the plan. A resume does not count the deployment's own VPNs.
 - **Tests:** 489 offline. Not run against live AWS.
 
+## Guided step order, live traffic progress, and DHCP that sets up its own network
+
+- **Each step opens only after the one before it succeeded.**
+  - Locked steps are greyed out in the rail and say what opens them.
+  - Steps 1, 2, 4 and 5 end with a "Continue to step N" bar.
+  - A workspace with an existing deployment keeps steps 3 to 5 open once the key is validated, even if a check that only matters for a new deployment fails (for example a full shared VGW), so it can still be resumed.
+  - A stopped deployment shows Resume in step 4, and step 6 stays locked until it is DEMO READY.
+- **Full demo tab.** The Generate demo traffic button is at the top of the card. While it runs, each stage shows Running, Done, Warning, Skipped or Failed, with a progress bar and the current stage name. When it ends, a banner summarises DNS, Threat Defense and DHCP. Stages come from the run's own output (`== N. stage` and its result line), returned as `job.stages` by the workspace API (`demo_web.app.traffic_stages`).
+- **DNS, Threat Defense and DHCP tabs** show a progress card while their run is going (time left for DNS and Threat Defense, from the chosen duration), then a completed or stopped banner with the figures.
+- **Device identity** (how a query is attributed to a device: EDNS tag, device IP or controller) moved under "Advanced" in the DNS and Threat Defense tabs. The deployment's configured default (EDNS) applies unless changed.
+- **The DHCP tab now creates the DHCP network first.** `demo dhcp synthetic` creates or confirms this deployment's IP space, subnet and range, assigned to its NIOS-XaaS DHCP host, and waits for the configuration to reach the server. This is idempotent and matches the full demo's "DHCP network" stage. Previously the tab sent DORA without any network, so the server never answered. Use `--no-ensure-network` to skip the setup.
+- **A relay address outside the scope is refused before sending.** The DHCP server answers only for a subnet that contains the relay address (giaddr). If none of the demo subnets contains it, the DHCP tab and the full demo's DHCP stage now stop with the reason instead of reporting five "no replies".
+  - With the default scope `10.40.0.0/24` and the controller as relay (`10.10.1.123`), this check fails.
+  - Fix it in step 3 by setting the DHCP demo scope to a subnet that contains the relay. Its range must avoid addresses in use.
+- **IP space name:** `demo-<deployment id>` produced `demo-demo-…` because deployment IDs already start with `demo-`. The IP space is now named exactly after the deployment ID. An IP space already created under the old name is not renamed or removed.
+- **Tests:** offline, including `tests/test_traffic_stages.py`, `tests/test_ip_space_name.py`, and the new DHCP network cases in `tests/test_ipam.py`. Not tested live: DORA against NIOS-XaaS with a scope that contains the relay (checklist T3).
+
 ## One command for demo traffic, and a simpler Demo Center
 
 - **`demo traffic` is the one command.** It runs these stages in order: deployment readiness, Asset Insights discovery, TIDE (fetched when no snapshot exists), asset correlation, demo zone and DHCP network, DNS, Threat Defense, synthetic DHCP, then the verification checklist and summary. `demo discover` and `demo prepare` stay for troubleshooting.

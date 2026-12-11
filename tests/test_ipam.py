@@ -318,3 +318,48 @@ class AutoResolveDhcpHost(IpamCase):
         mgr.apply()
         subnet = next(iter(self.state.subnets.values()))
         self.assertEqual(subnet["dhcp_host"], "dhcp/host/4569789")
+
+
+class DhcpNetworkFirst(IpamCase):
+    """The DHCP tab (demo dhcp synthetic) creates or confirms the deployment's DHCP network before sending,
+    and refuses when the relay address (giaddr) is outside the scope, because the server would not answer."""
+
+    def dcfg(self, relay, **over):
+        return make_cfg(self.tmp, ipam=ipam_cfg(self.url, enabled=True, **over),
+                        dhcp={"server": "10.20.8.3", "dra": {"relay_agent_ip": relay}})
+
+    def test_relay_scope_problem(self):
+        from ddi_zones import relay_scope_problem
+        self.assertIsNone(relay_scope_problem(self.dcfg("172.31.40.5")))
+        msg = relay_scope_problem(self.dcfg("10.10.1.123"))
+        self.assertIn("10.10.1.123 is outside the DHCP demo scope 172.31.32.0/20", msg)
+        self.assertIsNone(relay_scope_problem(make_cfg(self.tmp, dhcp={"dra": {"relay_agent_ip": "10.10.1.123"}})))
+
+    def test_out_of_scope_is_refused_before_any_api_call(self):
+        from demo_cli.main import _ensure_dhcp_network
+        with self.assertRaises(ConfigError) as ctx:
+            _ensure_dhcp_network(self.dcfg("10.10.1.123"), dry_run=False)
+        self.assertIn("DHCP not sent", str(ctx.exception))
+        self.assertEqual(self.state.log, [])
+
+    def test_creates_space_subnet_and_range_then_is_idempotent(self):
+        from demo_cli.main import _ensure_dhcp_network
+        cfg = self.dcfg("172.31.40.5")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            _ensure_dhcp_network(cfg, dry_run=False)
+        self.assertIn(f"served by {HOST}", out.getvalue())
+        posts = [p for m, p in self.writes() if m == "POST"]
+        self.assertEqual([p.rsplit("/", 1)[-1] for p in posts], ["ip_space", "subnet", "range"])
+        n = len(self.writes())
+        with redirect_stdout(io.StringIO()):
+            _ensure_dhcp_network(cfg, dry_run=False)
+        self.assertEqual(len(self.writes()), n)
+
+    def test_dry_run_writes_nothing(self):
+        from demo_cli.main import _ensure_dhcp_network
+        out = io.StringIO()
+        with redirect_stdout(out):
+            _ensure_dhcp_network(self.dcfg("172.31.40.5"), dry_run=True)
+        self.assertIn("would create", out.getvalue())
+        self.assertEqual(self.writes(), [])

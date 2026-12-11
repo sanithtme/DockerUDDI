@@ -84,6 +84,7 @@
           <div class="ex"><div class="ex-ico" data-ico="key"></div><div><b>No baked secrets</b><span>No API keys in the image, Git or config. The key is entered in step 2 and held in memory only.</span></div></div>
         </div>
       </div>
+      <div class="nextbar" data-next-for="install"></div>
     </section>
 
     <!-- ============================================================ 2 ACCESS -->
@@ -121,6 +122,7 @@
           <div class="ex"><div class="ex-ico" data-ico="sync"></div><div><b>State reconciliation</b><span>A saved deployment is checked against AWS and Infoblox before it is resumed or shown as active.</span></div></div>
         </div>
       </div>
+      <div class="nextbar" data-next-for="access"></div>
     </section>
 
     <!-- ============================================================ 3 PARAMS -->
@@ -173,6 +175,7 @@
           <div class="timeline" id="provTimeline"></div>
         </div>
       </div>
+      <div class="nextbar" data-next-for="provision"></div>
     </section>
 
     <!-- ============================================================ 5 STATUS -->
@@ -201,6 +204,7 @@
           <button class="btn danger" id="cleanupBtn">Clean up…</button>
         </div>
       </div>
+      <div class="nextbar" data-next-for="status"></div>
     </section>
 
     <!-- ============================================================ 6 DISCOVERY -->
@@ -253,23 +257,24 @@
       </div>
       </details>
       <div class="tabs" role="tablist" style="margin-top:16px">
-        <button class="tab on" data-tab="full"><span data-ico="play"></span>Generate demo traffic</button>
+        <button class="tab on" data-tab="full"><span data-ico="play"></span>Full demo</button>
         <button class="tab" data-tab="dns"><span data-ico="globe"></span>DNS queries</button>
         <button class="tab" data-tab="td"><span data-ico="shield"></span>Threat Defense</button>
         <button class="tab" data-tab="dhcp"><span data-ico="plug"></span>DHCP</button>
       </div>
 
       <div class="tabpane" id="tab-dns">
+        <div class="modrun" id="dnsLive"></div>
         <div class="split">
           <div class="card stack">
             <div><div class="field"><span>Traffic profile</span></div><div class="seg" id="dnsProfile"><button class="on" data-v="normal">Normal</button><button data-v="security-demo">Security demo</button></div><p class="small faint" style="margin-top:6px" id="dnsProfileHelp"></p></div>
-            <div><div class="field"><span>Device identity</span></div><div class="seg" id="dnsMode"></div><p class="small faint" style="margin-top:6px" id="dnsModeHelp"></p></div>
-            <div><div class="field"><span>Query types</span></div><div class="chips" id="dnsTypes"></div></div>
+                        <div><div class="field"><span>Query types</span></div><div class="chips" id="dnsTypes"></div></div>
             <label class="field"><span>Devices (Asset Insights)</span><div class="range"><input type="range" id="dnsLimit" min="1" max="100" value="10"><output id="dnsLimitO">10</output></div></label>
             <label class="field"><span>Duration (seconds)</span><div class="range"><input type="range" id="dnsDur" min="5" max="300" step="5" value="30"><output id="dnsDurO">30</output></div></label>
             <label class="field"><span>Rate per device (queries/sec)</span><div class="range"><input type="range" id="dnsRate" min="0.5" max="5" step="0.5" value="1"><output id="dnsRateO">1</output></div></label>
             <label class="field"><span>Custom domains <small class="faint">(optional, one per line)</small></span><textarea id="dnsDomains" placeholder="www.example.com&#10;api.example.com"></textarea></label>
             <label class="switch"><input type="checkbox" id="dnsDry"><span class="track"></span>Dry run: plan only, send nothing</label>
+            <details class="adv"><summary>Advanced: how queries are attributed to devices</summary><div style="margin-top:10px"><div class="field"><span>Device identity</span></div><div class="seg" id="dnsMode"></div><p class="small faint" style="margin-top:6px" id="dnsModeHelp"></p></div></details>
           </div>
           <div class="stack">
             <div class="estimate" id="dnsEst"></div>
@@ -290,14 +295,15 @@
       </div>
 
       <div class="tabpane" id="tab-td">
+        <div class="modrun" id="tdLive"></div>
         <div class="card"><div class="card-head"><div><h3>Scenario</h3><div class="sub">Threat domains come from the TIDE snapshot (fetched automatically) or approved config entries.</div></div></div><div class="scen" id="tdScen"></div></div>
         <div class="split" style="margin-top:16px">
           <div class="card stack">
             <label class="field"><span>Devices</span><div class="range"><input type="range" id="tdLimit" min="1" max="100" value="5"><output id="tdLimitO">5</output></div></label>
             <label class="field"><span>Duration (seconds)</span><div class="range"><input type="range" id="tdDur" min="5" max="300" step="5" value="30"><output id="tdDurO">30</output></div></label>
             <label class="field"><span>Base rate per device (queries/sec)</span><div class="range"><input type="range" id="tdRate" min="0.5" max="5" step="0.5" value="1"><output id="tdRateO">1</output></div></label>
-            <div><div class="field"><span>Device identity</span></div><div class="seg" id="tdMode"></div><p class="small faint" style="margin-top:6px" id="tdModeHelp"></p></div>
             <label class="switch"><input type="checkbox" id="tdDry"><span class="track"></span>Dry run: plan only, send nothing</label>
+            <details class="adv"><summary>Advanced: how queries are attributed to devices</summary><div style="margin-top:10px"><div class="field"><span>Device identity</span></div><div class="seg" id="tdMode"></div><p class="small faint" style="margin-top:6px" id="tdModeHelp"></p></div></details>
           </div>
           <div class="stack">
             <div class="estimate" id="tdEst"></div>
@@ -311,6 +317,7 @@
       </div>
 
       <div class="tabpane" id="tab-dhcp">
+        <div class="modrun" id="dhcpLive"></div>
         <div class="split">
           <div class="card stack">
             <label class="field"><span>Synthetic DHCP clients</span><div class="range"><input type="range" id="dhcpCount" min="1" max="100" value="5"><output id="dhcpCountO">5</output></div></label>
@@ -329,7 +336,7 @@
             </div>
             <div class="explain"><h4>Isolation</h4><div class="stack" style="gap:10px">
               <div class="ex"><div class="ex-ico" data-ico="users"></div><div><b>Synthetic identities</b><span>Generated hostnames and locally administered MACs from a per-workspace prefix. Asset Insights inventory is never touched.</span></div></div>
-              <div class="ex"><div class="ex-ico" data-ico="eye"></div><div><b>Verify leases</b><span>Leases appear in the Infoblox Portal under this deployment's own IP space (<code>demo-&lt;deployment id&gt;</code>), created in step 7.</span></div></div>
+              <div class="ex"><div class="ex-ico" data-ico="eye"></div><div><b>Verify leases</b><span>Each DHCP run first creates (or confirms) this deployment's own IP space, named after the deployment ID, with the demo subnet and range assigned to its NIOS-XaaS DHCP server. Leases appear there in the Infoblox Portal.</span></div></div>
             </div></div>
           </div>
         </div>
@@ -338,25 +345,23 @@
       </div>
 
       <div class="tabpane on" id="tab-full">
-        <div class="split">
-          <div class="card stack">
-            <h3>Generate demo traffic</h3>
-            <p class="muted small">One action, the same as <code>demo traffic</code>: it discovers devices, then runs every module. DNS and Threat Defense are skipped when no eligible devices are found; synthetic DHCP always runs.</p>
-            <ul class="steps" id="fullSteps"></ul>
+        <div class="card">
+          <div class="card-head"><div><h3>Full demo: every module in one click</h3><div class="sub">The quickest way to fill the customer's portal. It collects the devices, then sends DNS, Threat Defense and DHCP traffic in turn and reports each one. Use the other tabs only to run a single module with your own settings.</div></div><span class="pill" id="fullResultPill">Not run yet</span></div>
+          <div class="runbar">
+            <button class="btn primary lg" id="fullRun">Generate demo traffic</button>
+            <label class="switch"><input type="checkbox" id="fullDry"><span class="track"></span>Dry run: plan only, send nothing</label>
             <label class="switch"><input type="checkbox" id="fullSkipDhcp"><span class="track"></span>Skip DHCP</label>
-            <label class="switch"><input type="checkbox" id="fullDry"><span class="track"></span>Dry run: plan only</label>
-            <button class="btn primary lg" id="fullRun">Run full demo</button>
           </div>
-          <div class="explain"><h4>Presenter tips</h4><div class="stack" style="gap:10px">
-            <div class="ex"><div class="ex-ico" data-ico="play"></div><div><b>Start with a dry run</b><span>Shows exactly which devices, domains and packets will be used, before anything is sent.</span></div></div>
-            <div class="ex"><div class="ex-ico" data-ico="clock"></div><div><b>Allow reporting time</b><span>Portal dashboards aggregate activity. Run traffic 5–10 minutes before the customer walkthrough.</span></div></div>
-            <div class="ex"><div class="ex-ico" data-ico="term"></div><div><b>Watch the console</b><span>Output streams live at the bottom of the screen. Closing the browser does not stop a running job.</span></div></div>
-          </div></div>
+          <div id="fullNow"></div>
+          <div class="row" style="margin:12px 0 6px"><div class="progress spacer" id="fullBarWrap"><span id="fullBar" style="width:0"></span></div><b class="mono" id="fullPct">—</b></div>
+          <div class="sub" id="fullResultSub" style="margin-bottom:4px">No demo traffic run yet</div>
+          <ul class="steps" id="fullSteps"></ul>
         </div>
-        <div class="card" style="margin-top:16px">
-          <div class="card-head"><div><h3>Last run</h3><div class="sub" id="fullResultSub">No demo traffic run yet</div></div><span class="pill" id="fullResultPill">—</span></div>
-          <ul class="steps" id="fullResult"></ul>
-        </div>
+        <div class="explain" style="margin-top:16px"><h4>Presenter tips</h4><div class="explain-grid">
+          <div class="ex"><div class="ex-ico" data-ico="play"></div><div><b>Start with a dry run</b><span>Shows exactly which devices, domains and packets will be used, before anything is sent.</span></div></div>
+          <div class="ex"><div class="ex-ico" data-ico="clock"></div><div><b>Allow reporting time</b><span>Portal dashboards aggregate activity. Run traffic 5–10 minutes before the customer walkthrough.</span></div></div>
+          <div class="ex"><div class="ex-ico" data-ico="term"></div><div><b>Watch the console</b><span>Output streams live at the bottom of the screen. Closing the browser does not stop a running job.</span></div></div>
+        </div></div>
       </div>
     </section>
   </main>

@@ -150,12 +150,17 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
         }
         if subnet and range_start and range_end:
             cfg["ipam"] = {
-                "enabled": True, "ip_space": "demo-" + state["deployment_id"], "create_ip_space": True,
+                "enabled": True, "ip_space": ip_space_name(state["deployment_id"]), "create_ip_space": True,
                 "wait_seconds": int(dhcp.get("wait_seconds", 60)),
                 "subnets": [{"address": subnet, "cidr": int(dhcp.get("cidr", 24)), "name": dhcp.get("subnet_name", "demo-subnet"),
                              "ranges": [{"start": range_start, "end": range_end, "name": dhcp.get("range_name", "demo-range")}]}],
             }
     return cfg
+
+
+def ip_space_name(deployment_id: str) -> str:
+    """This deployment's own IP space: 'demo-<date>-<time>-<hex>' (deployment IDs already start with 'demo-')."""
+    return deployment_id if deployment_id.startswith("demo-") else "demo-" + deployment_id
 
 
 def write_telemetry_config(config_path: Path, deployment_id: str | None) -> Path:

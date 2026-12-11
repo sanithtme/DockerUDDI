@@ -433,3 +433,17 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
 .shared-net .help{display:block;max-width:80ch}
 .params-foot{justify-content:flex-end;align-items:center;gap:14px;margin-top:6px;padding-top:14px;border-top:1px solid var(--line,#e5e7eb)}
 .params-foot .sub{margin-right:auto}
+
+/* Locked steps: a step opens only after the previous one succeeded */
+.navstep.locked{opacity:.42;cursor:not-allowed}
+.navstep.locked:hover{background:transparent}
+.nextbar:empty{display:none}
+.nextbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:24px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
+.nextbar .nb-text{flex:1;min-width:240px;display:flex;align-items:center;gap:10px;font-size:13.5px;color:var(--text-2)}
+.nextbar .nb-text svg{flex:none;color:var(--ib-green-600)}
+.nextbar .nb-text.locked svg{color:var(--text-3)}
+/* Traffic: one obvious start button, live progress per stage and per module */
+.runbar{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin:6px 0 4px}
+#fullNow:not(:empty){margin-top:12px}
+.modrun:not(:empty){margin-bottom:16px}
+.modcard{border-color:var(--ib-blue)}

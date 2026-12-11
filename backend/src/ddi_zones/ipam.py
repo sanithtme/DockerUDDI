@@ -53,6 +53,24 @@ class SubnetSpec:
         return ipaddress.ip_network(f"{self.address}/{self.cidr}")
 
 
+def relay_scope_problem(cfg: Config) -> str | None:
+    """Why the DHCP server will not answer, or None. A relayed request is matched to the server's subnet that
+    contains giaddr (the relay address); if no configured demo subnet contains it, the server stays silent."""
+    relay = (cfg.dhcp.dra.relay_agent_ip or "").strip()
+    try:
+        specs = parse_ipam_specs(cfg) if cfg.ipam.enabled else []
+        ip = ipaddress.ip_address(relay)
+    except (ConfigError, ValueError):
+        return None
+    nets = [ipaddress.ip_network(f"{s.address}/{s.cidr}", strict=False) for s in specs]
+    if not nets or any(ip in n for n in nets):
+        return None
+    return (f"the relay address (giaddr) {relay} is outside the DHCP demo scope {', '.join(map(str, nets))}. "
+            "The DHCP server picks the subnet that contains giaddr, so it will not answer. In step 3, set the "
+            f"DHCP demo scope to a subnet that contains {relay} (for example its /24, with a range that avoids "
+            "addresses in use), or set a relay agent IP inside the scope that this controller owns.")
+
+
 def parse_ipam_specs(cfg: Config) -> list[SubnetSpec]:
     specs: list[SubnetSpec] = []
     for i, raw in enumerate(cfg.ipam.subnets):

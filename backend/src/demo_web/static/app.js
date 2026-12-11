@@ -279,8 +279,13 @@ function buildRail() {
   $('#railSteps').innerHTML = STEPS.map((s, i) => `<button class="navstep" data-step="${s.id}"><span class="navnum">${i + 1}</span><span class="navtext"><b>${s.title}</b><span>${s.sub}</span></span></button>`).join('');
   $$('.navstep').forEach(b => b.onclick = () => go(b.dataset.step));
 }
-function go(step) {
+function go(step, { quiet = false } = {}) {
   if (!STEPS.some(s => s.id === step)) step = 'install';
+  const x = derive(), u = unlocked(x);
+  if (!u[step]) {
+    if (!quiet) toast(`${esc(STEPS.find(s => s.id === step).title)} opens when ${esc(LOCK_WHEN[step])}.`, 'warn');
+    step = recommendedStep(x);
+  }
   S.active = step;
   $$('.panel').forEach(p => p.classList.toggle('active', p.id === `p-${step}`));
   $$('.navstep').forEach(b => b.classList.toggle('active', b.dataset.step === step));
@@ -290,22 +295,53 @@ function go(step) {
   if (['discovery', 'services', 'traffic'].includes(step)) loadInsights().then(() => render());
 }
 function recommendedStep(x) {
-  if (S.mode === 'portal' && !S.ws) return 'install';
-  if (!x.authed || !x.depReady) return 'access';
-  if (!x.cfgExists) return 'params';
-  if (!x.d || !x.ready) return 'provision';
-  return 'status';
+  const u = unlocked(x);
+  if (!u.access) return 'install';
+  if (!u.params) return 'access';
+  if (!u.provision) return 'params';
+  if (!x.ready) return 'provision';
+  return 'traffic';
+}
+// Each step opens only once the step before it has succeeded. A deployment that already exists in this workspace
+// keeps steps 3-5 open after the key is validated, even if a check that only matters for a NEW deployment fails
+// (for example a full shared VGW), so it can still be resumed or used.
+const LOCK_WHEN = {
+  access: 'a workspace is installed or opened in step 1',
+  params: 'the API key is validated and every deployment check passes in step 2',
+  provision: 'the deployment parameters are saved in step 3',
+  status: 'a deployment has been started in step 4',
+  traffic: 'the deployment is DEMO READY (if it stopped, use Resume in step 4)',
+};
+function unlocked(x) {
+  const st = stepStates(x), u = { install: true };
+  u.access = st.install === 'done';
+  u.params = u.access && x.authed && (x.depReady || !!x.d);
+  u.provision = u.params && x.cfgExists;
+  u.status = u.provision && (!!x.d || x.deploying || !!x.s.cleanup_pending);
+  u.traffic = u.status && x.ready;
+  return u;
 }
 function stepStates(x) {
   const inst = S.install;
   const st = {};
   st.install = S.mode === 'direct' ? 'done' : inst && !inst.done ? 'running' : inst?.error ? 'blocked' : (S.ws && x.connected) ? 'done' : '';
-  st.access = x.depReady ? 'done' : x.r ? 'blocked' : '';
+  st.access = x.depReady ? 'done' : (x.authed && x.d) ? 'attention' : x.r ? 'blocked' : '';
   st.params = x.cfgExists ? 'done' : '';
   st.provision = x.ready ? 'done' : x.deploying ? 'running' : x.d ? 'attention' : '';
   st.status = x.ready ? 'done' : x.attention ? 'attention' : x.deploying ? 'running' : (x.d || x.s.cleanup_pending) ? 'attention' : '';
-  st.traffic = x.running && x.j.kind === 'traffic' ? 'running' : '';
+  st.traffic = x.running && x.j.kind === 'traffic' ? 'running' : S.insights?.last_demo && x.ready ? 'done' : '';
   return st;
+}
+// "Continue" bar at the bottom of steps 1, 2, 4 and 5: the next step opens only when this one has succeeded.
+function renderNext(x) {
+  const u = unlocked(x);
+  $$('.nextbar').forEach(el => {
+    const i = STEPS.findIndex(s => s.id === el.dataset.nextFor), nx = STEPS[i + 1];
+    if (!nx) return;
+    setHTML(el, u[nx.id]
+      ? `<div class="nb-text">${ico('check', 16)}<span><b>Step ${i + 1} complete.</b> Next: ${esc(nx.title)}.</span></div><button class="btn primary" data-goto="${nx.id}">Continue to step ${i + 2}: ${esc(nx.title)} →</button>`
+      : `<div class="nb-text locked">${ico('lock', 16)}<span><b>Step ${i + 2}, ${esc(nx.title)}, is locked.</b> It opens when ${esc(LOCK_WHEN[nx.id])}.</span></div><button class="btn" disabled>Continue to step ${i + 2} →</button>`);
+  });
 }
 
 /* ------------------------------------------------------------------ render: global */
@@ -313,7 +349,7 @@ function render() {
   const x = derive();
   renderTop(x); renderRail(x); renderInstall(x); renderAccess(x); renderProvision(x);
   renderStatus(x); renderDiscovery(x); renderServices(x); renderTraffic(x); renderConsole(x);
-  renderSvcStatus(x); renderFullResult();
+  renderSvcStatus(x); renderFullResult(x); renderModuleRuns(x); renderNext(x);
 }
 function renderTop(x) {
   const ws = S.mode === 'portal' ? (S.ws || 'No workspace') : (S.health?.customer || 'Workspace');
@@ -342,10 +378,12 @@ function renderTop(x) {
   p.innerHTML = `<span class="dot"></span><span>${esc(label)}</span>`;
 }
 function renderRail(x) {
-  const st = stepStates(x);
+  const st = stepStates(x), u = unlocked(x);
   $$('.navstep').forEach((b, i) => {
-    const s = st[b.dataset.step];
-    b.className = `navstep ${s} ${b.dataset.step === S.active ? 'active' : ''}`;
+    const s = st[b.dataset.step], open = u[b.dataset.step];
+    b.className = `navstep ${s} ${open ? '' : 'locked'} ${b.dataset.step === S.active ? 'active' : ''}`;
+    b.setAttribute('aria-disabled', String(!open));
+    b.title = open ? '' : `Opens when ${LOCK_WHEN[b.dataset.step]}`;
     $('.navnum', b).innerHTML = s === 'done' ? ico('check', 14) : s === 'blocked' ? ico('x', 14) : s === 'attention' ? '!' : String(i + 1);
   });
   const done = Object.values(st).filter(v => v === 'done').length;
@@ -945,7 +983,7 @@ function renderServices(x) {
   };
   const kv = {
     dns: [['Service IP', d?.service_ip || '—'], ['Demo zone', 'demo.internal.'], ['Answers', 'authoritative (AA flag)']],
-    dhcp: [['Scope', v['telemetry_integration.dhcp.subnet'] ? `${v['telemetry_integration.dhcp.subnet']}/${v['telemetry_integration.dhcp.cidr']}` : '—'], ['Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`], ['IP space', d?.deployment_id ? `demo-${d.deployment_id}` : 'demo-<deployment id>']],
+    dhcp: [['Scope', v['telemetry_integration.dhcp.subnet'] ? `${v['telemetry_integration.dhcp.subnet']}/${v['telemetry_integration.dhcp.cidr']}` : '—'], ['Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`], ['IP space', d?.deployment_id || 'demo-<date>-<time>-<id>']],
     td: [['TIDE domains', data.tide_domains ?? 'not fetched'], ['Fetched', data.tide_fetched_at || '—']],
   };
   const lockToggles = x.running || !S.cfg?.values;
@@ -1018,7 +1056,7 @@ function buildTraffic() {
   $('#dnsRun').innerHTML = `${ico('play', 16)}Send DNS queries`;
   $('#tdRun').innerHTML = `${ico('shield', 16)}Run Threat Defense scenario`;
   $('#dhcpRun').innerHTML = `${ico('plug', 16)}Send DHCP traffic`;
-  $('#fullRun').innerHTML = `${ico('rocket', 16)}Generate demo traffic`;
+  $('#fullRun').innerHTML = `${ico('play', 16)}Generate demo traffic`;
 }
 function renderTraffic(x) {
   const ban = $('#trafficBanner'), data = x.s.data || {};
@@ -1062,7 +1100,7 @@ function renderTraffic(x) {
   $('#dhcpFacts').innerHTML = fact('DHCP server', dh.server || x.d?.service_ip || '—') + fact('Relay (giaddr)', dh.relay || 'auto-detected')
     + fact('Scope', (dh.subnets || []).join(', ') || (v['telemetry_integration.dhcp.subnet'] ? `${v['telemetry_integration.dhcp.subnet']}/${v['telemetry_integration.dhcp.cidr']}` : '—'))
     + fact('Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`)
-    + fact('IP space', dh.ip_space || (x.d?.deployment_id ? `demo-${x.d.deployment_id}` : '—')) + fact('MAC prefix', dh.mac_prefix || '—') + fact('Sent by', provider);
+    + fact('IP space', dh.ip_space || x.d?.deployment_id || '—') + fact('MAC prefix', dh.mac_prefix || '—') + fact('Sent by', provider);
   const dr = (ins.runs || []).filter(r => r.kind === 'dhcp').slice(0, 20);
   // DORA per client: Discover and Request sent, Offer and ACK (or NAK) received. Older results have no counts.
   const dora = r => { const d = r.dora || {}; if (!Object.keys(d).length) return '—';
@@ -1072,18 +1110,6 @@ function renderTraffic(x) {
   setHTML($('#dhcpRuns'), dr.length
     ? `<thead><tr><th>Client</th><th>Exchange</th><th>Result</th><th>DORA</th><th>MAC</th><th>Lease / offer</th><th class="hide-sm">Detail</th><th class="hide-sm">When</th></tr></thead><tbody>${dr.map(r => `<tr><td><b>${esc(r.asset_id)}</b></td><td>${esc(r.operation)}${r.dry_run ? ' <small class="faint">dry run</small>' : ''}</td><td class="${r.ok ? 'ok' : 'bad'}">${r.ok ? 'ok' : 'failed'}</td><td class="num mono">${esc(dora(r))}</td><td class="num mono">${esc(r.mac || '—')}</td><td class="num mono">${esc(r.ip || '—')}</td><td class="hide-sm">${esc(r.message || '')}</td><td class="hide-sm num">${esc(when(r.timestamp))}</td></tr>`).join('')}</tbody>`
     : '<tbody><tr><td class="tbl-foot">No DHCP clients yet. Results appear here after each run.</td></tr></tbody>');
-  const skip = $('#fullSkipDhcp').checked;
-  // The same stages as `demo traffic`, in order.
-  $('#fullSteps').innerHTML = [
-    ['check', 'Deployment readiness', 'Runs only against this confirmed deployment'],
-    ['db', 'Asset discovery and correlation', 'A fresh inventory every run; DNS and Threat Defense are skipped if no eligible devices'],
-    ['bug', 'TIDE threat domains', 'Fetched if no snapshot exists yet'],
-    ['list', 'Demo zone and DHCP network', 'Created if missing'],
-    ['globe', 'DNS traffic', 'Sent as discovered devices'],
-    ['shield', 'Threat Defense traffic', 'Approved TIDE domains'],
-    ['plug', 'Synthetic DHCP traffic', skip ? 'Skipped' : 'DORA from generated clients; runs even with no devices'],
-    ['check', 'Verification and summary', 'Portal checklist and per-module result'],
-  ].map(([i, t, d], n) => `<li style="${skip && n === 6 ? 'opacity:.45' : ''}"><div class="si">${ico(i, 13)}</div><div class="st-body"><b>${t}</b><div class="det">${d}</div></div></li>`).join('');
 }
 function renderSvcStatus(x) {
   const el = $('#svcStatus'); if (!el) return;
@@ -1093,17 +1119,99 @@ function renderSvcStatus(x) {
     ['Threat Defense', v['services.threat_defense_enabled'] ? `${state(true)}${v['services.security_policy'] ? ` · policy ${v['services.security_policy']}` : ''}` : null]]
     .map(([k, on]) => fact(k, typeof on === 'string' ? on : on === null ? state(false) : state(!!on))).join('');
 }
-// Per-module outcome of the last `demo traffic` / Generate demo traffic run (from its summary report).
-function renderFullResult() {
-  const r = S.insights?.last_demo, list = $('#fullResult'); if (!list) return;
-  if (!r) { $('#fullResultSub').textContent = 'No demo traffic run yet'; $('#fullResultPill').textContent = '—'; $('#fullResultPill').className = 'pill'; list.innerHTML = ''; return; }
-  const tone = /FAILURES|BLOCKED/.test(r.result) ? 'bad' : /SKIPPED|WARNINGS/.test(r.result) ? 'warn' : 'ok';
-  $('#fullResultPill').className = `pill ${tone}`; $('#fullResultPill').textContent = r.result || r.status;
-  const d = r.discovery || {};
-  $('#fullResultSub').textContent = `${when(r.finished)} · assets discovered ${d.discovered ?? '—'}, eligible ${d.eligible ?? '—'}${r.dry_run ? ' · dry run' : ''}`;
-  const mark = { ok: ['ok', '\u2713'], warn: ['warn', '\u26a0'], failed: ['failed', '\u2717'], skipped: ['', 'SKIPPED'] };
-  list.innerHTML = (r.steps || []).map(st => { const [cls, m] = mark[st.status] || ['', st.status];
-    return `<li class="${cls}"><div class="si ${cls === 'failed' ? 'bad' : cls}">${m.length > 1 ? '' : m}</div><div class="st-body"><b>${esc(st.name.replace(/^\d+\.\s*/, ''))}</b>${st.status === 'skipped' ? ' <small class="muted">SKIPPED</small>' : ''}<div class="det">${esc(st.detail || '')}</div></div></li>`; }).join('');
+/* Full demo: the stages `demo traffic` runs, in order (backend orchestrator/runner.py). Zones and the DHCP network
+ * appear only when enabled in config; the live list always comes from the run's own output. */
+const PLAN_STAGES = [
+  ['Deployment readiness', 'Runs only against this confirmed deployment'],
+  ['Asset discovery', 'A fresh device inventory every run'],
+  ['Threat intelligence (TIDE)', 'Fetched if no snapshot exists yet'],
+  ['Asset correlation', 'DNS and Threat Defense are skipped if no device is eligible'],
+  ['Test zones: create and verify the server is authoritative', 'Created if missing'],
+  ['DHCP network: create subnet/range and assign the server', 'Created if missing'],
+  ['Normal DNS activity', 'Sent as the discovered devices'],
+  ['Internal-domain queries (server acts as authoritative)', 'Queries for the demo zone'],
+  ['Threat Defense scenarios', 'Approved TIDE threat domains'],
+  ['Synthetic DHCP traffic', 'DORA from generated clients; runs even with no devices'],
+  ['Portal verification checklist', 'What to show in the Infoblox Portal'],
+];
+const stripNum = n => String(n || '').replace(/^\d+\.\s*/, '');
+const stageTitle = n => { const t = stripNum(n); const m = t.match(/^([^:(]+)[:(]\s*(.*?)\)?$/); return m ? [m[1].trim(), m[2]] : [t, '']; };
+const STAGE_MARK = { ok: ['ok', 'Done'], warn: ['warn', 'Warning'], failed: ['bad', 'Failed'], skipped: ['', 'Skipped'], run: ['run', 'Running'], interrupted: ['bad', 'Interrupted'], pending: ['', 'Pending'] };
+function stageRows(rows) {
+  return rows.map(st => {
+    const [cls, word] = STAGE_MARK[st.status] || ['', st.status];
+    const [title, sub] = stageTitle(st.name);
+    const det = st.detail || sub;
+    return `<li class="${st.status === 'ok' ? 'ok' : st.status === 'failed' || st.status === 'interrupted' ? 'failed' : ''}" style="${st.status === 'pending' || st.status === 'skipped' ? 'opacity:.6' : ''}">${si(cls)}<div class="st-body"><b>${esc(title)}</b>${det ? `<div class="det">${esc(det)}</div>` : ''}</div><span class="pill ${cls === 'bad' ? 'bad' : cls}">${word}</span></li>`;
+  }).join('');
+}
+// The modules the customer sees, from a finished run's stages.
+function moduleSummary(stages) {
+  const pick = re => stages.filter(s => re.test(stripNum(s.name)));
+  const word = xs => !xs.length ? null : xs.some(s => s.status === 'failed' || s.status === 'interrupted') ? '✗ failed' : xs.every(s => s.status === 'skipped') ? 'skipped' : xs.some(s => s.status === 'warn') ? '⚠ warnings' : '✓ done';
+  return [['DNS', pick(/Normal DNS|Internal-domain/)], ['Threat Defense', pick(/Threat Defense/)], ['DHCP', pick(/Synthetic DHCP/)]]
+    .map(([k, xs]) => [k, word(xs)]).filter(([, w]) => w).map(([k, w]) => `${k} ${w}`).join(' · ');
+}
+function renderFullResult(x) {
+  x = x || derive();
+  const list = $('#fullSteps'); if (!list) return;
+  const j = x.j, live = j && j.action === 'traffic' ? j : null, last = S.insights?.last_demo;
+  const skip = $('#fullSkipDhcp').checked;
+  const plan = (last?.steps?.length ? last.steps.map(st => [st.name]) : PLAN_STAGES).map(([n, d]) => ({ name: stripNum(n), detail: d || '' }));
+  let rows, pct = null, pill = ['', 'Not run yet'], sub = 'No demo traffic run yet. Select Generate demo traffic: every stage below then shows its progress.', now = '';
+  if (live) {
+    const seen = (live.stages || []).map(st => ({ ...st, name: stripNum(st.name) }));
+    const pending = plan.filter(p => !seen.some(st => st.name === p.name)).map(p => ({ ...p, status: 'pending', detail: /Synthetic DHCP/.test(p.name) && skip ? 'Skipped (Skip DHCP)' : p.detail }));
+    rows = live.running ? [...seen, ...pending] : seen;
+    const done = seen.filter(st => !['run', 'pending'].includes(st.status)).length, total = Math.max(rows.length, 1);
+    pct = live.running ? Math.min(99, Math.round((done + (seen.some(st => st.status === 'run') ? 0.5 : 0)) / total * 100)) : 100;
+    const cur = seen.find(st => st.status === 'run');
+    if (live.running) {
+      pill = ['run', `Running · ${fmtDur(live.elapsed)}`];
+      sub = `${live.label} · stage ${done + 1} of ${total}`;
+      now = banner('run', 'sync', cur ? `Now: ${esc(stageTitle(cur.name)[0])}` : 'Starting…', 'Each stage turns green when it finishes. You can switch steps or close the browser; the run continues.');
+    } else {
+      const ok = live.returncode === 0, failed = seen.some(st => st.status === 'failed' || st.status === 'interrupted');
+      const mods = moduleSummary(seen);
+      pill = ok && !failed ? ['ok', 'Completed'] : ok ? ['warn', 'Completed with failures'] : ['bad', `Stopped (exit ${live.returncode})`];
+      sub = `${live.label} · finished in ${fmtDur(live.elapsed)}`;
+      now = ok ? banner(failed ? 'warn' : 'ok', failed ? 'alert' : 'check', `Demo traffic completed${mods ? `: ${esc(mods)}` : ''}`,
+        `${/dry run/i.test(live.label) ? 'Dry run: nothing was sent.' : 'Allow 5–10 minutes before showing the Infoblox Portal dashboards; they aggregate activity.'}`)
+        : banner('bad', 'x', 'Demo traffic stopped before finishing', 'See the failed stage below and the live console for the reason. Running it again starts a fresh run.');
+    }
+  } else if (last) {
+    rows = (last.steps || []).map(st => ({ name: st.name, status: st.status, detail: st.detail }));
+    const tone = /FAILURES|BLOCKED/.test(last.result) ? 'bad' : /SKIPPED|WARNINGS/.test(last.result) ? 'warn' : 'ok';
+    pill = [tone, last.result || last.status]; pct = 100;
+    const d = last.discovery || {};
+    sub = `Last run ${when(last.finished)} · ${d.discovered ?? '—'} devices discovered, ${d.eligible ?? '—'} eligible${last.dry_run ? ' · dry run' : ''}`;
+  } else rows = plan.map(p => ({ ...p, status: 'pending', detail: /Synthetic DHCP/.test(p.name) && skip ? 'Skipped (Skip DHCP)' : p.detail }));
+  setHTML(list, stageRows(rows));
+  setHTML($('#fullNow'), now);
+  const p = $('#fullResultPill'); p.className = `pill ${pill[0]}`; p.textContent = pill[1];
+  $('#fullResultSub').textContent = sub;
+  $('#fullBar').style.width = `${pct ?? 0}%`; $('#fullPct').textContent = pct == null ? '—' : `${pct}%`;
+  $('#fullBarWrap').classList.toggle('run', !!live?.running);
+}
+/* Single-module runs (DNS, Threat Defense, DHCP tabs): progress while running, then a completion banner. */
+const MODULES = { dns: { re: /^DNS queries/, kind: 'dns', name: 'DNS queries' }, td: { re: /^Threat Defense/, kind: 'threat-defense', name: 'Threat Defense scenario' }, dhcp: { re: /^DHCP ·/, kind: 'dhcp', name: 'DHCP traffic' } };
+function renderModuleRuns(x) {
+  const j = x.j;
+  for (const [key, m] of Object.entries(MODULES)) {
+    const el = $(`#${key}Live`); if (!el) continue;
+    if (!j || j.action !== 'telemetry' || !m.re.test(j.label || '')) { setHTML(el, ''); continue; }
+    const planned = S.moduleRun?.id === j.id ? S.moduleRun.duration : null;
+    if (j.running) {
+      const pct = planned ? Math.min(99, Math.round(j.elapsed / planned * 100)) : null;
+      setHTML(el, `<div class="card modcard"><div class="row"><div class="spacer"><b>${esc(j.label)}</b><div class="sub">${planned ? `About ${fmtDur(Math.max(0, planned - j.elapsed))} left` : 'Sending…'} · ${fmtDur(j.elapsed)} elapsed</div></div><span class="pill run"><span class="dot"></span>Running</span></div>`
+        + `<div class="row" style="margin-top:10px"><div class="progress spacer run"><span style="width:${pct ?? 100}%"></span></div><b class="mono">${pct == null ? '' : pct + '%'}</b></div></div>`);
+    } else {
+      const ok = j.returncode === 0, r = (S.insights?.runs || []).find(z => z.kind === m.kind);
+      const figs = r && m.kind !== 'dhcp' ? ` ${num(r.total || 0)} ${r.source_mode === 'spoof' ? 'sent' : `queries, ${num(r.answered || 0)} answered`}, ${num(r.failed || 0)} failed.` : '';
+      setHTML(el, ok ? banner('ok', 'check', `${esc(m.name)} completed in ${fmtDur(j.elapsed)}`, `${esc(j.label)}.${figs} Results are listed below; the portal shows them after a few minutes.`)
+        : banner('bad', 'x', `${esc(m.name)} stopped (exit ${esc(j.returncode)})`, 'See the live console for the reason.'));
+    }
+  }
 }
 async function runTraffic(kind, btn) {
   const body = {};
@@ -1119,7 +1227,10 @@ async function runTraffic(kind, btn) {
     Object.assign(body, { dry_run: $('#fullDry').checked, skip_dhcp: $('#fullSkipDhcp').checked });
   }
   await busy(btn, 'Starting…', async () => {
-    try { await runAction(kind === 'full' ? 'traffic' : kind, body); } catch (e) { reportError(e, 'Traffic: '); }
+    try {
+      const j = await runAction(kind === 'full' ? 'traffic' : kind, body);
+      if (j?.id && body.duration) S.moduleRun = { id: j.id, duration: body.duration };
+    } catch (e) { reportError(e, 'Traffic: '); }
   });
 }
 
@@ -1245,7 +1356,7 @@ function bindStatic() {
   $('#tdRun').onclick = () => runTraffic('td', $('#tdRun'));
   $('#dhcpRun').onclick = () => runTraffic('dhcp', $('#dhcpRun'));
   $('#fullRun').onclick = () => runTraffic('full', $('#fullRun'));
-  $('#fullSkipDhcp').onchange = () => renderTraffic(derive());
+  $('#fullSkipDhcp').onchange = () => renderFullResult(derive());
   $('#stopBtn').onclick = e => { e.stopPropagation(); stopJob(); };
   $('#consoleHead').onclick = e => { if (!e.target.closest('button')) openConsole(); };
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#modal').classList.contains('open')) $('#mCancel').click(); });
@@ -1267,7 +1378,7 @@ async function boot() {
   await refresh();
   await loadConfig();
   const hash = location.hash.replace('#', '');
-  go(STEPS.some(s => s.id === hash) ? hash : recommendedStep(derive()));
+  go(STEPS.some(s => s.id === hash) ? hash : recommendedStep(derive()), { quiet: true });
   schedule(2000);
 }
 boot();

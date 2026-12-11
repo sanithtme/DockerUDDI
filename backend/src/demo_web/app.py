@@ -71,17 +71,40 @@ def _pending_plan():
     except Exception: return None
     return {k:x.get(k) for k in ("deployment_id","service_network","tunnel_inside_cidrs","region","portal_url","created_at")} if x.get("deployment_id") else None
 
+_STAGE_MARKS={"✓":"ok","⚠":"warn","✗":"failed","SKIPPED":"skipped"}
+_STAGE_HEAD=re.compile(r"^== (\d+)\. (.+)$")
+_STAGE_DONE=re.compile(r"^   (✓|⚠|✗|SKIPPED) ?(.*)$")
+
+def traffic_stages(lines,running):
+    """Stages of a `demo traffic` run from its own output: the runner prints '== N. name' when a stage starts
+    and '   <mark> detail' as the stage's last line. A stage with no mark is running, or interrupted if the job ended."""
+    out=[]
+    for line in lines:
+        m=_STAGE_HEAD.match(line)
+        if m:
+            out.append({"n":int(m.group(1)),"name":m.group(2).strip(),"status":"run","detail":""}); continue
+        d=_STAGE_DONE.match(line)
+        if d and out:
+            out[-1]["status"]=_STAGE_MARKS[d.group(1)]; out[-1]["detail"]=d.group(2).strip()[:300]
+    if not running:
+        for st in out:
+            if st["status"]=="run": st["status"]="interrupted"
+    return out
+
 def _job_dict(job):
     if not job: return None
     p=job.get("proc")
     running=p is not None and p.poll() is None
     log=Path(job["log"])
-    tail=[]
-    if log.exists(): tail=log.read_text(errors="replace").splitlines()[-LOG_TAIL_LINES:]
+    lines=[]
+    if log.exists(): lines=log.read_text(errors="replace").splitlines()
+    tail=lines[-LOG_TAIL_LINES:]
     if running: job["ended"]=None
     elif not job.get("ended"): job["ended"]=time.time()
     elapsed=int((job.get("ended") or time.time())-job["started"])
-    return {"id":job["id"],"action":job["action"],"label":job.get("label") or job["action"],"kind":job.get("kind") or job["action"],"running":running,"returncode":None if running else (p.poll() if p else job.get("returncode")),"started":job["started"],"elapsed":elapsed,"log_tail":tail}
+    out={"id":job["id"],"action":job["action"],"label":job.get("label") or job["action"],"kind":job.get("kind") or job["action"],"running":running,"returncode":None if running else (p.poll() if p else job.get("returncode")),"started":job["started"],"elapsed":elapsed,"log_tail":tail}
+    if job["action"]=="traffic": out["stages"]=traffic_stages(lines,running)
+    return out
 
 def _env():
     env=os.environ.copy(); env["INFOBLOX_DEMO_WORKSPACE"]=str(WORKSPACE); env["INFOBLOX_DEMO_OWNER"]=identity(); env["PYTHONUNBUFFERED"]="1"

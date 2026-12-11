@@ -313,6 +313,11 @@ class DemoOrchestrator:
                     if opts.skip_dhcp:
                         r.status, r.detail = "skipped", "--skip-dhcp"
                         return
+                    from ddi_zones import relay_scope_problem
+                    problem = relay_scope_problem(self.cfg)
+                    if problem:
+                        r.status, r.detail = "failed", "not sent: " + problem
+                        return
                     prov = build_dhcp_provider(self.cfg, dry_run=opts.dry_run)
                     # Synthetic identities only: the demo must not send DHCP as real, discovered devices.
                     eligible = synthetic_clients(opts.dhcp_clients)
