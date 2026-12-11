@@ -35,7 +35,10 @@ bar_css = """
 .preview-bar a.done{color:#8F9AA3}
 .preview-bar a.done::after{content:' ✓';color:var(--ib-green);font-weight:600}
 .preview-bar i{font-style:normal;font-size:10.5px;letter-spacing:.08em;color:#6B7680;margin:6px 0 0 10px}
-.rail-foot{display:none}
+/* The rail footer's text describes the real controller, so the preview hides it but keeps the Administrator control. */
+.rail-foot{font-size:0;padding:0 14px;background:none;margin-top:12px}
+.rail-foot>b{display:none}
+.rail-foot .admin-link,.rail-foot .admin-tag{font-size:12.5px}
 @media (max-width:900px){.preview-bar{position:sticky;top:60px;bottom:auto;width:auto;flex-direction:row;flex-wrap:wrap;align-items:center;border-right:0;border-bottom:1px solid #2F3942;padding:8px 10px;z-index:21}.preview-bar span,.preview-bar i{display:none}.shell{margin-left:0;grid-template-columns:minmax(0,1fr)}.shell>.rail{order:0;border-left:0}.console{left:0;right:0}}
 """
 fav = base64.b64encode((st / 'favicon.svg').read_bytes()).decode()
