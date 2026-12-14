@@ -134,6 +134,14 @@ New in 1.3.0:
 - **Deploy checks it before creating anything.** Previously a full gateway (`VpnConnectionLimitExceeded`) failed after the NIOS-XaaS service had been created. Now a real deploy stops first with "This run made no changes". A dry run only warns and still saves the plan. A resume does not count the deployment's own VPNs.
 - **Tests:** 489 offline. Not run against live AWS.
 
+## Deploy output no longer says "OK" for a check that failed
+
+- **A BGP timeout** now ends with `⚠ TIMED OUT: Waiting for selected IPsec/BGP tunnels …`. It previously printed `OK …`, which only meant the wait had ended.
+- **The route check** prints `⚠ NOT CONFIRMED` when the VPC has no route to the service IP. **The DNS check** prints `⚠ NO ANSWER` when the service IP does not answer.
+- The deployment result is unchanged: any of these still leaves it in "Connectivity attention required", resumable from step 4.
+- `docs/DEPLOYMENT.md` now enables Docker at boot (`sudo systemctl enable --now docker`).
+- **Tests:** two new cases in `tests/test_deployment_lifecycle.py`.
+
 ## Administrator view, and simpler steps 2 and 3 for SEs
 
 - **SEs see less.**

@@ -50,6 +50,9 @@ class Progress:
     FRAMES = "|/-\\"
     def __init__(self, message):
         self.message=message; self.stop_event=threading.Event(); self.started=time.time(); self.thread=None
+        # Set by a caller whose wait ended without success but without an exception (for example 'TIMED OUT'):
+        # the closing line then says so instead of "OK".
+        self.outcome=None
     def _run(self):
         i=0
         last_line=-1
@@ -69,7 +72,9 @@ class Progress:
         if self.thread:self.thread.join(timeout=1)
         if sys.stdout.isatty():sys.stdout.write("\r" + " "*100 + "\r")
         elapsed=int(time.time()-self.started)
-        print(("  OK " if exc_type is None else "  !! ")+self.message+f" ({elapsed}s)")
+        if exc_type is not None: print(f"  !! {self.message} ({elapsed}s)")
+        elif self.outcome: print(f"  ⚠ {self.outcome}: {self.message} ({elapsed}s)")
+        else: print(f"  OK {self.message} ({elapsed}s)")
 
 def ownership_name(depid): return f'Infoblox-Sales-{safe(depid)}-Endpoint'
 
@@ -1035,24 +1040,27 @@ def _verify_connectivity(depid,st,aw,vpns,outs,vgw,cfg,dns_check=service_dns_che
     answer from the service IP. Every result is checkpointed; anything short of all three leaves the deployment in the
     resumable attention state (exit 3), never READY."""
     def on_poll(tel): _checkpoint(depid,'csp-tunnels-updated',st,vpn_telemetry=tel)
-    with Progress('Waiting for selected IPsec/BGP tunnels to reach UP and learn routes'):
+    with Progress('Waiting for selected IPsec/BGP tunnels to reach UP and learn routes') as prog:
         ok,telemetry=aw.wait_bgp(vpns,outs,timeout=int(cfg['infoblox'].get('provision_timeout_seconds',900)),on_poll=on_poll)
+        if not ok: prog.outcome='TIMED OUT'
     now=lambda: time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
     checks={'bgp':{'ok':ok,'detail':'All selected tunnels UP with accepted routes' if ok else 'BGP readiness timeout','observed_at':now()}}
     err=None if ok else 'BGP readiness timeout'
     if ok:
         sip=st.get('service_ip') or (st.get('service_network') or {}).get('dns')
-        with Progress('Verifying VPC routes to the NIOS-XaaS service IP'):
+        with Progress('Verifying VPC routes to the NIOS-XaaS service IP') as prog:
             r_ok,r_detail=False,'not checked'
             for _ in range(8):                       # propagated routes can lag the BGP session by a few seconds
                 r_ok,r_detail=aw.service_routes(vgw,sip)
                 if r_ok: break
                 time.sleep(15)
+            if not r_ok: prog.outcome='NOT CONFIRMED'
         checks['routes']={'ok':r_ok,'detail':r_detail,'observed_at':now()}
         if not r_ok: err=f'BGP is up but the VPC cannot route to the service IP: {r_detail}'
         else:
-            with Progress(f'Checking that {sip} answers DNS from this controller'):
+            with Progress(f'Checking that {sip} answers DNS from this controller') as prog:
                 d_ok,d_detail=dns_check(sip)
+                if not d_ok: prog.outcome='NO ANSWER'
             checks['dns']={'ok':d_ok,'detail':d_detail,'observed_at':now()}
             if not d_ok: err=f'BGP and routes are up but the service IP does not answer DNS: {d_detail}'
     if err:

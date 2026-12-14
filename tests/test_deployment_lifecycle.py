@@ -649,6 +649,26 @@ class ReadyGate(ToolCase):
         self.assertEqual((st["phase"], code, calls), ("bgp-attention", self.t.EXIT_ATTENTION, []))
         self.assertEqual(st["last_error"], "BGP readiness timeout")
 
+    def printed(self, **kw):
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf): self.verify(**kw)
+        return buf.getvalue()
+
+    def test_a_bgp_timeout_is_not_printed_as_ok(self):
+        out = self.printed(bgp=False)
+        self.assertIn("⚠ TIMED OUT: Waiting for selected IPsec/BGP tunnels", out)
+        self.assertNotIn("OK Waiting for selected IPsec/BGP tunnels", out)
+
+    def test_failed_route_and_dns_checks_are_not_printed_as_ok(self):
+        out = self.printed(routes=(False, "rtb-1: no active route"))
+        self.assertIn("OK Waiting for selected IPsec/BGP tunnels", out)
+        self.assertIn("⚠ NOT CONFIRMED: Verifying VPC routes", out)
+        out = self.printed(dns=(False, "no DNS reply"))
+        self.assertIn("⚠ NO ANSWER: Checking that", out)
+        out = self.printed()
+        self.assertIn("OK Verifying VPC routes", out); self.assertNotIn("⚠", out)
+
 
 class Cleanup(ToolCase):
     DEP = "demo-clean-1"

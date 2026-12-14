@@ -26,10 +26,13 @@ This directory holds the reservation registry (`allocations.db`), the DHCP lock 
 ## 3. Code and image
 
 ```bash
+sudo systemctl enable --now docker           # Docker starts at every boot; the portal service requires it
 cd /home/ssm-user/uddi-xaas/DockerUDDI      # your checkout
 git pull --ff-only
 docker build -t infoblox-nios-xaas-demo-backend-mvp:1.3.0 .
 ```
+
+After a controller reboot nothing is started by hand. Docker and the portal are enabled at boot, and workspace containers run with `--restart unless-stopped`. SEs paste their API key again, and a deploy that was running is resumed from step 4.
 
 Both the installer and the Workspace Manager use this image tag.
 
