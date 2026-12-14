@@ -202,7 +202,11 @@ def start_fake_ddi(**kw):
                     host = body.get("dhcp_host", "")
                     if host and not state.ignore_dhcp_host and space["provider_type"] != "nios":
                         if state.host_space.get(host, space["id"]) != space["id"]:
-                            return self._err(400, "The DHCP host is assigned to a different IP space")
+                            held = state.spaces.get(state.host_space[host], {}).get("name", state.host_space[host])
+                            # wording observed live 2026-12-14
+                            return self._err(400, f"'Subnet' belongs to ip_space: '{space['name']}' while this onPrem "
+                                                  f"host or the peer from an hagroup this onPrem host belongs to, is "
+                                                  f"assigned to ip_space: '{held}'.")
                         state.host_space[host] = space["id"]
                     sid = f"ipam/subnet/{uuid.uuid4()}"
                     ignored = state.ignore_dhcp_host or space["provider_type"] == "nios"

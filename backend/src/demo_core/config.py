@@ -195,6 +195,13 @@ class DHCPConfig:
     server: str | None = None
     port: int = 67
     delay_between: float = 0.5
+    # Synthetic clients are named '<hostname_prefix>-0001'...; the unified demo sets 'dhcp-<short deployment id>'
+    # so SEs in one tenant never show the same names.
+    hostname_prefix: str = "demo-dhcp"
+    # After a run, look each leased address up in dhcp/lease for up to this long (0 = skip). Observed
+    # 2026-12-14: a lease took a few minutes to appear in the portal after the ACK.
+    lease_check_seconds: float = 180.0
+    lease_check_interval: float = 20.0
     dra: DraConfig = field(default_factory=DraConfig)
     native: NativeDhcpConfig = field(default_factory=NativeDhcpConfig)
 
@@ -276,6 +283,10 @@ class IpamConfig:
     api_key_env: str = "INFOBLOX_API_KEY"
     ip_space: str = "asset-insights-ddi-demo"  # IP space NAME
     create_ip_space: bool = True  # false = use an existing space (REQUIRED if the host already serves one)
+    # Earlier names of this deployment's own IP space (older releases named it 'demo-<deployment id>', giving
+    # 'demo-demo-...'). If one exists and carries the managed tag it is used instead of ip_space, because the
+    # DHCP host stays tied to the first IP space it served.
+    legacy_ip_spaces: list[str] = field(default_factory=list)
     dhcp_host: str | None = None  # optional override; otherwise auto-resolved from dhcp.server
     managed_tag: str = "asset-insights-ddi-demo"
     wait_seconds: float = 60.0  # DHCP config takes about a minute to reach the host

@@ -3,6 +3,7 @@ import argparse, hashlib, ipaddress, json, os, re, secrets, socket, string, stru
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from demo_realm import portal, check_runtime, check_state, describe, realm_for_url
+from demo_apikey import ApiKeyError, clean_api_key, key_hint
 import demo_locations, demo_allocator
 import boto3, requests, yaml
 from botocore.exceptions import ClientError
@@ -156,6 +157,8 @@ class CSP:
     def __init__(self,cfg,depid,new_mode=False):
         key=os.getenv('INFOBLOX_API_KEY')
         if not key: raise RuntimeError('INFOBLOX_API_KEY is not set')
+        try: key=clean_api_key(key)
+        except ApiKeyError as e: raise RuntimeError(str(e)) from None
         self.cfg=cfg; self.depid=depid; self.new_mode=new_mode; self.base=portal(cfg)
         self.s=requests.Session(); self.s.headers.update({'Authorization':f"{cfg.get('auth_scheme','Token')} {key}",'Accept':'application/json','Content-Type':'application/json'})
     def req(self,m,p,**kw):
@@ -167,7 +170,10 @@ class CSP:
             secret_vals=[os.getenv('INFOBLOX_API_KEY','')]
             for c in ((kw.get('json') or {}).get('credentials') or {}).get('create') or []:
                 if isinstance(c,dict): secret_vals.append(str(c.get('value') or ''))
-            raise CSPHTTPError(m,p,r.status_code,r.text,secret_vals)
+            err=CSPHTTPError(m,p,r.status_code,r.text,secret_vals)
+            hint=key_hint(os.getenv('INFOBLOX_API_KEY',''))
+            if hint and (r.status_code==401 or r.status_code>=500): err.args=(f'{err} {hint}',)
+            raise err
         return r.json() if r.text else {}
     def get(self,p): return self.req('GET',p)
     def post(self,p,x): return self.req('POST',p,json=x)

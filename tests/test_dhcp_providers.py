@@ -89,7 +89,8 @@ class DRA(TmpCase):
         res = self.provider(FakeRunner("sudo: a password is required", rc=1)).request(a)
         self.assertFalse(res.ok)
         self.assertIn("passwordless sudo", res.message)
-        self.assertIn("no ACK", self.provider(FakeRunner("Acks Received 0\n")).request(a).message)
+        self.assertIn("no ACK", self.provider(FakeRunner("Offers Received 1\nAcks Received 0\n")).request(a).message)
+        self.assertIn("no OFFER", self.provider(FakeRunner("Discoveries sent 1\nAcks Received 0\n")).request(a).message)
 
         def boom(cmd, timeout):
             raise subprocess.TimeoutExpired(cmd, timeout)

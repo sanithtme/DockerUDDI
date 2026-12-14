@@ -163,6 +163,37 @@ New in 1.3.0:
 - `docs/DEPLOYMENT.md` now enables Docker at boot (`sudo systemctl enable --now docker`).
 - **Tests:** two new cases in `tests/test_deployment_lifecycle.py`.
 
+## Synthetic DHCP: strict DORA results, portal lease check, earlier IP space, API key check
+
+Validated by hand on the controller on 2026-12-14 before these changes: one synthetic client completed DORA
+through `dras` from the workspace container (D1 O1 R1 A1, lease 10.10.1.200 from 10.20.9.3, relay
+10.10.1.123) and the lease appeared in the Portal a few minutes later. The changes below are tested offline
+only (fake DHCP server, fake DDI API, recorded dras output).
+
+- **Strict success.** A dras request succeeds only with an ACK in its counters and a leased address in its
+  lease file; exit code 0 alone, or "ACK without a lease line", is no longer a success.
+- **Per-client outcome** (`dora-complete`, `no-offer`, `offer-no-ack`, `nak`, `failed`) and **totals**
+  (clients, DISCOVER, OFFER, REQUEST, ACK, NAK, leases, failed) in `demo dhcp synthetic` and in the
+  `demo traffic` DHCP stage detail shown by the Demo Center.
+- **Portal lease check.** Each leased address is looked up in `dhcp/lease` by address (filter) for up to
+  `dhcp.lease_check_seconds` (default 180 s); the record must mention the client's MAC. Reported as
+  confirmed, not visible yet, or check unavailable; never fatal, leases are not released.
+- **Checks before sending:** dras present with file capabilities, UDP 67 free on the host, relay is a local
+  address. `dhcp.provider: dra` without dras is an error instead of a silent switch; the native fallback is
+  announced.
+- **Hostnames** are `dhcp-<short deployment id>-NNNN` (`dhcp.hostname_prefix`).
+- **Earlier IP space.** Older releases named the deployment's IP space `demo-<ID>` (`demo-demo-...`) and the
+  DHCP host stays tied to it; `ipam.legacy_ip_spaces` lists that name and it is used when it exists with the
+  managed tag. The API's "assigned to ip_space" 400 is explained and nothing is changed.
+- **API key check** (`demo_apikey.py`, used by the DDI, Asset Insights, TIDE and CSP clients and the GUI):
+  surrounding whitespace removed, control characters refused by position, a hint on 401/5xx when the key is
+  not 64 hex characters. A badly pasted key had made every endpoint answer HTTP 500.
+- **401 vs 403.** The "needs a DDI role" text now appears only on 403; a 401 says the key was not accepted.
+
+Migration: run `demo configure-telemetry` (or any deploy/traffic run) to regenerate `telemetry.config.yaml`
+with `hostname_prefix`, `lease_check_seconds` and `legacy_ip_spaces`. An `apply` from an older release may
+have created an empty, tagged IP space named after the deployment ID; it is harmless and left in place.
+
 ## Administrator view, and simpler steps 2 and 3 for SEs
 
 - **SEs see less.**

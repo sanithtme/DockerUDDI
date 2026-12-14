@@ -314,3 +314,4 @@ SE and administrator access (2026-12-14, prepared, not applied): `docs/ACCESS_AN
 - **Administrators:** shell through SSM Run As (`demo-admin`).
 - **Service account:** the portal and expiry report run as `infoblox-demo` (drop-ins in `deploy/systemd/service-account/`), the only account in `docker`.
 - **`demo-workspace start`** recreates a drifted container when idle.
+Synthetic DHCP live check (2026-12-14): one client completed DORA via `dras` from the workspace container (relay = controller IP, scope 10.10.1.0/24, range .200-.220); the lease showed in the Portal minutes later. Earlier HTTP 500s on every endpoint came from a badly pasted API key (65 chars), now caught by `demo_apikey.py`. A dras request counts as success only with an ACK and a lease-file address; leases are then looked up by address (`dhcp.lease_check_seconds`). The DHCP host stays tied to its first IP space; `ipam.legacy_ip_spaces` lets a deployment reuse its tagged older `demo-demo-<id>` space.

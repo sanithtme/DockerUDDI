@@ -190,12 +190,15 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
         cfg["dhcp"] = {
             "provider": dhcp.get("provider", "auto"), "server": server, "port": int(dhcp.get("port", 67)),
             "delay_between": float(dhcp.get("delay_between", 0.5)),
+            "hostname_prefix": synthetic_hostname_prefix(state["deployment_id"]),
+            "lease_check_seconds": float(dhcp.get("lease_check_seconds", 180)),
             "dra": {"relay_agent_ip": relay, "lease_dir": "state/dhcp", "send_hostname": True, "use_sudo": False,
                     "timeout": int(dhcp.get("timeout", 30)), "verbose": bool(dhcp.get("verbose", True))},
         }
         if subnet and range_start and range_end:
             cfg["ipam"] = {
                 "enabled": True, "ip_space": ip_space_name(state["deployment_id"]), "create_ip_space": True,
+                "legacy_ip_spaces": legacy_ip_space_names(state["deployment_id"]),
                 "wait_seconds": int(dhcp.get("wait_seconds", 60)),
                 "subnets": [{"address": subnet, "cidr": int(scope["cidr"]), "name": dhcp.get("subnet_name", "demo-subnet"),
                              "ranges": [{"start": range_start, "end": range_end, "name": dhcp.get("range_name", "demo-range")}]}],
@@ -206,6 +209,18 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
 def ip_space_name(deployment_id: str) -> str:
     """This deployment's own IP space: 'demo-<date>-<time>-<hex>' (deployment IDs already start with 'demo-')."""
     return deployment_id if deployment_id.startswith("demo-") else "demo-" + deployment_id
+
+
+def synthetic_hostname_prefix(deployment_id: str) -> str:
+    """'dhcp-<short id>' (for example dhcp-b2de56): synthetic DHCP clients carry their deployment in the name."""
+    return "dhcp-" + deployment_id.rsplit("-", 1)[-1].lower()
+
+
+def legacy_ip_space_names(deployment_id: str) -> list[str]:
+    """Names older releases gave this deployment's IP space ('demo-' + ID, so 'demo-demo-...'). The IPAM step
+    uses one of these when it exists with the managed tag, since the DHCP host stays tied to its first space."""
+    old = "demo-" + deployment_id
+    return [old] if old != ip_space_name(deployment_id) else []
 
 
 def write_telemetry_config(config_path: Path, deployment_id: str | None) -> Path:

@@ -14,7 +14,8 @@ from typing import Any, Callable
 from demo_core.config import Config
 from demo_core.errors import ConfigError, DemoError, NotVerifiedError, SafetyError
 from demo_core.models import Asset, utcnow_iso
-from generators.dhcp import build_dhcp_provider, run_dhcp_operation, synthetic_clients
+from generators.dhcp import (build_dhcp_provider, dora_totals, format_totals, run_dhcp_operation, send_problems,
+                             synthetic_clients, verify_leases)
 from generators.dns import DNSTrafficGenerator
 from generators.threat_defense import ThreatDefenseGenerator
 from generators.tide import TideClient, save_snapshot, snapshot_path
@@ -319,24 +320,57 @@ class DemoOrchestrator:
                         r.status, r.detail = "failed", "not sent: " + problem
                         return
                     prov = build_dhcp_provider(self.cfg, dry_run=opts.dry_run)
+                    if self.cfg.dhcp.provider == "auto" and prov.name == "native":
+                        self.emit(f"   provider: built-in native relay client ('{self.cfg.dhcp.dra.binary}' is not installed)")
                     # Synthetic identities only: the demo must not send DHCP as real, discovered devices.
-                    eligible = synthetic_clients(opts.dhcp_clients)
+                    eligible = synthetic_clients(opts.dhcp_clients, hostname_prefix=self.cfg.dhcp.hostname_prefix)
                     ops = ["request", opts.dhcp_operation] if opts.dhcp_operation != "request" else ["request"]
                     results = []
                     import contextlib
                     import demo_allocator
                     with (contextlib.nullcontext() if opts.dry_run else demo_allocator.dhcp_lock()):  # one runtime on UDP 67 at a time
+                        problems = [] if opts.dry_run else send_problems(self.cfg, prov)
+                        if problems:
+                            for msg in problems:
+                                self.emit(f"   ! {msg}")
+                            r.status, r.detail = "failed", "not sent: " + problems[0]
+                            return
                         for op in ops:
                             results.extend(run_dhcp_operation(prov, op, eligible, self.cfg.dhcp.delay_between
                                                               if not opts.dry_run else 0.0))
+                    wait = self.cfg.dhcp.lease_check_seconds
+                    if not opts.dry_run and wait > 0 and self.cfg.ipam.enabled and any(x.ok and x.ip for x in results):
+                        self.emit(f"   checking that the leases appear in the portal (up to {wait:.0f}s)")
+                        try:
+                            from ddi_zones import IpamManager
+                            lookup = IpamManager(self.cfg).lease_for
+                        except DemoError as exc:
+                            self.emit(f"   ! lease check unavailable: {str(exc).splitlines()[0]}")
+                            lookup = None
+                        if lookup:
+                            verify_leases(results, lookup, wait, self.cfg.dhcp.lease_check_interval,
+                                          progress=lambda m: self.emit("   " + m))
+                        else:
+                            for x in results:
+                                if x.operation == "request" and x.ok and x.ip:
+                                    x.lease_check = "unavailable"
                     for res in results:
                         record_dhcp(ledger, res)
-                    ok = sum(1 for x in results if x.ok)
-                    r.data = {"provider": prov.name, "operations": ops, "ok": ok, "total": len(results)}
-                    r.detail = f"{prov.name}: {ok}/{len(results)} operations succeeded ({', '.join(ops)})"
-                    r.status = "ok" if ok == len(results) else "warn"
+                    totals = dora_totals(results)
+                    follow = [x for x in results if x.operation != "request"]
+                    r.data = {"provider": prov.name, "operations": ops, "totals": totals,
+                              "ok": sum(1 for x in results if x.ok), "total": len(results)}
+                    r.detail = f"{prov.name}: " + format_totals(totals)
+                    if follow:
+                        r.detail += f"; {ops[-1]} {sum(1 for x in follow if x.ok)}/{len(follow)}"
                     for bad in [x for x in results if not x.ok][:5]:
-                        self.emit(f"   ! {bad.asset_id} {bad.operation}: {bad.message}")
+                        self.emit(f"   ! {bad.asset_id} {bad.operation}: {bad.outcome}: {bad.message}")
+                    if opts.dry_run:
+                        r.status = "ok"
+                    elif totals["leases"] == 0:
+                        r.status = "failed"
+                    else:
+                        r.status = "ok" if all(x.ok for x in results) and not totals["pending"] else "warn"
 
                 step(nm("Synthetic DHCP traffic"), dhcp)
 

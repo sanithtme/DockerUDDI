@@ -134,10 +134,13 @@ class Dora(NativeCase):
 
     def test_dras_counters_are_parsed(self):
         out = "Discoveries sent:      1\nOffers Received:       1\nRequests sent:         1\nAcks Received:         1\nCompleted:             1\n"
-        runner = lambda cmd, timeout: subprocess.CompletedProcess(cmd, 0, out, "")
+        def runner(cmd, timeout):   # dras writes the lease line it was given with -o (observed format)
+            Path(cmd[cmd.index("-o") + 1]).write_text(f"{cmd[cmd.index('-a') + 1]} 10.10.1.200     - 10.20.7.3       GIADDR:10.10.1.123\n")
+            return subprocess.CompletedProcess(cmd, 0, out, "")
         p = DRADHCPProvider("10.20.7.3", DraConfig(relay_agent_ip="10.10.1.123", use_sudo=False, lease_dir=str(self.tmp / "d")), 67, runner=runner)
-        res = p.request(make_asset(1))
+        res = p.perform("request", make_asset(1))      # the path the CLI and demo traffic use
         self.assertTrue(res.ok); self.assertEqual(res.dora, {"discover": 1, "offer": 1, "request": 1, "ack": 1})
+        self.assertEqual((res.ip, res.outcome), ("10.10.1.200", "dora-complete"))
 
 
 if __name__ == "__main__":

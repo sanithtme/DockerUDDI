@@ -25,6 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 from demo_realm import open_no_redirect
+from demo_apikey import ApiKeyError, clean_api_key
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
@@ -115,6 +116,10 @@ class AssetInsightsClient:
             raise AssetSourceError(
                 f"environment variable {self.cfg.api_key_env} is not set. Export your Infoblox API "
                 "key (portal: Profile > User API Keys, or a service-user key) before running.")
+        try:
+            key = clean_api_key(key)
+        except ApiKeyError as exc:
+            raise AssetSourceError(str(exc)) from None
         headers = {"Authorization": f"{self.cfg.auth_scheme} {key}".strip(),
                    "Content-Type": "application/json", "Accept": "application/json",
                    "User-Agent": "asset-insights-ddi-demo/0.2.0"}

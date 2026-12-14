@@ -817,8 +817,11 @@ class H(BaseHTTPRequestHandler):
                 global _session_api_key
                 body=self._body(); key=str(body.get("infoblox_api_key") or "").strip()
                 if not key: return self._json({"error":"Infoblox API key is required"},400)
+                from demo_apikey import ApiKeyError, clean_api_key, key_hint
+                try: key=clean_api_key(key)
+                except ApiKeyError as e: return self._json({"error":str(e)},400)
                 _session_api_key=key
-                return self._json({"configured":True,"persisted":False})
+                return self._json({"configured":True,"persisted":False,"warning":key_hint(key) or None})
             if path=="/api/readiness": return self._json(run_readiness())
             if path=="/api/config":
                 try: return self._json(save_config((self._body() or {}).get("values")))

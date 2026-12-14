@@ -597,7 +597,10 @@ async function validate() {
   if (!key && !x.authed) { toast('Paste the Infoblox API key first.', 'warn'); $('#apiKey').focus(); return; }
   await busy($('#validateBtn'), 'Checking entitlements…', async () => {
     try {
-      if (key) { await wsApi('/credentials', { method: 'POST', body: { infoblox_api_key: key } }); $('#apiKey').value = ''; }
+      if (key) {
+        const c = await wsApi('/credentials', { method: 'POST', body: { infoblox_api_key: key } }); $('#apiKey').value = '';
+        if (c?.warning) toast(c.warning, 'warn');   // unusual key shape (length / non-hex only, never the key)
+      }
       const r = await wsApi('/readiness', { method: 'POST', body: {} });
       await refresh();
       toast(r.deployment_ready ? 'API key valid. All deployment prerequisites passed.' : 'Some access checks failed. See the cards below.', r.deployment_ready ? '' : 'warn');

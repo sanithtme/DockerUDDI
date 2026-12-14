@@ -133,6 +133,8 @@ class IpamManager:
         self.client = client or DdiClient(cfg, section="ipam")
         self._sleep = sleep
         self.dhcp_host = self._resolve_dhcp_host()
+        self._space_checked = False
+        self.space_note = ""      # set when an earlier IP space of this deployment is used
 
     def _tags(self) -> dict[str, str]:
         return {TAG_KEY: self.z.managed_tag}
@@ -163,9 +165,36 @@ class IpamManager:
             raise DdiApiError(f"DHCP host matched {server!r} but returned invalid id {host_id!r}")
         return host_id
 
+    def _space_by_name(self, name: str) -> dict[str, Any] | None:
+        rows = self.client.list("ipam/ip_space", f'name=="{_q(name)}"')
+        return next((r for r in rows if r.get("name") == name), None)
+
+    def _pick_space(self) -> None:
+        """Use an earlier IP space of this deployment (ipam.legacy_ip_spaces) when it exists with the managed tag.
+        The DHCP host stays tied to the first IP space it served, so creating a second one is refused by the API
+        (observed 2026-12-14: 'this onPrem host ... is assigned to ip_space: demo-demo-<id>'). A space with the
+        right name but without the tag is never adopted."""
+        if self._space_checked:
+            return
+        self._space_checked = True
+        for name in self.z.legacy_ip_spaces:
+            if not name or name == self.z.ip_space:
+                continue
+            old = self._space_by_name(name)
+            if old is None:
+                continue
+            if not self._ours(old):
+                raise DdiApiError(
+                    f"IP space {name!r} (this deployment's earlier name) exists but has no {TAG_KEY}="
+                    f"{self.z.managed_tag} tag, so it is not used. Ask an administrator to check who created it.")
+            self.space_note = (f"using this deployment's earlier IP space {name!r} instead of {self.z.ip_space!r}: "
+                               "its DHCP host is already assigned to it")
+            self.z.ip_space = name
+            return
+
     def _find_space(self) -> dict[str, Any] | None:
-        rows = self.client.list("ipam/ip_space", f'name=="{_q(self.z.ip_space)}"')
-        return next((r for r in rows if r.get("name") == self.z.ip_space), None)
+        self._pick_space()
+        return self._space_by_name(self.z.ip_space)
 
     def _find_subnet(self, spec: SubnetSpec, space_id: str) -> dict[str, Any] | None:
         rows = self.client.list("ipam/subnet", f'address=="{spec.address}" and space=="{_q(space_id)}"')
@@ -177,8 +206,10 @@ class IpamManager:
 
     # ------------------------------------------------------------------ apply
     def apply(self, dry_run: bool = False) -> IpamApplyResult:
+        space = self._find_space()           # may switch to this deployment's earlier IP space
         res = IpamApplyResult(dry_run=dry_run, space=self.z.ip_space)
-        space = self._find_space()
+        if self.space_note:
+            res.notes.append(self.space_note)
         if space is None:
             if not self.z.create_ip_space:
                 raise DdiApiError(
@@ -234,7 +265,15 @@ class IpamManager:
     def _create_subnet(self, spec: SubnetSpec, space_id: str) -> dict[str, Any]:
         body = {"space": space_id, "address": spec.address, "cidr": spec.cidr, "name": spec.name,
                 "dhcp_host": self.dhcp_host, "tags": self._tags()}
-        subnet = self.client.create("ipam/subnet", body)
+        try:
+            subnet = self.client.create("ipam/subnet", body)
+        except DdiApiError as exc:
+            if exc.status == 400 and "assigned to ip_space" in str(exc):
+                raise DdiApiError(
+                    f"{exc} -- The DHCP host {self.dhcp_host} already serves another IP space, and a DHCP host "
+                    "serves only one. If that space belongs to this deployment, add its name to "
+                    "ipam.legacy_ip_spaces; nothing was changed.", 400) from None
+            raise
         if subnet.get("dhcp_host") != self.dhcp_host:
             try:  # leave nothing behind that claims a server which will not serve it
                 self.client.delete(subnet["id"])
@@ -321,6 +360,12 @@ class IpamManager:
     # ------------------------------------------------------------------ read-only helpers
     def hosts(self) -> list[dict[str, Any]]:
         return self.client.list("dhcp/host")
+
+    def lease_for(self, address: str) -> dict[str, Any] | None:
+        """The lease record for one address, or None. Filtered by address so a large tenant is not scanned."""
+        ipaddress.ip_address(address)          # never put an unchecked value into a filter
+        rows = self.client.list("dhcp/lease", f'address=="{address}"', limit=10)
+        return next((r for r in rows if str(r.get("address") or "") == address), None)
 
     def leases(self, mac: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
         """Read leases back. Field names are not verified, so --mac is a case-insensitive substring

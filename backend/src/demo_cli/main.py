@@ -17,7 +17,9 @@ from asset_discovery import AssetInsightsClient, IPPolicy, dedupe_assets, normal
 from demo_core.config import Config, load_config
 from demo_core.errors import ConfigError, DemoError
 from demo_core.models import Asset
-from generators.dhcp import OPERATIONS, DRADHCPProvider, NativeDHCPProvider, build_dhcp_provider, default_mac_prefix, run_dhcp_operation, synthetic_mac
+from generators.dhcp import (OPERATIONS, DRADHCPProvider, NativeDHCPProvider, build_dhcp_provider, default_mac_prefix,
+                             dora_totals, format_totals, run_dhcp_operation, send_problems, synthetic_clients,
+                             synthetic_mac, verify_leases)
 from generators.dns import DNSTrafficGenerator, RunSummary, edns_options_for, expand_ip_streams
 from generators.domains import StaticDomainSelector, parse_domain_entries
 from ddi_zones import DdiApiError, IpamManager, ZoneManager, parse_ipam_specs, relay_scope_problem
@@ -522,12 +524,8 @@ def cmd_dhcp_synthetic(cfg: Config, args: argparse.Namespace) -> int:
     if not args.no_ensure_network:
         _ensure_dhcp_network(cfg, args.dry_run)
 
-    clients = []
-    for i in range(args.start, args.start + args.count):
-        hostname = f"{args.hostname_prefix}-{i:04d}"
-        mac = _synthetic_mac(args.mac_prefix, i)
-        clients.append(Asset(asset_id=hostname, hostname=hostname, mac=mac, macs=[mac],
-                             device_type="synthetic-dhcp-client", source="synthetic"))
+    clients = synthetic_clients(args.count, start=args.start, mac_prefix=args.mac_prefix,
+                                hostname_prefix=args.hostname_prefix or cfg.dhcp.hostname_prefix)
 
     state_dir = Path(args.state_dir)
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -539,26 +537,59 @@ def cmd_dhcp_synthetic(cfg: Config, args: argparse.Namespace) -> int:
     # Prefer the image's capability-scoped dras (binds UDP 67 without root); synthetic mode still works
     # without it through the built-in relay client (which needs root to bind UDP 67).
     use_dras = cfg.dhcp.provider in ("auto", "dra") and shutil.which(cfg.dhcp.dra.binary) is not None
+    if cfg.dhcp.provider == "dra" and not use_dras:
+        raise ConfigError(f"dhcp.provider is 'dra' but '{cfg.dhcp.dra.binary}' is not on PATH; rebuild the image "
+                          "or set dhcp.provider: native")
     provider = (DRADHCPProvider(cfg.dhcp.server, cfg.dhcp.dra, cfg.dhcp.port, dry_run=args.dry_run) if use_dras else
                 NativeDHCPProvider(cfg.dhcp.server, cfg.dhcp.dra, cfg.dhcp.native, cfg.dhcp.port, dry_run=args.dry_run))
+    if not use_dras:
+        print(f"Provider: built-in native relay client, because '{cfg.dhcp.dra.binary}' is "
+              + ("not installed." if cfg.dhcp.provider == "auto" else f"not selected (dhcp.provider: {cfg.dhcp.provider})."),
+              flush=True)
     import demo_allocator
     with (contextlib.nullcontext() if args.dry_run else demo_allocator.dhcp_lock()):   # one runtime on UDP 67 at a time
+        if not args.dry_run:
+            problems = send_problems(cfg, provider)
+            if problems:
+                raise ConfigError("DHCP not sent:\n  - " + "\n  - ".join(problems))
         results = run_dhcp_operation(provider, args.dhcp_operation, clients,
                                      0.0 if args.dry_run else cfg.dhcp.delay_between)
+    wait = cfg.dhcp.lease_check_seconds if args.lease_wait is None else args.lease_wait
+    if not args.dry_run and args.dhcp_operation == "request" and wait > 0 and any(r.ok for r in results):
+        _check_leases(cfg, results, wait)
     ledger = ledger_for(cfg)
     for r in results:
         record_dhcp(ledger, r)
-    text = _table(["CLIENT", "OP", "OK", "MAC", "LEASE/OFFER", "MESSAGE"],
-                  [(r.asset_id, r.operation, "yes" if r.ok else "NO", r.mac, r.ip, r.message)
-                   for r in results])
-    text += f"\n\nsynthetic clients: {len(clients)}; state: {state_dir / 'clients.json'}"
+    text = _table(["CLIENT", "OUTCOME", "MAC", "LEASE", "IN PORTAL", "MESSAGE"],
+                  [(r.asset_id, r.outcome, r.mac, r.ip, r.lease_check or "-", r.message) for r in results])
+    text += f"\n\n{format_totals(dora_totals(results))}" if args.dhcp_operation == "request" else ""
+    text += f"\nsynthetic clients: {len(clients)}; state: {state_dir / 'clients.json'}"
     if args.dry_run:
         text += "\nDRY RUN: no DHCP packets were sent."
     else:
         text += ("\nProvider: dras (capability-scoped DHCP relay simulator)." if use_dras else
-                 "\nProvider: built-in native relay-style DHCP (dras not installed).")
+                 "\nProvider: built-in native relay-style DHCP.")
+        if any(r.lease_check == "pending" for r in results):
+            text += ("\nSome leases are not visible in the portal yet (they have taken a few minutes); check later "
+                     "with: demo ipam leases --mac <MAC>")
     _out([r.to_dict() for r in results], text)
     return 0 if all(r.ok for r in results) else 3
+
+
+def _check_leases(cfg: Config, results: list, wait: float) -> None:
+    """Look the granted leases up in the portal; failures to look up are reported, never fatal."""
+    print(f"Checking that the leases appear in the portal (up to {wait:.0f}s)…", flush=True)
+    try:
+        mgr = IpamManager(cfg)
+        lookup = mgr.lease_for
+    except (DemoError, DdiApiError) as exc:
+        print(f"   lease check unavailable: {str(exc).splitlines()[0]}", flush=True)
+        for r in results:
+            if r.ok and r.ip:
+                r.lease_check = "unavailable"
+        return
+    verify_leases(results, lookup, wait, cfg.dhcp.lease_check_interval,
+                  progress=lambda m: print("   " + m, flush=True))
 
 
 def _zone_manager(cfg: Config) -> ZoneManager:
@@ -912,13 +943,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = h.add_parser("synthetic", help="DHCP traffic from generated clients (not Asset Insights)")
     p.add_argument("--count", type=int, default=5, help="number of synthetic clients (default 5)")
     p.add_argument("--start", type=int, default=1, help="starting client number (default 1)")
-    p.add_argument("--hostname-prefix", default="demo-dhcp", help="hostname prefix")
+    p.add_argument("--hostname-prefix", default=None,
+                   help="hostname prefix (default dhcp.hostname_prefix: dhcp-<short deployment id> in the unified demo)")
     p.add_argument("--mac-prefix", default=default_mac_prefix(), help="3-octet locally administered MAC prefix")
     p.add_argument("--operation", dest="dhcp_operation", choices=["discover", "request"], default="request",
                    help="discover only, or full DORA request (default request)")
     p.add_argument("--state-dir", default="state/dhcp-synthetic", help="synthetic client state directory")
     p.add_argument("--no-ensure-network", action="store_true",
                    help="do not create/confirm the deployment's IP space, subnet and range first")
+    p.add_argument("--lease-wait", type=float, default=None,
+                   help="seconds to wait for leases to appear in the portal (default dhcp.lease_check_seconds; 0 = skip)")
     p.add_argument("--dry-run", action="store_true", help="show clients/packets but send nothing")
     p.set_defaults(func=cmd_dhcp_synthetic)
 

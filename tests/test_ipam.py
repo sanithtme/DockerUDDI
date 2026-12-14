@@ -141,7 +141,7 @@ class Apply(IpamCase):
 
     def test_host_already_serving_another_space_gives_the_apis_message(self):
         self.state.host_space[HOST] = "ipam/ip_space/other"
-        with self.assertRaisesRegex(DdiApiError, "different IP space"):
+        with self.assertRaisesRegex(DdiApiError, "assigned to ip_space.*serves only one.*nothing was changed"):
             IpamManager(self.cfg()).apply()
 
     def test_existing_subnet_gets_the_host_reassigned(self):

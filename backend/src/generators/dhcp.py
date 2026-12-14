@@ -21,9 +21,11 @@ Known limits (documented, not hidden)
 * dras requests a lease for the asset's *MAC*. The IP the server hands out only equals the
   third-party asset IP if the demo tenant has a matching fixed address / reservation for that
   MAC. The lease actually granted is recorded and reported.
-* dras output format beyond "no replies received" and the DORA summary counters is not
-  documented, so success detection is best-effort: exit code, "no replies received", and the
-  "Acks Received" counter when present.
+* Success is never inferred from the exit code alone: a request succeeds only when dras reports at
+  least one ACK and its lease file names the leased address (observed format 2026-12-14:
+  '<MAC> <yiaddr> <hostname|-> <server id> GIADDR:<relay> OPT:51:<hex> CTIME:<epoch> ...').
+* Each client gets an ``outcome``: dora-complete, no-offer, offer-no-ack, nak, failed or dry-run.
+  ``verify_leases`` then looks each leased address up in the portal (confirmed / pending / unavailable).
 """
 from __future__ import annotations
 
@@ -68,6 +70,8 @@ class DHCPResult:
     timestamp: str = field(default_factory=utcnow_iso)
     # DORA message counts for this client: discover/request sent, offer/ack/nak received (empty when unknown).
     dora: dict[str, int] = field(default_factory=dict)
+    outcome: str = ""          # see outcome_for()
+    lease_check: str = ""      # confirmed | pending | unavailable | '' (not checked)
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -94,8 +98,30 @@ class DHCPProvider(ABC):
         if operation not in OPERATIONS:
             raise ConfigError(f"unknown DHCP operation {operation!r}; use one of {OPERATIONS}")
         if not asset.dhcp_eligible:
-            return DHCPResult(asset.asset_id, operation, False, message="skipped: no validated MAC")
-        return getattr(self, operation)(asset)
+            return DHCPResult(asset.asset_id, operation, False, message="skipped: no validated MAC", outcome="skipped")
+        res = getattr(self, operation)(asset)
+        res.outcome = res.outcome or outcome_for(res)
+        return res
+
+
+def outcome_for(res: DHCPResult) -> str:
+    """Where the exchange ended, from the counted messages (never from the exit code alone)."""
+    if res.dry_run:
+        return "dry-run"
+    d = res.dora
+    if d.get("nak"):
+        return "nak"
+    if d.get("ack"):
+        if not res.ok:
+            return "failed"            # e.g. ACK counted but no leased address recorded
+        return "dora-complete" if res.operation == "request" else "ack"
+    if d.get("offer") and res.operation == "discover" and res.ok:
+        return "offer"
+    if d.get("offer"):
+        return "offer-no-ack"
+    if d.get("discover") or "no replies" in res.message:
+        return "no-offer"
+    return "ok" if res.ok else "failed"    # e.g. a RELEASE, which has no reply to count
 
 
 # --------------------------------------------------------------------------- mock
@@ -129,7 +155,7 @@ class MockDHCPProvider(DHCPProvider):
 
     def discover(self, asset: Asset) -> DHCPResult:
         self._record("discover", asset)
-        return DHCPResult(asset.asset_id, "discover", True, asset.mac, message="mock OFFER")
+        return DHCPResult(asset.asset_id, "discover", True, asset.mac, message="mock OFFER", dora={"discover": 1, "offer": 1})
 
     def request(self, asset: Asset) -> DHCPResult:
         self._record("request", asset)
@@ -140,7 +166,8 @@ class MockDHCPProvider(DHCPProvider):
                 self._next += 1
                 self._leases[asset.mac or ""] = ip
                 self._persist()
-        return DHCPResult(asset.asset_id, "request", True, asset.mac, ip, "mock ACK")
+        return DHCPResult(asset.asset_id, "request", True, asset.mac, ip, "mock ACK",
+                          dora={"discover": 1, "offer": 1, "request": 1, "ack": 1})
 
     def renew(self, asset: Asset) -> DHCPResult:
         self._record("renew", asset)
@@ -148,7 +175,7 @@ class MockDHCPProvider(DHCPProvider):
             ip = self._leases.get(asset.mac or "")
         if ip is None:
             return DHCPResult(asset.asset_id, "renew", False, asset.mac, message="mock NAK: no lease")
-        return DHCPResult(asset.asset_id, "renew", True, asset.mac, ip, "mock ACK (renewed)")
+        return DHCPResult(asset.asset_id, "renew", True, asset.mac, ip, "mock ACK (renewed)", dora={"request": 1, "ack": 1})
 
     def release(self, asset: Asset) -> DHCPResult:
         self._record("release", asset)
@@ -279,13 +306,24 @@ class DRADHCPProvider(DHCPProvider):
         if "no replies received" in low:   # dras also exits 1 here; the reason is more useful than the code
             base.message = "no replies received from DHCP server"
         elif "must be run as root" in low:
-            base.message = f"exit code {proc.returncode} (dras lacks privileges: {out.strip().splitlines()[-1].strip()})"
+            base.message = (f"exit code {proc.returncode}: dras has no permission for UDP {self.port} / raw sockets "
+                            f"({out.strip().splitlines()[-1].strip()}). Check: getcap $(which {self.cfg.binary}) shows "
+                            "cap_net_bind_service,cap_net_raw=ep, and the container keeps NET_BIND_SERVICE/NET_RAW.")
         elif proc.returncode != 0:
             base.message = f"exit code {proc.returncode}"
             if "password is required" in low or "a terminal is required" in low:
                 base.message += " (sudo needs a password: configure passwordless sudo for dras)"
-        elif acks and int(acks.group(1)) == 0 and op != "discover":
-            base.message = "server sent no ACK"
+        elif base.dora.get("nak"):
+            base.message = "server sent NAK (range exhausted, or the address is reserved for another client?)"
+        elif op == "discover":
+            if base.dora.get("offer", 0) == 0 and "offer" in base.dora:
+                base.message = "no OFFER received"
+            else:
+                base.ok, base.message = True, "ok"
+        elif acks is None:
+            base.message = f"dras finished without an ACK count in its output: {op} not confirmed"
+        elif int(acks.group(1)) == 0:
+            base.message = "OFFER received but no ACK" if base.dora.get("offer") else "no OFFER received"
         else:
             base.ok, base.message = True, "ok"
         return base, out
@@ -323,8 +361,9 @@ class DRADHCPProvider(DHCPProvider):
             res.ip = self._parse_lease_file(lease_file)
             if res.ip:
                 self._save_lease(asset, res.ip)
-            else:
-                res.message = "ok (lease IP not captured: output lease file empty/unparseable)"
+                res.message = f"ACK {res.ip}"
+            else:   # an ACK without a recorded address is not a confirmed lease
+                res.ok, res.message = False, "ACK counted but dras wrote no leased address: lease not confirmed"
         return res
 
     def renew(self, asset: Asset) -> DHCPResult:
@@ -634,3 +673,126 @@ def synthetic_clients(count: int, start: int = 1, hostname_prefix: str = "demo-d
     return [Asset(asset_id=f"{hostname_prefix}-{i:04d}", hostname=f"{hostname_prefix}-{i:04d}", mac=synthetic_mac(prefix, i),
                   macs=[synthetic_mac(prefix, i)], device_type="synthetic-dhcp-client", source="synthetic", tags=["demo-synthetic"])
             for i in range(start, start + count)]
+
+
+# --------------------------------------------------------------------------- checks before sending
+def _udp_port_in_use(port: int, proc_file: str = "/proc/net/udp") -> bool | None:
+    """True when something on this host already holds UDP ``port`` (IPv4), None when it cannot be read."""
+    try:
+        lines = Path(proc_file).read_text().splitlines()[1:]
+    except OSError:
+        return None
+    want = f"{port:04X}"
+    return any(len(f := ln.split()) > 1 and f[1].rsplit(":", 1)[-1].upper() == want for ln in lines)
+
+
+def _has_file_caps(path: str) -> bool | None:
+    """True when the binary carries file capabilities (security.capability), None when it cannot be read."""
+    import os
+    try:
+        return bool(os.getxattr(path, "security.capability"))
+    except OSError as exc:
+        return False if exc.errno in (errno.ENODATA, getattr(errno, "ENOATTR", errno.ENODATA)) else None
+    except AttributeError:            # not Linux
+        return None
+
+
+def send_problems(cfg: Config, provider: DHCPProvider, proc_udp: str = "/proc/net/udp") -> list[str]:
+    """Why DHCP would fail before a packet is sent: missing dras or its capabilities, UDP port already in
+    use, or a relay address this host does not own. Empty list = go ahead. Mock providers are not checked."""
+    import os
+    if isinstance(provider, MockDHCPProvider):
+        return []
+    problems: list[str] = []
+    if isinstance(provider, DRADHCPProvider):
+        problems += provider.check_binaries()
+        path = shutil.which(cfg.dhcp.dra.binary)
+        if path and not provider.cfg.use_sudo and (hasattr(os, "geteuid") and os.geteuid() != 0):
+            caps = _has_file_caps(path)
+            if caps is False:
+                problems.append(f"{path} has no file capabilities, so it cannot bind UDP {provider.port} as a normal "
+                                "user. The image sets them with: setcap cap_net_bind_service,cap_net_raw+ep "
+                                f"{path} (rebuild the image if this is missing).")
+        listen = provider.port
+    else:
+        listen = getattr(getattr(provider, "native", None), "listen_port", 67)
+    if _udp_port_in_use(listen, proc_udp):
+        problems.append(f"UDP port {listen} is already in use on this host (another DHCP server, relay or client). "
+                        f"Check: ss -ulpn | grep ':{listen} '")
+    relays = {cfg.dhcp.dra.relay_agent_ip} | {e.get("relay") for e in cfg.dhcp.dra.relay_map}
+    for relay in sorted(r for r in relays if r):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.bind((relay, 0))         # an ephemeral port needs no privilege; only ownership of the address
+        except OSError as exc:
+            if exc.errno == errno.EADDRNOTAVAIL:
+                problems.append(f"relay address (giaddr) {relay} is not an address of this host, so the server's "
+                                "reply could not be received. Use this host's own address (ip -4 addr).")
+        finally:
+            s.close()
+    return problems
+
+
+# --------------------------------------------------------------------------- totals and lease check
+def dora_totals(results: list[DHCPResult]) -> dict[str, int]:
+    """Counts across the request results of one run (the numbers the CLI and GUI report)."""
+    req = [r for r in results if r.operation == "request"]
+    t = {"clients": len(req), "discover": 0, "offer": 0, "request": 0, "ack": 0, "nak": 0}
+    for r in req:
+        for k in ("discover", "offer", "request", "ack", "nak"):
+            t[k] += int(r.dora.get(k, 0) or 0)
+    t["leases"] = sum(1 for r in req if r.ok and r.ip and not r.dry_run)
+    t["failed"] = sum(1 for r in req if not r.ok and not r.dry_run)
+    for state in ("confirmed", "pending", "unavailable"):
+        t[state] = sum(1 for r in req if r.lease_check == state)
+    return t
+
+
+def format_totals(t: dict[str, int]) -> str:
+    line = (f"clients {t['clients']}: DISCOVER {t['discover']}, OFFER {t['offer']}, REQUEST {t['request']}, "
+            f"ACK {t['ack']}, NAK {t['nak']}; leases {t['leases']}, failed {t['failed']}")
+    if t["confirmed"] or t["pending"] or t["unavailable"]:
+        line += (f"; in portal: confirmed {t['confirmed']}, not visible yet {t['pending']}, "
+                 f"check unavailable {t['unavailable']}")
+    return line
+
+
+def _mentions_mac(record: Any, mac: str | None) -> bool:
+    """The lease record names this client's MAC. The lease field names are not documented, so the whole
+    record is searched, in the usual separators (aa:bb:.., aa-bb-.., aabb..)."""
+    if not mac:
+        return True
+    text = json.dumps(record).lower()
+    m = mac.lower()
+    return any(form in text for form in (m, m.replace(":", "-"), m.replace(":", "")))
+
+
+def verify_leases(results: list[DHCPResult], lookup: Callable[[str], Any], wait_seconds: float,
+                  interval: float = 20.0, sleep: Callable[[float], None] = time.sleep,
+                  clock: Callable[[], float] = time.monotonic,
+                  progress: Callable[[str], None] | None = None) -> None:
+    """Look each leased address up in the portal (``lookup(ip)`` returns a record or None) until all are
+    found or ``wait_seconds`` passes. Sets ``lease_check``: confirmed, pending (not visible yet: leases have
+    taken minutes to appear) or unavailable (the lookup itself failed). Leases are never released here."""
+    todo = [r for r in results if r.operation == "request" and r.ok and r.ip and not r.dry_run]
+    if not todo:
+        return
+    deadline = clock() + max(0.0, wait_seconds)
+    while True:
+        for r in todo:
+            if r.lease_check == "confirmed":
+                continue
+            try:
+                rec = lookup(r.ip)
+            except Exception as exc:          # API errors must not turn a granted lease into a failure
+                r.lease_check = "unavailable"
+                log.info("lease lookup for %s failed: %s", r.ip, str(exc).splitlines()[0])
+                continue
+            r.lease_check = "confirmed" if rec and _mentions_mac(rec, r.mac) else "pending"
+        left = [r for r in todo if r.lease_check == "pending"]
+        if not left or clock() + interval > deadline:
+            return
+        if progress:
+            progress(f"{len(todo) - len(left)}/{len(todo)} lease(s) visible in the portal; checking again in "
+                     f"{interval:.0f}s")
+        sleep(interval)

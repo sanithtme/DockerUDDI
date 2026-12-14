@@ -173,9 +173,14 @@ class Apply(DdiCase):
         with self.assertRaisesRegex(DdiApiError, "view 'nope' not found"):
             ZoneManager(missing).apply()
 
-    def test_permission_error_explains_the_role(self):
+    def test_auth_errors_explain_key_or_role(self):
         os.environ["INFOBLOX_API_KEY"] = "wrong"
-        with self.assertRaisesRegex(DdiApiError, "HTTP 401.*DDI DNS Operator"):
+        with self.assertRaisesRegex(DdiApiError, "HTTP 401.*did not accept the API key") as cm:
+            ZoneManager(self.cfg()).apply()
+        self.assertNotIn("DNS Operator", str(cm.exception))      # a 401 is not a missing role
+        self.assertNotIn("wrong", str(cm.exception))             # the key itself is never echoed
+        os.environ["INFOBLOX_API_KEY"] = "bad\x01key"
+        with self.assertRaisesRegex(DdiApiError, "malformed: unexpected character at position 4 of 7"):
             ZoneManager(self.cfg()).apply()
         os.environ.pop("INFOBLOX_API_KEY")
         with self.assertRaisesRegex(DdiApiError, "INFOBLOX_API_KEY is not set"):

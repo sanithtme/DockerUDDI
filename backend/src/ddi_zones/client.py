@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.parse
 from demo_realm import open_no_redirect
+from demo_apikey import ApiKeyError, clean_api_key, key_hint
 import urllib.request
 from typing import Any, Callable
 
@@ -58,6 +59,10 @@ class DdiClient:
         key = os.environ.get(self.z.api_key_env)
         if not key:
             raise DdiApiError(f"environment variable {self.z.api_key_env} is not set")
+        try:
+            key = clean_api_key(key)
+        except ApiKeyError as exc:
+            raise DdiApiError(str(exc)) from None
         return {"Authorization": f"Token {key}", "Content-Type": "application/json",
                 "Accept": "application/json", "User-Agent": "asset-insights-ddi-demo/0.4"}
 
@@ -78,11 +83,15 @@ class DdiClient:
                 return json.loads(raw) if raw.strip() else {}
             except urllib.error.HTTPError as exc:
                 text = _error_text(exc.read() if exc.fp else b"")
-                if exc.code in (401, 403):
+                if exc.code == 401:
                     raise DdiApiError(
-                        f"HTTP {exc.code} on {method} {path} ({text or 'no detail'}). The API key needs a "
-                        "DNS role (DDI DNS Operator or Manager); an Asset Insights-only key will not do.",
-                        exc.code) from exc
+                        f"HTTP 401 on {method} {path} ({text or 'no detail'}). The portal did not accept the API "
+                        "key: check it is set, current and for this realm. " + self._key_hint(), 401) from exc
+                if exc.code == 403:
+                    raise DdiApiError(
+                        f"HTTP 403 on {method} {path} ({text or 'no detail'}). The key was accepted but lacks "
+                        "permission: it needs a DDI role (DNS/DHCP/IPAM Operator or Manager); an Asset "
+                        "Insights-only key will not do.", 403) from exc
                 if exc.code not in (429, 500, 502, 503, 504):
                     raise DdiApiError(f"HTTP {exc.code} on {method} {path}: {text}", exc.code) from exc
                 last = f"HTTP {exc.code} {text}".strip()
@@ -95,7 +104,12 @@ class DdiClient:
             if attempt == self.z.max_attempts:
                 break
             self._sleep(wait if wait is not None else min(30.0, 1.0 * 2 ** (attempt - 1)))
-        raise DdiApiError(f"{method} {path}: giving up after {self.z.max_attempts} attempts ({last})")
+        hint = self._key_hint() if last.startswith("HTTP 5") else ""
+        raise DdiApiError(f"{method} {path}: giving up after {self.z.max_attempts} attempts ({last})"
+                          + (" " + hint if hint else ""))
+
+    def _key_hint(self) -> str:
+        return key_hint(os.environ.get(self.z.api_key_env) or "")
 
     # -- helpers
     def list(self, path: str, filter_expr: str | None = None, limit: int = 1000) -> list[dict[str, Any]]:
