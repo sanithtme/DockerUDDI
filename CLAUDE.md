@@ -309,3 +309,8 @@ Administrator view (2026-12-11):
   - Otherwise: the administrator code from `demo-workspace admin-code` (hash in `admin-code.json` beside the registry). It is entered under "Administrator" in the rail and kept per browser tab.
 - **Forwarding:** the portal sends `X-Infoblox-Demo-Admin` to the container, which trusts it only with its runtime token. `INFOBLOX_DEMO_ADMIN_EDIT=1` still applies per container.
 - **SE view:** steps 2 and 3 hide administrator detail (the per-check list; Traffic & telemetry is under Advanced). The code is not a security boundary against Docker or root users.
+SE and administrator access (2026-12-14, prepared, not applied): `docs/ACCESS_AND_PERMISSIONS.md`.
+- **SEs:** port forward only, through the SSM document `InfobloxDemoCenter-PortForward` (remote port fixed to 8787; `docs/iam/se-ssm-policy.example.json` denies shells and `SendCommand`).
+- **Administrators:** shell through SSM Run As (`demo-admin`).
+- **Service account:** the portal and expiry report run as `infoblox-demo` (drop-ins in `deploy/systemd/service-account/`), the only account in `docker`.
+- **`demo-workspace start`** recreates a drifted container when idle.

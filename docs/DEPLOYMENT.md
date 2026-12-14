@@ -32,6 +32,8 @@ git pull --ff-only
 docker build -t infoblox-nios-xaas-demo-backend-mvp:1.3.0 .
 ```
 
+To keep SEs out of the controller shell and Docker (port forward only, portal as a service account), follow `docs/ACCESS_AND_PERMISSIONS.md`.
+
 After a controller reboot nothing is started by hand. Docker and the portal are enabled at boot, and workspace containers run with `--restart unless-stopped`. SEs paste their API key again, and a deploy that was running is resumed from step 4.
 
 Both the installer and the Workspace Manager use this image tag.

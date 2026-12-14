@@ -134,6 +134,17 @@ New in 1.3.0:
 - **Deploy checks it before creating anything.** Previously a full gateway (`VpnConnectionLimitExceeded`) failed after the NIOS-XaaS service had been created. Now a real deploy stops first with "This run made no changes". A dry run only warns and still saves the plan. A resume does not count the deployment's own VPNs.
 - **Tests:** 489 offline. Not run against live AWS.
 
+## Separate SE and administrator access on the controller (prepared, not applied)
+
+- **Why:** every SSM shell ran as `ssm-user`, which is in the `docker` group, and the test SSO role was AWSAdministratorAccess. Any SE with a shell could stop or start any container, read every workspace and issue the administrator code.
+- **New guide:** `docs/ACCESS_AND_PERMISSIONS.md`, with the target model, AWS and controller steps, checks and rollback.
+- **SSM document** `deploy/ssm/InfobloxDemoCenter-PortForward.json`: a port forward whose remote port is fixed to 8787.
+- **`docs/iam/se-ssm-policy.example.json`** now allows only that document, with `ssm:SessionDocumentAccessCheck`. It denies every other session document and `ssm:SendCommand`, so SEs get no shell.
+- **New `docs/iam/admin-ssm-policy.example.json`:** shell plus port forward on the controller, and start or stop of the controller. Administrators use SSM Run As (`SSMSessionRunAs = demo-admin`).
+- **Service account:** systemd drop-ins `deploy/systemd/service-account/{portal,expiry}.conf` run the portal and the expiry report as `infoblox-demo` from `/opt/infoblox-demo`. Only that account is in the `docker` group and owns `/var/lib/infoblox-nios-xaas-demo*`.
+- **`demo-workspace start` now recreates an out-of-date container**, for example an older image or another uid:gid, keeping its files, customer and realm. It never does so while a job runs. Previously it only restarted the old container, so "stop, then start" did not pick up a new image.
+- **Tests:** `tests/test_access_permissions.py`. Nothing applied to AWS or a controller.
+
 ## Deploy output no longer says "OK" for a check that failed
 
 - **A BGP timeout** now ends with `⚠ TIMED OUT: Waiting for selected IPsec/BGP tunnels …`. It previously printed `OK …`, which only meant the wait had ended.

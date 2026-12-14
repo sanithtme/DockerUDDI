@@ -37,6 +37,8 @@ def main():
         if new: print(f'Access code (shown once): {issue_code(name)}')
         return 0
     if a.cmd=='status': r=get_record(name); s=container_status(r); r=public(r); r['status']=s; print(json.dumps(r,indent=2)); return 0
-    r=start(name) if a.cmd=='start' else stop(name); print(json.dumps(public(r),indent=2)); return 0
+    r=start(name) if a.cmd=='start' else stop(name); print(json.dumps(public(r),indent=2))
+    if r.get('recreated'): print(f"Recreated {r['container']} ({'; '.join(r['recreated'])}); files, config and deployment record are kept.")
+    return 0
 
 if __name__=='__main__': raise SystemExit(main())

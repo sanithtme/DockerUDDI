@@ -1,0 +1,49 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ShellAndDemoCenterOnController",
+      "Effect": "Allow",
+      "Action": "ssm:StartSession",
+      "Resource": [
+        "arn:aws:ec2:<REGION>:<ACCOUNT_ID>:instance/<CONTROLLER_INSTANCE_ID>",
+        "arn:aws:ssm:<REGION>::document/SSM-SessionManagerRunShell",
+        "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:document/InfobloxDemoCenter-PortForward"
+      ],
+      "Condition": {
+        "BoolIfExists": {
+          "ssm:SessionDocumentAccessCheck": "true"
+        }
+      }
+    },
+    {
+      "Sid": "OwnSessionControl",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:ResumeSession",
+        "ssm:TerminateSession"
+      ],
+      "Resource": "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:session/${aws:userid}-*"
+    },
+    {
+      "Sid": "ControllerStatusAndStart",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeInstanceStatus",
+        "ssm:DescribeInstanceInformation",
+        "ssm:DescribeSessions"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "StartOrStopTheController",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:StartInstances",
+        "ec2:StopInstances"
+      ],
+      "Resource": "arn:aws:ec2:<REGION>:<ACCOUNT_ID>:instance/<CONTROLLER_INSTANCE_ID>"
+    }
+  ]
+}

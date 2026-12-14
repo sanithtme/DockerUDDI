@@ -2,13 +2,36 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "StartSessionOnlyToSalesController",
+      "Sid": "PortForwardToDemoCenterOnly",
       "Effect": "Allow",
       "Action": "ssm:StartSession",
       "Resource": [
         "arn:aws:ec2:<REGION>:<ACCOUNT_ID>:instance/<CONTROLLER_INSTANCE_ID>",
-        "arn:aws:ssm:<REGION>::document/SSM-SessionManagerRunShell"
+        "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:document/InfobloxDemoCenter-PortForward"
+      ],
+      "Condition": {
+        "BoolIfExists": {
+          "ssm:SessionDocumentAccessCheck": "true"
+        }
+      }
+    },
+    {
+      "Sid": "NoOtherSessionDocument",
+      "Effect": "Deny",
+      "Action": "ssm:StartSession",
+      "NotResource": [
+        "arn:aws:ec2:*:*:instance/*",
+        "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:document/InfobloxDemoCenter-PortForward"
       ]
+    },
+    {
+      "Sid": "NoCommandsOnInstances",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:SendCommand",
+        "ssm:StartAutomationExecution"
+      ],
+      "Resource": "*"
     },
     {
       "Sid": "OwnSessionControl",
@@ -20,10 +43,11 @@
       "Resource": "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:session/${aws:userid}-*"
     },
     {
-      "Sid": "ReadControllerForConsoleDiscovery",
+      "Sid": "ReadControllerStatus",
       "Effect": "Allow",
       "Action": [
         "ec2:DescribeInstances",
+        "ec2:DescribeInstanceStatus",
         "ssm:DescribeInstanceInformation"
       ],
       "Resource": "*"

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Infoblox NIOS-XaaS Demo Center: forward a local port on the SE's laptop to port 8787 on the controller. The remote port is fixed; no shell, no other port.",
+  "sessionType": "Port",
+  "parameters": {
+    "localPortNumber": {
+      "type": "String",
+      "description": "Port on the SE's laptop (default 8787).",
+      "allowedPattern": "^[0-9]{1,5}$",
+      "default": "8787"
+    }
+  },
+  "properties": {
+    "portNumber": "8787",
+    "type": "LocalPortForwarding",
+    "localPortNumber": "{{ localPortNumber }}"
+  }
+}

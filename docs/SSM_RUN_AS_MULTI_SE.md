@@ -1,5 +1,7 @@
 # SSM Run As and Multi-SE Isolation
 
+> **Superseded for SEs by [ACCESS_AND_PERMISSIONS.md](ACCESS_AND_PERMISSIONS.md).** SEs now get no shell at all: only an SSM port forward to the Demo Center (port 8787). SSM Run As is used for administrators, and the portal runs as the service account `infoblox-demo`. The per-SE Linux accounts below apply only to the older CLI-per-SE workflow.
+
 Production multi-user operation must not share the generic `ssm-user` identity.
 
 ## Target

@@ -106,7 +106,7 @@ SE IAM/Identity Center permission set
 
 Keep the provisioning authority on the controller instance role rather than copying AWS access keys to users.
 
-See `docs/iam/se-ssm-policy.example.json` for a deliberately scoped example that must be adapted to your account/region/controller ARN.
+See `docs/iam/se-ssm-policy.example.json` for a deliberately scoped example that must be adapted to your account/region/controller ARN. It allows only a port forward to the Demo Center (no shell); the full SE/administrator split is in `docs/ACCESS_AND_PERMISSIONS.md`.
 
 ### 4.2 Controller EC2 instance role
 

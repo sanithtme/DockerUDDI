@@ -411,7 +411,15 @@ def stop(name):
 
 
 def start(name):
-    r=get_record(name); subprocess.run(['docker','start',r['container']],check=True,stdout=subprocess.DEVNULL); wait_health(r); return r
+    """Start a workspace container. One that no longer matches docker_args() (an older image, another uid:gid after a
+    move to the service account, a missing setting) is recreated instead, keeping its files, customer and realm;
+    the reasons are returned in r['recreated']. A running job is never interrupted: then the old container is started."""
+    r=get_record(name)
+    drift=container_drift(r) if container_status(r)!='not-created' else []
+    if drift and not job_running(r):
+        r=create(name,r.get('customer',''),build_if_missing=False,realm=r.get('realm'))
+        r['recreated']=drift; return r
+    subprocess.run(['docker','start',r['container']],check=True,stdout=subprocess.DEVNULL); wait_health(r); return r
 
 
 def list_records():
