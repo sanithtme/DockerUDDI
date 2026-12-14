@@ -52,6 +52,14 @@ class Locations(unittest.TestCase):
         self.assertEqual(set(data), {"us", "eu", "au", "stage"})
         for refused in ("AWS Europe (Frankfurt)", "AWS US East (N. Virginia)"):   # observed: Stage refused both
             self.assertNotIn(refused, data["stage"])
+        # The first name is the default for a new workspace: the observed one for US, the nearest PoP elsewhere.
+        self.assertEqual(data["us"][0], "AWS Europe (Frankfurt)")
+        self.assertEqual(data["eu"][0], "AWS Europe (London)")
+        self.assertEqual(data["au"][0], "AWS Asia Pacific (Sydney)")
+        for realm in ("us", "eu", "au"):
+            self.assertEqual(len(data[realm]), len(set(data[realm])), realm)
+            self.assertIn("AWS US East (N. Virginia)", data[realm])
+            self.assertFalse([n for n in data[realm] if n.startswith("GCP")], realm)   # AWS Cloud VPN only until tested
 
 
 class Parameters(unittest.TestCase):

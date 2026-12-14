@@ -134,6 +134,16 @@ New in 1.3.0:
 - **Deploy checks it before creating anything.** Previously a full gateway (`VpnConnectionLimitExceeded`) failed after the NIOS-XaaS service had been created. Now a real deploy stops first with "This run made no changes". A dry run only warns and still saves the plan. A resume does not count the deployment's own VPNs.
 - **Tests:** 489 offline. Not run against live AWS.
 
+## Service locations for the US, EU and Sydney realms
+
+`config/service_locations.yaml` now lists 13 AWS service locations for each of the US, EU and Sydney realms, instead of Frankfurt alone (US) and empty lists (EU, Sydney). The names come from the NIOS-XaaS engineering on-call guide and the Infoblox release notes, with the source next to each entry.
+
+- **Defaults.** The first name of a realm is the default for a new workspace: AWS Europe (Frankfurt) for US, AWS Europe (London) for EU, AWS Asia Pacific (Sydney) for Sydney.
+- **Stricter for EU and Sydney.** A realm with a list accepts only its names, so EU and Sydney SEs can no longer type an unlisted name. The administrator adds names to the file.
+- **Not listed:** the Google Cloud locations, until a deploy through the AWS Cloud VPN to one is tested. Stage stays empty.
+- **Not verified:** only AWS Europe (Frankfurt) in the US portal has been used live. A portal may still refuse a listed name; the location of a deployment that created nothing can then be changed.
+- **Controller:** the file is part of the image, so it applies after a pull, an image rebuild and `demo-workspace start`.
+
 ## Separate SE and administrator access on the controller (prepared, not applied)
 
 - **Why:** every SSM shell ran as `ssm-user`, which is in the `docker` group, and the test SSO role was AWSAdministratorAccess. Any SE with a shell could stop or start any container, read every workspace and issue the administrator code.
