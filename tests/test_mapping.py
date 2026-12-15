@@ -152,6 +152,8 @@ class WebPlumbing(unittest.TestCase):
         self.assertEqual(self.app._mapping_view({"deployment_id": DEP})["dns"]["status"], "ok")
         self.assertIsNone(self.app._mapping_view({"deployment_id": "demo-20261211-000000-aaaaaa"}))
         self.assertIsNone(self.app._mapping_view(None))
+        (self.ws / "state" / "mapping.json").write_text(json.dumps({"ip_space": "demo-" + DEP, "dns": {"status": "ok"}}))
+        self.assertEqual(self.app._mapping_view({"deployment_id": DEP})["dns"]["status"], "ok")   # older 'demo-demo-...' space
 
     def test_dhcp_scope_is_administrator_managed(self):
         for k in ("subnet", "cidr", "range_start", "range_end", "relay_agent_ip"):
@@ -160,3 +162,31 @@ class WebPlumbing(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MapAfterDeploy(unittest.TestCase):
+    """A deploy that ends READY maps the DNS zone and DHCP scope in the backend; a failed or dry-run deploy does not."""
+
+    def run_main(self, rc, argv, map_rc=0):
+        import unittest.mock as um
+        ud = importlib.import_module("unified_demo")
+        calls = []
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "config.yaml"
+            cfg.write_text("infoblox: {}\n")
+            with um.patch.object(ud, "deploy_cmd", return_value=rc), \
+                 um.patch.object(ud, "write_telemetry_config", return_value=Path(d) / "t.yaml"), \
+                 um.patch.object(ud, "telemetry", side_effect=lambda rest, gen: calls.append(rest) or map_rc), \
+                 um.patch.object(sys, "argv", ["demo", "--config", str(cfg), *argv]):
+                code = ud.main()
+        return code, calls
+
+    def test_ready_deploy_maps(self):
+        self.assertEqual(self.run_main(0, ["deploy"]), (0, [["map"]]))
+
+    def test_mapping_failure_keeps_the_deploy_result(self):
+        self.assertEqual(self.run_main(0, ["deploy"], map_rc=3), (0, [["map"]]))
+
+    def test_not_ready_or_dry_run_does_not_map(self):
+        self.assertEqual(self.run_main(3, ["deploy"])[1], [])
+        self.assertEqual(self.run_main(0, ["deploy", "--dry-run"])[1], [])

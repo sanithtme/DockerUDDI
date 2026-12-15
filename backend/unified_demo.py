@@ -266,8 +266,16 @@ def main() -> int:
         rest = ["deploy"] + (["--dry-run"] if a.dry_run else []) + (["--new"] if a.new else []) + (["--deployment-id", a.deployment_id] if a.deployment_id else [])
         rc = deploy_cmd(config, rest)
         if rc == 0 and not a.dry_run:
-            try: write_telemetry_config(config, a.deployment_id)
-            except Exception as e: print(f"Telemetry config warning: {e}", file=sys.stderr)
+            try:
+                generated = write_telemetry_config(config, a.deployment_id)
+            except Exception as e:
+                print(f"Telemetry config warning: {e}", file=sys.stderr)
+            else:
+                # READY: map the deployment's DNS zone and DHCP scope now, in the backend, so nobody has to click.
+                # A mapping problem is reported but does not undo READY; 'demo map' (or "Map now") retries it.
+                print("\n== Mapping the DNS zone and DHCP scope to this NIOS-XaaS service", flush=True)
+                if telemetry(["map"], generated) != 0:
+                    print("Mapping needs attention (see above). Retry with: demo map", file=sys.stderr)
         return rc
     if a.cmd == "status": return deploy_cmd(config, ["status"] + (["--deployment-id", a.deployment_id] if a.deployment_id else []))
     if a.cmd == "cleanup": return deploy_cmd(config, ["cleanup"] + (["--deployment-id", a.deployment_id] if a.deployment_id else []))

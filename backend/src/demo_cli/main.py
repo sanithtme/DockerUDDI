@@ -94,7 +94,8 @@ def cmd_discover(cfg: Config, args: argparse.Namespace) -> int:
                 f"{result.skipped_deleted} deleted skipped, {result.skipped_provider} other-provider skipped, "
                 f"{result.duplicates_merged} merged\n"
                 f"  stored: {ins} new, {upd} updated  (store: {cfg.store.type} {cfg.store.path})\n"
-                f"  DNS-eligible: {result.dns_eligible}  DHCP-eligible: {result.dhcp_eligible}  "
+                f"  DNS-eligible (usable private IP): {result.dns_eligible}  with a MAC: {result.dhcp_eligible} "
+                f"(not used by synthetic DHCP)  "
                 f"invalid IPs: {result.invalid_ip}  invalid MACs: {result.invalid_mac}")
         if result.warnings:
             text += "\n  notes:\n" + "\n".join(f"    - {w}" for w in result.warnings[:10])

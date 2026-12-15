@@ -128,7 +128,7 @@
   // Sample per-module outcome of a `demo traffic` run (mirrors reports/demo-*/summary.json).
   const demoSummary = (dry) => ({ started: iso(), finished: iso(), status: 'ok', result: 'COMPLETED', dry_run: !!dry, assets: 124,
     discovery: { discovery: 'ok', discovered: 137, eligible: 124 },
-    steps: [['Deployment readiness', 'ok', '2 checks, 0 failed'], ['Asset discovery', 'ok', '137 assets; 124 DNS-eligible'],
+    steps: [['Deployment readiness', 'ok', '2 checks, 0 failed'], ['Asset discovery', 'ok', '137 raw -> 137 assets (0 duplicates merged, 0 bad IP, 0 bad MAC); 124 with a usable private IP (used for DNS and Threat Defense); 137 with a MAC (not used: DHCP traffic uses synthetic clients)'],
       ['Threat intelligence (TIDE)', 'ok', 'using the existing TIDE snapshot'], ['Asset correlation', 'ok', '124 eligible asset(s) in scope, correlated by asset ID, IP and MAC'],
       ['Test zones: create and verify the server is authoritative', 'ok', '0 zone(s) created, 1 present'], ['DHCP network: create subnet/range and assign the server', 'ok', 'subnet present'],
       ['Normal DNS activity', 'ok', dry ? 'dry run: 0 queries sent' : '1240 queries, 1240 answered, 0 failed'], ['Internal-domain queries (server acts as authoritative)', 'ok', '10 queries from 5 device(s); 10 answered authoritatively'],

@@ -730,7 +730,8 @@ def _mapping_view(visible):
     try: x=json.loads((WORKSPACE/"state"/"mapping.json").read_text())
     except (OSError,ValueError): return None
     space=x.get("ip_space")
-    if space and space!=visible.get("deployment_id"): return None      # mapped for another deployment (the IP space is named after it)
+    dep=visible.get("deployment_id") or ""
+    if space and space not in (dep,"demo-"+dep): return None      # mapped for another deployment (the IP space is named after it; older releases used 'demo-<id>')
     return x
 
 def _last_demo():

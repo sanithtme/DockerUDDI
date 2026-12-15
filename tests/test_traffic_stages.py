@@ -22,7 +22,7 @@ OUT = """Infrastructure: xaas  DNS target: 10.20.3.3:53  dry-run: False
 == 2. Asset discovery
    Assets discovered: 12
    Eligible assets: 9  (excluded: 3, no usable IP)
-   ⚠ 14 raw -> 12 assets (0 duplicates merged, 1 bad IP, 0 bad MAC); 9 DNS-eligible, 12 DHCP-eligible
+   ⚠ 14 raw -> 12 assets (0 duplicates merged, 1 bad IP, 0 bad MAC); 9 with a usable private IP (used for DNS and Threat Defense); 12 with a MAC (not used: DHCP traffic uses synthetic clients)
 
 == 3. Threat intelligence (TIDE)
    SKIPPED --skip-td

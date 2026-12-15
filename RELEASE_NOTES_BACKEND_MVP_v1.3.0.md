@@ -163,6 +163,21 @@ New in 1.3.0:
 - `docs/DEPLOYMENT.md` now enables Docker at boot (`sudo systemctl enable --now docker`).
 - **Tests:** two new cases in `tests/test_deployment_lifecycle.py`.
 
+## Mapping after READY in the backend; clearer device counts and DHCP totals
+
+- **Mapping runs in the backend.** A `demo deploy` that ends READY now runs `demo map` itself (DNS zone and DHCP
+  scope on the deployment's NIOS-XaaS service). A mapping problem is reported but does not undo READY; "Map now"
+  or `demo map` retries. The browser's automatic mapping stays as a fallback for deployments that became READY
+  earlier, and now retries every 10 minutes instead of only once per browser.
+- **Mapping shown for the older IP space.** Step 5 hid a mapping recorded under this deployment's older
+  `demo-demo-<id>` IP space; it is now shown.
+- **Device counts reworded.** Discovery reports "N with a usable private IP (used for DNS and Threat Defense); M
+  with a MAC (not used: DHCP traffic uses synthetic clients)" instead of "DNS-eligible / DHCP-eligible".
+- **DHCP tab "Latest run"** totals only the newest run, split by exchange; each DHCP result carries a run id.
+- **DNS tab "Demo zone only"** fills Custom domains with this deployment's zone records.
+
+Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
+
 ## Synthetic DHCP: strict DORA results, portal lease check, earlier IP space, API key check
 
 Validated by hand on the controller on 2026-12-14 before these changes: one synthetic client completed DORA

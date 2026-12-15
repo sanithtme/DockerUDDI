@@ -129,8 +129,9 @@ class DemoOrchestrator:
                               "inserted": ins, "updated": upd}
                     r.detail = (f"{result.raw_count} raw -> {len(result.assets)} assets "
                                 f"({result.duplicates_merged} duplicates merged, {result.invalid_ip} bad IP, "
-                                f"{result.invalid_mac} bad MAC); {result.dns_eligible} DNS-eligible, "
-                                f"{result.dhcp_eligible} DHCP-eligible")
+                                f"{result.invalid_mac} bad MAC); {result.dns_eligible} with a usable private IP "
+                                f"(used for DNS and Threat Defense); {result.dhcp_eligible} with a MAC (not used: DHCP "
+                                f"traffic uses synthetic clients)")
                     if result.invalid_ip or result.invalid_mac:
                         r.status = "warn"
 

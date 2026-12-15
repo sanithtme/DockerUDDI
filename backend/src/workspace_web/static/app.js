@@ -621,8 +621,9 @@ async function reverify() {
 async function maybeAutoPrepare() {
   const x = derive(), id = x.d?.deployment_id;
   if (!x.ready || x.running || !id) return;
-  if (!x.s.mapping && !store.get('ib.mapped.' + id)) {
-    store.set('ib.mapped.' + id, '1');
+  // The deploy maps in the backend; this is the fallback for deployments that became READY earlier, retried every 10 minutes.
+  if (!x.s.mapping && Date.now() - (Number(store.get('ib.mapped.' + id)) || 0) > 600000) {
+    store.set('ib.mapped.' + id, String(Date.now()));
     toast('Deployment ready: mapping its DNS zone and DHCP scope to this NIOS-XaaS.');
     try { await runAction('map', {}); } catch (e) { reportError(e, 'Mapping: '); }
     return;

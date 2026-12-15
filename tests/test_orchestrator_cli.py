@@ -165,7 +165,7 @@ class CLI(ApiCase):
     def test_discover_reports_asset_insights_numbers(self):
         code, out, _ = self.cli("discover")
         self.assertEqual(code, 0)
-        for needle in ("17 asset(s), 17 distinct usable IP(s)", "1 deleted skipped", "DNS-eligible: 16"):
+        for needle in ("17 asset(s), 17 distinct usable IP(s)", "1 deleted skipped", "DNS-eligible (usable private IP): 16", "with a MAC: 15 (not used by synthetic DHCP)"):
             self.assertIn(needle, out)
 
     def test_discover_without_api_key_is_a_clear_error(self):
