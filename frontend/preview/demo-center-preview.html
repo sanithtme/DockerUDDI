@@ -987,7 +987,7 @@ body:has(.console.open) main{padding-bottom:calc(min(46vh,440px) + 40px)}
       achieved_qps: 9.8, devices: 10, dry_run: false, errors: [] });
   }
   addDnsRun('threat-defense', 'mixed-workload', 'edns', 150); addDnsRun('dns', 'normal', 'edns', 300);
-  for (let i = 3; i >= 1; i--) RUNS.unshift({ kind: 'dhcp', asset_id: `demo-dhcp-000${i}`, operation: 'request', ok: true, dora: { discover: 1, offer: 1, request: 1, ack: 1 }, mac: `02:5a:c3:00:00:0${i}`, ip: `10.10.1.20${i}`, message: 'ok', timestamp: iso() });
+  for (let i = 3; i >= 1; i--) RUNS.unshift({ kind: 'dhcp', asset_id: `dhcp-${SHORT}-000${i}`, operation: 'request', ok: true, dora: { discover: 1, offer: 1, request: 1, ack: 1 }, mac: `02:5a:c3:00:00:0${i}`, ip: `10.10.1.20${i}`, message: 'ok', timestamp: iso() });
   function insights() {
     if (!M.authed) return { locked: true };
     const ready = M.dep && M.dep.phase === 'ready', have = ready && M.data;
@@ -1012,7 +1012,7 @@ body:has(.console.open) main{padding-bottom:calc(min(46vh,440px) + 40px)}
       ['Threat intelligence (TIDE)', 'ok', 'using the existing TIDE snapshot'], ['Asset correlation', 'ok', '124 eligible asset(s) in scope, correlated by asset ID, IP and MAC'],
       ['Test zones: create and verify the server is authoritative', 'ok', '0 zone(s) created, 1 present'], ['DHCP network: create subnet/range and assign the server', 'ok', 'subnet present'],
       ['Normal DNS activity', 'ok', dry ? 'dry run: 0 queries sent' : '1240 queries, 1240 answered, 0 failed'], ['Internal-domain queries (server acts as authoritative)', 'ok', '10 queries from 5 device(s); 10 answered authoritatively'],
-      ['Threat Defense scenarios', 'ok', 'ran 3 scenario(s)'], ['Synthetic DHCP traffic', 'ok', 'dras: 10/10 operations succeeded (request, renew)'],
+      ['Threat Defense scenarios', 'ok', 'ran 3 scenario(s)'], ['Synthetic DHCP traffic', 'ok', 'dras: clients 5: DISCOVER 5, OFFER 5, REQUEST 5, ACK 5, NAK 0; leases 5, failed 0; in portal: confirmed 5, not visible yet 0, check unavailable 0; renew 5/5'],
       ['Portal verification checklist', 'ok', 'checklist written to reports/']].map(([n, st, d], i) => ({ name: `${i + 1}. ${n}`, status: st, detail: d })) });
 
   // ------------------------------------------------------------------ fake jobs
@@ -1037,9 +1037,15 @@ body:has(.console.open) main{padding-bottom:calc(min(46vh,440px) + 40px)}
       'sent=110 blocked=21 answered=89', '✓ Threat Defense run complete: 150 queries, 30 to threat domains. Check Security Activity in the Infoblox Portal.'],
     dhcp: ['+ demo telemetry -- dhcp synthetic --count 5 --operation request',
       "DHCP network: IP space '" + DEP + "' present; subnets created 0, present 1; ranges created 0, present 1; served by dhcp/host/4569789",
-      'Relay 10.10.1.123 → DHCP server 10.20.7.3', 'demo-dhcp-0001 02:dd:10:00:00:01 DISCOVER → OFFER 10.10.1.201 → REQUEST → ACK',
-      'demo-dhcp-0002 02:dd:10:00:00:02 DISCOVER → OFFER 10.10.1.202 → REQUEST → ACK', 'demo-dhcp-0003 02:dd:10:00:00:03 DISCOVER → OFFER 10.10.1.203 → REQUEST → ACK',
-      'demo-dhcp-0004 02:dd:10:00:00:04 DISCOVER → OFFER 10.10.1.204 → REQUEST → ACK', 'demo-dhcp-0005 02:dd:10:00:00:05 DISCOVER → OFFER 10.10.1.205 → REQUEST → ACK', '✓ 5/5 leases acknowledged'],
+      'Checking that the leases appear in the portal (up to 180s)…', '   4/5 lease(s) visible in the portal; checking again in 20s',
+      'CLIENT              OUTCOME        MAC                LEASE        IN PORTAL  MESSAGE',
+      'dhcp-' + SHORT + '-0001  dora-complete  02:5a:c3:00:00:01  10.10.1.201  confirmed  ACK 10.10.1.201',
+      'dhcp-' + SHORT + '-0002  dora-complete  02:5a:c3:00:00:02  10.10.1.202  confirmed  ACK 10.10.1.202',
+      'dhcp-' + SHORT + '-0003  dora-complete  02:5a:c3:00:00:03  10.10.1.203  confirmed  ACK 10.10.1.203',
+      'dhcp-' + SHORT + '-0004  dora-complete  02:5a:c3:00:00:04  10.10.1.204  confirmed  ACK 10.10.1.204',
+      'dhcp-' + SHORT + '-0005  dora-complete  02:5a:c3:00:00:05  10.10.1.205  confirmed  ACK 10.10.1.205',
+      'clients 5: DISCOVER 5, OFFER 5, REQUEST 5, ACK 5, NAK 0; leases 5, failed 0; in portal: confirmed 5, not visible yet 0, check unavailable 0',
+      'Provider: dras (capability-scoped DHCP relay simulator).'],
     generic: ['+ demo telemetry -- …', 'Working…', '✓ completed'],
   };
   // The full demo prints what orchestrator/runner.py prints: '== N. stage', progress lines, then '   <mark> detail'.
@@ -1131,13 +1137,13 @@ body:has(.console.open) main{padding-bottom:calc(min(46vh,440px) + 40px)}
       prepare: ['Prepare Asset Insights inventory + TIDE domains', 'service', ['+ demo telemetry -- prepare', 'Asset Insights: 137 assets (124 with usable IPs)', 'TIDE: 100 threat domains', '✓ data prepared']],
       status: ['Deployment status check', 'status', ['+ demo status', 'Deployment : ' + DEP, '✓ Plan', '✓ NIOS-XaaS', '✓ AWS VPN', '✓ Demo client', '✓ Tunnel endpoints', '✓ BGP / routes', 'Result     : ✓ DEMO READY']],
     };
-    if (action === 'ipam' && body.operation === 'leases') map.ipam = ['DHCP leases · read back from the portal', 'service', ['+ demo telemetry -- ipam leases', 'IP space ' + DEP + ': 6 lease(s)', '02:5a:c3:00:00:01  10.10.1.201  demo-dhcp-0001  active', '02:5a:c3:00:00:02  10.10.1.202  demo-dhcp-0002  active', '✓ 6 leases read']];
+    if (action === 'ipam' && body.operation === 'leases') map.ipam = ['DHCP leases · read back from the portal', 'service', ['+ demo telemetry -- ipam leases', 'IP space ' + DEP + ': 6 lease(s)', '02:5a:c3:00:00:01  10.10.1.201  dhcp-' + SHORT + '-0001  active', '02:5a:c3:00:00:02  10.10.1.202  dhcp-' + SHORT + '-0002  active', '✓ 6 leases read']];
     const m = map[action] || ['Operation', 'service', LINES.generic];
     const after = action === 'traffic' ? () => { M.lastDemo = demoSummary(body.dry_run); }
       : action === 'map' ? () => { M.mapping = mappingSample(); }
       : action === 'dns' && !body.dry_run ? () => addDnsRun('dns', body.profile || 'normal', body.source_mode || 'spoof', Math.round((body.limit || 10) * (body.rate || 1) * (body.duration || 30)))
       : action === 'td' && !body.dry_run ? () => addDnsRun('threat-defense', body.scenario, body.source_mode || 'spoof', Math.round((body.limit || 5) * (body.rate || 1) * (body.duration || 30)))
-      : action === 'dhcp' && !body.dry_run ? () => { for (let i = 1; i <= (body.count || 5); i++) RUNS.unshift({ kind: 'dhcp', asset_id: `demo-dhcp-${String(i).padStart(4, '0')}`, operation: body.operation, ok: true, dora: body.operation === 'discover' ? { discover: 1, offer: 1 } : { discover: 1, offer: 1, request: 1, ack: 1 }, mac: `02:5a:c3:00:00:${i.toString(16).padStart(2, '0')}`, ip: body.operation === 'discover' ? `offer 10.10.1.${205 + i}` : `10.10.1.${205 + i}`, message: 'ok', timestamp: iso() }); } : null;
+      : action === 'dhcp' && !body.dry_run ? () => { for (let i = 1; i <= (body.count || 5); i++) RUNS.unshift({ kind: 'dhcp', asset_id: `dhcp-${SHORT}-${String(i).padStart(4, '0')}`, operation: body.operation, ok: true, dora: body.operation === 'discover' ? { discover: 1, offer: 1 } : { discover: 1, offer: 1, request: 1, ack: 1 }, mac: `02:5a:c3:00:00:${i.toString(16).padStart(2, '0')}`, ip: body.operation === 'discover' ? `offer 10.10.1.${205 + i}` : `10.10.1.${205 + i}`, message: 'ok', timestamp: iso() }); } : null;
     return startJob(action === 'traffic' ? 'traffic' : 'telemetry', m[0], m[1], m[2], 0.6, after);
   }
 
@@ -1847,7 +1853,10 @@ async function validate() {
   if (!key && !x.authed) { toast('Paste the Infoblox API key first.', 'warn'); $('#apiKey').focus(); return; }
   await busy($('#validateBtn'), 'Checking entitlements…', async () => {
     try {
-      if (key) { await wsApi('/credentials', { method: 'POST', body: { infoblox_api_key: key } }); $('#apiKey').value = ''; }
+      if (key) {
+        const c = await wsApi('/credentials', { method: 'POST', body: { infoblox_api_key: key } }); $('#apiKey').value = '';
+        if (c?.warning) toast(c.warning, 'warn');   // unusual key shape (length / non-hex only, never the key)
+      }
       const r = await wsApi('/readiness', { method: 'POST', body: {} });
       await refresh();
       toast(r.deployment_ready ? 'API key valid. All deployment prerequisites passed.' : 'Some access checks failed. See the cards below.', r.deployment_ready ? '' : 'warn');
