@@ -1181,11 +1181,36 @@ function renderTraffic(x) {
   // DORA per client: Discover and Request sent, Offer and ACK (or NAK) received. Older results have no counts.
   const dora = r => { const d = r.dora || {}; if (!Object.keys(d).length) return '—';
     return `D${d.discover ?? 0} · O${d.offer ?? 0} · R${d.request ?? 0} · ${d.nak ? `NAK${d.nak}` : `A${d.ack ?? 0}`}`; };
-  const tot = dr.reduce((t, r) => { for (const k of ['discover', 'offer', 'request', 'ack', 'nak']) t[k] += (r.dora || {})[k] || 0; return t; }, { discover: 0, offer: 0, request: 0, ack: 0, nak: 0 });
-  $('#dhcpFacts').innerHTML += fact('Recent DORA', dr.length ? `${tot.discover} Discover · ${tot.offer} Offer · ${tot.request} Request · ${tot.ack} ACK${tot.nak ? ` · ${tot.nak} NAK` : ''} · ${dr.filter(r => !r.ok).length} failed` : '—');
+  $('#dhcpFacts').innerHTML += fact('Latest run', latestDhcpRun((ins.runs || []).filter(r => r.kind === 'dhcp')));
   setHTML($('#dhcpRuns'), dr.length
     ? `<thead><tr><th>Client</th><th>Exchange</th><th>Result</th><th>DORA</th><th>MAC</th><th>Lease / offer</th><th class="hide-sm">Detail</th><th class="hide-sm">When</th></tr></thead><tbody>${dr.map(r => `<tr><td><b>${esc(r.asset_id)}</b></td><td>${esc(r.operation)}${r.dry_run ? ' <small class="faint">dry run</small>' : ''}</td><td class="${r.ok ? 'ok' : 'bad'}">${r.ok ? 'ok' : 'failed'}</td><td class="num mono">${esc(dora(r))}</td><td class="num mono">${esc(r.mac || '—')}</td><td class="num mono">${esc(r.ip || '—')}</td><td class="hide-sm">${esc(r.message || '')}</td><td class="hide-sm num">${esc(when(r.timestamp))}</td></tr>`).join('')}</tbody>`
     : '<tbody><tr><td class="tbl-foot">No DHCP clients yet. Results appear here after each run.</td></tr></tbody>');
+}
+/* Totals of the newest DHCP run only, split by exchange (request, renew, discover), never mixed across runs.
+ * Results carry a run id; older results without one are grouped by time (within 10 minutes of the newest). */
+function latestDhcpRun(all) {
+  const top = all[0]; if (!top) return '—';
+  const rows = top.run ? all.filter(r => r.run === top.run)
+    : all.filter(r => !r.run && !!r.dry_run === !!top.dry_run && Math.abs(Date.parse(top.timestamp) - Date.parse(r.timestamp)) < 600000);
+  const order = ['request', 'discover', 'renew', 'release'];
+  const ops = [...new Set(rows.map(r => r.operation))].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  const parts = ops.map(op => {
+    const rs = rows.filter(r => r.operation === op), bad = rs.filter(r => !r.ok).length;
+    const t = rs.reduce((a, r) => { for (const k of ['discover', 'offer', 'request', 'ack', 'nak']) a[k] += (r.dora || {})[k] || 0; return a; }, { discover: 0, offer: 0, request: 0, ack: 0, nak: 0 });
+    if (op === 'request' || op === 'discover') {
+      const seen = rs.filter(r => r.lease_check === 'confirmed').length;
+      return `${rs.length} client(s): ${t.discover} Discover · ${t.offer} Offer` + (op === 'request' ? ` · ${t.request} Request · ${t.ack} ACK` : '')
+        + (t.nak ? ` · ${t.nak} NAK` : '') + ` · ${bad} failed` + (seen ? ` · ${seen} in portal` : '');
+    }
+    return `${op}: ${rs.length - bad}/${rs.length} ok`;
+  });
+  return (top.dry_run ? 'dry run · ' : '') + parts.join(' · ');
+}
+function useDemoZone() {
+  const recs = (S.state?.mapping?.dns?.records || []).map(r => r.name).filter(Boolean);
+  if (!recs.length) { toast('The demo zone is not mapped yet. It is mapped automatically after the deployment is READY (step 5).', 'warn'); return; }
+  $('#dnsDomains').value = recs.join('\n');
+  toast(`Custom domains set to the ${recs.length} record(s) of ${S.state.mapping.dns.zones?.[0] || 'the demo zone'}.`);
 }
 function renderSvcStatus(x) {
   const el = $('#svcStatus'); if (!el) return;
@@ -1426,6 +1451,7 @@ function bindStatic() {
   $('#prepareBtn').onclick = () => busy($('#prepareBtn'), 'Starting…', () => runAction('prepare').catch(e => reportError(e, 'Prepare: ')));
   $('#discoverBtn').onclick = () => busy($('#discoverBtn'), 'Starting…', () => runAction('discover').catch(e => reportError(e, 'Discovery: ')));
   $('#tideBtn').onclick = () => busy($('#tideBtn'), 'Starting…', () => runAction('tide').catch(e => reportError(e, 'TIDE: ')));
+  $('#dnsZoneOnly').onclick = useDemoZone;
   $('#leasesBtn').onclick = () => busy($('#leasesBtn'), 'Starting…', () => runAction('ipam', { operation: 'leases' }).catch(e => reportError(e, 'Leases: ')));
   $('#qRun').onclick = sendTestQuery;
   $('#devFilter').addEventListener('input', e => { S.devFilter = e.target.value.trim(); renderDiscovery(derive()); });

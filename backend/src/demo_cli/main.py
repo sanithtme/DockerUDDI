@@ -26,7 +26,7 @@ from ddi_zones import DdiApiError, IpamManager, ZoneManager, parse_ipam_specs, r
 from generators.threat_defense import ThreatDefenseGenerator
 from generators.tide import TideClient, save_snapshot
 from orchestrator import DemoOptions, DemoOrchestrator
-from orchestrator.services import (dns_settings, ledger_for, record_dhcp, record_run, run_discovery,
+from orchestrator.services import (dns_settings, ledger_for, new_run_id, record_dhcp, record_run, run_discovery,
                                    runtime, select_assets)
 from providers import build_provider, recommend_infrastructure
 from verification import ManualChecklistVerifier
@@ -468,9 +468,9 @@ def cmd_dhcp(cfg: Config, args: argparse.Namespace) -> int:
         provider = build_dhcp_provider(cfg, dry_run=args.dry_run)
         results = run_dhcp_operation(provider, args.operation, assets,
                                      0.0 if args.dry_run else cfg.dhcp.delay_between)
-        ledger = ledger_for(cfg)
+        ledger, run = ledger_for(cfg), new_run_id()
         for r in results:
-            record_dhcp(ledger, r)
+            record_dhcp(ledger, r, run)
         text = _table(["ASSET", "OP", "OK", "MAC", "IP", "MESSAGE"],
                       [(r.asset_id, r.operation, "yes" if r.ok else "NO", r.mac, r.ip, r.message)
                        for r in results])
@@ -557,9 +557,9 @@ def cmd_dhcp_synthetic(cfg: Config, args: argparse.Namespace) -> int:
     wait = cfg.dhcp.lease_check_seconds if args.lease_wait is None else args.lease_wait
     if not args.dry_run and args.dhcp_operation == "request" and wait > 0 and any(r.ok for r in results):
         _check_leases(cfg, results, wait)
-    ledger = ledger_for(cfg)
+    ledger, run = ledger_for(cfg), new_run_id()
     for r in results:
-        record_dhcp(ledger, r)
+        record_dhcp(ledger, r, run)
     text = _table(["CLIENT", "OUTCOME", "MAC", "LEASE", "IN PORTAL", "MESSAGE"],
                   [(r.asset_id, r.outcome, r.mac, r.ip, r.lease_check or "-", r.message) for r in results])
     text += f"\n\n{format_totals(dora_totals(results))}" if args.dhcp_operation == "request" else ""

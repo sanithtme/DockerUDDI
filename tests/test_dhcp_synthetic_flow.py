@@ -272,6 +272,16 @@ class SyntheticEndToEnd(TmpCase):
                       "in portal: confirmed 1, not visible yet 1", out)
         self.assertIn("not visible in the portal yet", out)
         self.assertIn("built-in native relay client, because 'dras' is not selected", out)
+        import json as _json
+        rows = [_json.loads(x) for x in (self.tmp / "s" / "run_ledger.jsonl").read_text().splitlines() if x.strip()]
+        dhcp = [r for r in rows if r.get("kind") == "dhcp"]
+        self.assertEqual(len(dhcp), 2)
+        self.assertEqual(len({r["run"] for r in dhcp}), 1)                     # one run id groups the run
+        self.assertEqual({r["outcome"] for r in dhcp}, {"dora-complete"})
+        self.cli("dhcp", "synthetic", "--count", "1", "--mac-prefix", "02:97:09", "--state-dir", str(self.tmp / "syn"),
+                 "--lease-wait", "0", "--no-ensure-network")
+        rows = [_json.loads(x) for x in (self.tmp / "s" / "run_ledger.jsonl").read_text().splitlines() if x.strip()]
+        self.assertEqual(len({r["run"] for r in rows if r.get("kind") == "dhcp"}), 2)  # a second run gets its own id
 
     def test_silent_server_is_no_offer(self):
         self.dhcp.mode = "silent"

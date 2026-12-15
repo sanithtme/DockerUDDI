@@ -699,7 +699,7 @@ def _runs_view(limit=40):
     out=[]
     for e in reversed(RunLedger(WORKSPACE/"state"/"run_ledger.jsonl").read_all()[-limit:]):
         if e.get("kind")=="dhcp":
-            out.append({k:e.get(k) for k in ("kind","asset_id","operation","ok","mac","ip","message","dry_run","timestamp","dora")})
+            out.append({k:e.get(k) for k in ("kind","asset_id","operation","ok","mac","ip","message","dry_run","timestamp","dora","outcome","lease_check","run")})
         elif e.get("kind") in ("dns","threat-defense"):
             out.append({k:e.get(k) for k in ("kind","label","started","finished","total","answered","failed","rcodes","by_qtype",
                                                "source_mode","planned_qps","achieved_qps","duration_s","dry_run","dns_server")}

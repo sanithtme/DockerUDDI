@@ -24,8 +24,15 @@ def record_run(ledger: RunLedger, summary: RunSummary) -> None:
     ledger.append(summary.to_dict())
 
 
-def record_dhcp(ledger: RunLedger, result: DHCPResult) -> None:
-    ledger.append({"kind": "dhcp", **result.to_dict()})
+def new_run_id() -> str:
+    """Groups the DHCP results of one run (all clients and operations), so the GUI can total the latest run."""
+    import secrets
+    import time as _t
+    return _t.strftime("%Y%m%dT%H%M%SZ", _t.gmtime()) + "-" + secrets.token_hex(3)
+
+
+def record_dhcp(ledger: RunLedger, result: DHCPResult, run: str | None = None) -> None:
+    ledger.append({"kind": "dhcp", **result.to_dict(), **({"run": run} if run else {})})
 
 
 def run_discovery(cfg: Config, store: AssetStore, replace: bool = False) -> tuple[DiscoveryResult, tuple[int, int]]:

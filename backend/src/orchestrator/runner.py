@@ -22,7 +22,7 @@ from generators.tide import TideClient, save_snapshot, snapshot_path
 from ddi_zones import IpamManager, ZoneManager
 from verification import ManualChecklistVerifier
 
-from .services import (dns_settings, ledger_for, record_dhcp, record_run, run_discovery,
+from .services import (dns_settings, ledger_for, new_run_id, record_dhcp, record_run, run_discovery,
                        runtime, select_assets)
 
 
@@ -354,8 +354,9 @@ class DemoOrchestrator:
                             for x in results:
                                 if x.operation == "request" and x.ok and x.ip:
                                     x.lease_check = "unavailable"
+                    run_id = new_run_id()
                     for res in results:
-                        record_dhcp(ledger, res)
+                        record_dhcp(ledger, res, run_id)
                     totals = dora_totals(results)
                     follow = [x for x in results if x.operation != "request"]
                     r.data = {"provider": prov.name, "operations": ops, "totals": totals,
