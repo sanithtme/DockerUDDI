@@ -311,9 +311,9 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
 
 /* traffic */
 .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:18px;overflow-x:auto}
-.tab{display:inline-flex;align-items:center;gap:8px;border:0;background:transparent;padding:12px 16px;font-weight:600;color:var(--text-2);cursor:pointer;border-bottom:3px solid transparent;margin-bottom:-1px;white-space:nowrap}
+.tab{display:inline-flex;align-items:center;gap:8px;border:0;background:transparent;padding:12px 16px;font-weight:700;color:var(--ib-green-700);cursor:pointer;border-bottom:3px solid transparent;margin-bottom:-1px;white-space:nowrap}
 .tab:hover{color:var(--ib-ink)}
-.tab.on{color:var(--ib-ink);border-bottom-color:var(--ib-green)}
+.tab.on{color:#fff;background:var(--ib-green-700);border-bottom-color:var(--ib-green);border-radius:8px 8px 0 0}
 .tabpane{display:none} .tabpane.on{display:block}
 .scen{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}
 .scen button{text-align:left;border:1px solid var(--line-strong);background:#fff;border-radius:var(--radius);padding:14px;cursor:pointer;transition:border-color .15s,background .15s}
@@ -462,3 +462,8 @@ body:has(.console.open) main{padding-bottom:calc(min(46vh,440px) + 40px)}
 .cgroup .cg-body b{display:block;font-size:14.5px}
 .cgroup .det{font-size:13px;color:var(--text-2);margin-top:3px}
 .bad-text{color:var(--bad)}
+/* SE view hides administrator detail; the portal adds .is-admin to <body> for administrators. */
+body:not(.is-admin) .admin-only{display:none !important}
+.repeat{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px}
+.repeat .field{min-width:160px}
+.repeat .spacer{flex:1}

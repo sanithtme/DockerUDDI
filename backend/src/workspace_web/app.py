@@ -231,7 +231,7 @@ def connect(api_key, realm, name=None, code=None, who=None, fetch=None, codes=No
 
 # --------------------------------------------------------------------------- per-workspace proxy
 PROXY_GET={'/state','/config','/health','/insights'}
-PROXY_POST={'/readiness','/credentials','/config','/job/stop'}
+PROXY_POST={'/readiness','/credentials','/config','/job/stop','/schedule','/schedule/stop'}
 RUN_RE=re.compile(r'^/run/[a-z]+$')
 
 def _target(name):

@@ -57,10 +57,10 @@ const hydrateIcons = (root = document) => $$('[data-ico]', root).forEach(el => {
 /* ------------------------------------------------------------------ static data */
 const STEPS = [
   { id: 'install', title: 'Connect account', sub: 'API key and realm' },
-  { id: 'access', title: 'API key & access', sub: 'Validate API access' },
-  { id: 'params', title: 'Deployment parameters', sub: 'Region · VPN · services' },
+  { id: 'access', title: 'Access check', sub: 'Runs automatically' },
+  { id: 'params', title: 'Services', sub: 'DNS · DHCP · Threat Defense' },
   { id: 'provision', title: 'Provision NIOS-XaaS', sub: 'Live progress' },
-  { id: 'status', title: 'Deployment status', sub: 'Tunnels · BGP · resources' },
+  { id: 'status', title: 'Deployment status', sub: 'Connection · DNS zone · DHCP scope' },
   { id: 'traffic', title: 'Generate traffic', sub: 'DNS · TD · DHCP queries' },
 ];
 /* How DNS / Threat Defense queries carry a device's identity (backend --source-mode). */
@@ -299,6 +299,7 @@ function go(step, { quiet = false } = {}) {
   try { history.replaceState(null, '', `#${step}`); } catch { /* sandboxed */ }
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (step === 'params' && !S.cfgDirty) loadConfig();
+  if (step === 'access' && x.authed && !x.r) autoCheck();
   if (['discovery', 'services', 'traffic'].includes(step)) loadInsights().then(() => render());
 }
 function recommendedStep(x) {
@@ -313,9 +314,9 @@ function recommendedStep(x) {
 // keeps steps 3-5 open after the key is validated, even if a check that only matters for a NEW deployment fails
 // (for example a full shared VGW), so it can still be resumed or used.
 const LOCK_WHEN = {
-  access: 'a workspace is installed or opened in step 1',
-  params: 'the API key is validated and every deployment check passes in step 2',
-  provision: 'the deployment parameters are saved in step 3',
+  access: 'a workspace is connected in step 1',
+  params: 'every deployment check passes in step 2',
+  provision: 'the services are saved in step 3',
   status: 'a deployment has been started in step 4',
   traffic: 'the deployment is DEMO READY (if it stopped, use Resume in step 4)',
 };
@@ -354,6 +355,7 @@ function renderNext(x) {
 /* ------------------------------------------------------------------ render: global */
 function render() {
   const x = derive();
+  document.body.classList.toggle('is-admin', isAdmin());
   renderTop(x); renderRail(x); renderInstall(x); renderAccess(x); renderProvision(x);
   renderStatus(x); renderDiscovery(x); renderServices(x); renderTraffic(x); renderConsole(x);
   renderSvcStatus(x); renderFullResult(x); renderModuleRuns(x); renderNext(x); renderMapping(x);
@@ -499,7 +501,7 @@ async function connectAccount() {
       keyEl.value = '';
       if (r.warning) toast(r.warning, 'warn');
       const who = r.account ? `<b>${esc(acctText(r.account))}</b>` : `<b>${esc(r.workspace)}</b>`;
-      if (r.opened) { toast(`Connected to ${who}. Workspace <b>${esc(r.workspace)}</b> reopened with the new key.`); await loadWorkspaces(); await selectWorkspace(r.workspace, true); go('access'); return; }
+      if (r.opened) { toast(`Connected to ${who}. Workspace <b>${esc(r.workspace)}</b> reopened with the new key.`); await loadWorkspaces(); await selectWorkspace(r.workspace, true); go('access'); autoCheck(); return; }
       S.install = r;
       if (r.access_code) { codes.set(r.workspace, r.access_code); showAccessCode(r.workspace, r.access_code); delete S.install.access_code; }
       toast(`Account ${who}: setting up workspace <b>${esc(r.workspace)}</b>`);
@@ -529,7 +531,11 @@ async function pollInstall() {
     S.install = await api(`/api/workspaces/${encodeURIComponent(inst.workspace)}/install`);
     if (S.install.done) {
       if (S.install.error) toast(`Installer failed: ${esc(S.install.error)}`, 'bad');
-      else { toast(`Workspace <b>${esc(S.install.workspace)}</b> is installed and running${(S.install.steps || []).some(s => s.key === 'apikey' && s.status === 'ok') ? '. The API key is set: run the access checks.' : ''}`); await selectWorkspace(S.install.workspace, true); go('access'); }
+      else {
+        const keyed = (S.install.steps || []).some(s => s.key === 'apikey' && s.status === 'ok');
+        toast(`Workspace <b>${esc(S.install.workspace)}</b> is ready${keyed ? '. Checking access…' : ''}`); await selectWorkspace(S.install.workspace, true); go('access');
+        if (keyed) autoCheck();
+      }
       loadWorkspaces();
     }
   } catch { /* transient */ }
@@ -542,13 +548,17 @@ async function selectWorkspace(name, quiet) {
 
 /* ------------------------------------------------------------------ 2 access */
 function renderAccess(x) {
+  // The key comes from step 1; the key field shows only if the workspace no longer holds it (e.g. after a restart).
+  $('#keyCard').classList.toggle('hidden', !base() || x.authed);
+  gate($('#recheckBtn'), !base() || !x.authed || !!S.autoChecking, S.autoChecking ? 'Checking…' : 'Connect the account first');
   $('#credState').innerHTML = x.authed
     ? `<span style="color:var(--ok)">✓ API key configured for this backend session.</span> Re-enter it only to switch keys. It is held in memory, never stored.`
     : 'The key is kept in backend memory for this session only. It is never written to config, state, logs or browser storage.';
   gate($('#validateBtn'), !base(), 'Install or open a workspace first');
   const r = x.r, sum = $('#accessSummary'), pill = $('#readyPill');
   if (!base()) { sum.innerHTML = banner('warn', 'box', 'No workspace selected', 'Install or open a workspace in step 1 first.', '<button class="btn sm" data-goto="install">Go to step 1</button>'); }
-  else if (!r) { sum.innerHTML = banner('', 'info', 'Not validated yet', 'Paste the API key and select <b>Validate key &amp; check access</b>. The AWS probe can take up to a minute.'); }
+  else if (S.autoChecking) { sum.innerHTML = banner('run', 'sync', 'Checking access…', 'Read-only checks of the Infoblox APIs and the shared AWS connection. This can take up to a minute.'); }
+  else if (!r) { sum.innerHTML = x.authed ? banner('', 'info', 'Not checked yet', 'Select <b>Check again</b> to run the access check.') : banner('warn', 'key', 'API key needed', 'Paste the API key above to continue.'); }
   else {
     const checks = r.checks || [];
     const okc = a => a.filter(c => cstate(c) === 'pass').length;
@@ -638,6 +648,16 @@ async function validate() {
     } catch (e) { reportError(e, 'Validation: '); }
   });
 }
+// Step 2 runs by itself: after step 1 hands the key over, and whenever step 2 opens without a result.
+async function autoCheck() {
+  if (!base() || S.autoChecking) return;
+  S.autoChecking = true; render();
+  try {
+    const r = await wsApi('/readiness', { method: 'POST', body: {} });
+    if (!r.deployment_ready) toast('Some access checks failed. See step 2.', 'warn');
+  } catch (e) { reportError(e, 'Access check: '); }
+  S.autoChecking = false; await refresh();
+}
 async function reverify() {
   if (S.reverifying) return;
   S.reverifying = true; render();
@@ -707,7 +727,8 @@ function renderParams() {
   const notes = [];
   if (!cfg.exists) notes.push(banner('warn', 'info', 'Template defaults shown', 'This workspace has no config.yaml yet. Review the values and select <b>Save parameters</b> to create it.'));
   if (cfg.portal?.error) notes.push(banner('bad', 'alert', 'Infoblox portal configuration invalid', esc(cfg.portal.error)));
-  if (cfg.locked) notes.push(banner('warn', 'lock', 'Footprint parameters locked', `${esc(cfg.locked_reason)} Services and traffic settings stay editable.${cfg.location_open ? ' The service location can still be changed: this deployment has not created anything yet. Save, then resume it in step 4.' : ''}`));
+  if (cfg.locked && !isAdmin()) notes.push(banner('', 'lock', 'Service location fixed', 'This workspace already has a deployment, so its service location stays as it is. The services and security policy can still change.'));
+  else if (cfg.locked) notes.push(banner('warn', 'lock', 'Footprint parameters locked', `${esc(cfg.locked_reason)} Services and traffic settings stay editable.${cfg.location_open ? ' The service location can still be changed: this deployment has not created anything yet. Save, then resume it in step 4.' : ''}`));
   ban.innerHTML = notes.join('<div style="height:10px"></div>');
   const groupCard = g => `<div class="card"><div class="card-head"><div class="row"><div class="ex-ico">${ico(g.ico)}</div><div><h3>${g.title}</h3><div class="sub">${g.sub}</div></div></div></div><div class="form-grid">${g.fields.map(f => fieldHtml(f, cfg)).join('')}</div></div>`;
   // Groups whose every field is administrator-managed (AWS, VPN & BGP) are folded into one read-only
@@ -720,15 +741,20 @@ function renderParams() {
     if (!adminOnly(g)) cards.push(groupCard(g));
     else if (g === shared[0]) cards.push(sharedCard);
   });
-  box.innerHTML = cards.join('')
-    + `<details class="adv"><summary>Advanced: demo traffic defaults, network &amp; timing</summary><div class="form-grid">${CFG_ADVANCED.map(f => fieldHtml(f, cfg)).join('')}</div></details>`
-    + `<div class="actions row params-foot"><span class="sub" id="cfgFootNote"></span><button class="btn primary" id="cfgContinue">Save and continue to Provision →</button></div>`;
+  const foot = `<div class="actions row params-foot"><span class="sub" id="cfgFootNote"></span><button class="btn primary" id="cfgContinue">Save and continue to Provision →</button></div>`;
+  if (!isAdmin()) {
+    // SE view: only what the SE decides. AWS, VPN, BGP and traffic defaults are set by the administrator.
+    const loc = CFG_GROUPS[0].fields.find(f => f[0] === 'infoblox.service_location');
+    const svc = CFG_GROUPS.find(g => g.title === 'Services');
+    box.innerHTML = groupCard({ title: 'Services', ico: 'shield', sub: 'Where NIOS-XaaS runs, what it serves and the Threat Defense security policy', fields: [loc, ...svc.fields] }) + foot;
+  } else box.innerHTML = cards.join('')
+    + `<details class="adv"><summary>Advanced: demo traffic defaults, network &amp; timing</summary><div class="form-grid">${CFG_ADVANCED.map(f => fieldHtml(f, cfg)).join('')}</div></details>` + foot;
   $('#cfgContinue').onclick = continueToProvision;
   renderParamsFoot();
   $$('[data-key]', box).forEach(el => el.addEventListener('input', () => {
     S.cfgDirty = true; el.classList.remove('invalid');
     if (el.dataset.type === 'bool') el.parentElement.lastChild.textContent = el.checked ? 'Enabled' : 'Disabled';
-    $('#cfgSave').textContent = 'Save parameters •';
+    $('#cfgSave').textContent = 'Save parameters •';   // administrator view only
     renderParamsFoot();
   }));
   $('#cfgSave').textContent = 'Save parameters';
@@ -778,7 +804,7 @@ async function saveConfig(values, btn) {
     try {
       S.cfg = await wsApi('/config', { method: 'POST', body: { values } });
       S.cfgDirty = false; S.svcDraft = null; renderParams(); await refresh();
-      toast('Parameters saved to the workspace config.yaml');
+      toast(isAdmin() ? 'Parameters saved to the workspace config.yaml' : 'Services saved');
       return true;
     } catch (e) {
       const parts = String(e.message).split('; ');
@@ -825,7 +851,7 @@ function provDecision(x) {
     if (plan) return banner('ok', 'list', `Saved plan ${esc(plan.deployment_id)}`,
       `Previewed ${esc(plan.created_at || '')} against <b>${esc(portalText(planPortal))}</b>: service network <b class="mono">${esc(plan.service_network?.cidr)}</b>, tunnels <b class="mono">${esc((plan.tunnel_inside_cidrs || []).join(', '))}</b>. Deploying executes exactly this plan.${stale}${cp}`,
       '<button class="btn" id="dPlan">Discard &amp; plan again</button><button class="btn primary" id="dSaved">Deploy this plan</button>');
-    return banner('ok', 'rocket', 'Ready to deploy', `All deployment prerequisites passed and no active deployment exists.${stale} Preview the plan first: it changes nothing.${cp}`,
+    return banner('ok', 'rocket', 'Ready to deploy', `All checks passed. Deploying creates this demo's NIOS-XaaS service and its VPN connection to AWS. It usually takes <b>15–25 minutes</b>; you can close the browser and come back, progress is saved.${stale}${cp}`,
       '<button class="btn" id="dPlan">Preview plan (dry run)</button><button class="btn primary" id="dNew">Deploy new NIOS-XaaS</button>');
   }
   if (x.ready) return banner('ok', 'check', `DEMO READY · ${esc(x.d.deployment_id)}`, `NIOS-XaaS is serving on <b class="mono">${esc(x.d.service_ip || x.d.service_network?.dns)}</b> with BGP up and routes learned.`,
@@ -872,11 +898,14 @@ function renderProvision(x) {
   setHTML($('#provDecision'), provDecision(x) + (S.reverifying ? `<div style="height:10px"></div>${banner('run', 'sync', 'Re-verifying deployment', 'Checking the finished deployment against AWS and Infoblox…')}` : ''));
   const v = S.cfg?.values || {};
   const svc = [v['services.dns_enabled'] && 'DNS', v['services.dhcp_enabled'] && 'DHCP', v['services.threat_defense_enabled'] && 'Threat Defense'].filter(Boolean);
-  setHTML($('#planFacts'), S.cfg?.values ? [
+  setHTML($('#planFacts'), S.cfg?.values ? (!isAdmin() ? [
+    fact('Infoblox portal', realmText(realmByKey(v['infoblox.realm']))), fact('Service location', v['infoblox.service_location']), fact('Services', svc.join(' · ') || 'none'),
+    fact('Security policy', v['services.threat_defense_enabled'] ? (v['services.security_policy'] || 'tenant default') : 'Threat Defense off'),
+  ] : [
     fact('Infoblox portal', realmText(realmByKey(v['infoblox.realm']))),
     fact('AWS region', v['platform.aws_region']), fact('Service location', v['infoblox.service_location']), fact('Endpoint size', v['infoblox.endpoint_size']),
     fact('Services', svc.join(' · ') || 'none'), fact('BGP ASNs', `${v['vpn.customer_gateway_asn']} ↔ ${v['vpn.aws_bgp_asn']}`), fact('Service pool', `${v['platform.service_network_pool.cidr']} → /${v['platform.service_network_pool.prefix']}`),
-  ].join('') : '<div class="empty">Parameters not loaded</div>');
+  ]).join('') : '<div class="empty">Parameters not loaded</div>');
   const states = phaseStates(x);
   const last = x.deploying ? [...(x.j.log_tail || [])].reverse().find(l => l.trim() && !l.startsWith('+')) : '';
   setHTML($('#provTimeline'), PHASES.map((p, i) => {
@@ -898,18 +927,9 @@ function renderProvision(x) {
   $('#provSub').textContent = x.d ? `Deployment ${x.d.deployment_id}` : x.deploying ? 'Allocating a new deployment…' : 'No deployment yet';
   const bind = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
   bind('#dPlan', () => deploy({ new: true, dry_run: true }, $('#dPlan')));
-  bind('#dNew', async () => {
-    const ok = await modal({ title: 'Deploy a new NIOS-XaaS demo?', icon: 'rocket', ok: 'Deploy now',
-      body: `<p>This creates <b>billable resources</b> owned by this workspace:</p><ul style="margin:0;padding-left:18px"><li>NIOS-XaaS universal service, endpoint and Cloud VPN access location in <b>${esc(v['infoblox.service_location'])}</b> on the <b>${esc(realmText(realmByKey(v['infoblox.realm'])))}</b> portal</li><li>2 customer gateways and 2 site-to-site VPN connections in <b>${esc(v['platform.aws_region'])}</b></li>${v['platform.traffic_execution'] === 'dedicated_client' ? `<li>1 demo client EC2 instance (${esc(v['platform.client_instance_type'])})</li>` : ''}</ul>${v['platform.traffic_execution'] === 'dedicated_client' ? '' : '<p class="small">No EC2 instance is launched: demo traffic runs from this workspace on the controller.</p>'}<p class="small">Takes about 15–25 minutes. You can close the browser; progress is checkpointed.</p>${x.s.cleanup_enabled ? '' : '<p class="small"><b>Cleanup is disabled in this release.</b> These resources keep running (and billing) until the controller administrator removes them in a reviewed cleanup.</p>'}` });
-    if (ok) deploy({ new: true }, $('#dNew'));
-  });
+  bind('#dNew', () => deploy({ new: true }, $('#dNew')));
   bind('#dResume', () => deploy({}, $('#dResume')));
-  bind('#dSaved', async () => {
-    const plan = x.s.pending_plan || {};
-    const ok = await modal({ title: `Deploy saved plan ${plan.deployment_id || ''}?`, icon: 'rocket', ok: 'Deploy now',
-      body: `<p>Executes the previewed plan: service network <b class="mono">${esc(plan.service_network?.cidr)}</b>, tunnels <b class="mono">${esc((plan.tunnel_inside_cidrs || []).join(', '))}</b>.</p><p>This creates <b>billable resources</b> in the Infoblox Portal and AWS. It takes about 15–25 minutes; progress is checkpointed.</p>` });
-    if (ok) deploy({}, $('#dSaved'));
-  });
+  bind('#dSaved', () => deploy({}, $('#dSaved')));
   bind('#dStop', stopJob);
 }
 async function deploy(body, btn) {
@@ -950,18 +970,26 @@ function renderStatus(x) {
   const link = (label, st) => `<div class="link ${st}"><span>${label}</span><div class="wire"></div></div>`;
   setHTML($('#topo'), (d?.client_instance_id ? node('laptop', 'Demo client', d.client_instance_id, states[3] === 'ok') : node('server', 'Controller runtime', 'traffic source', states[3] === 'ok'))
     + link('VPC route', states[3] === 'ok' ? 'ok' : '')
-    + node('router', 'AWS VGW', d?.vgw_id, states[2] === 'ok')
+    + node('router', 'AWS VPN gateway', isAdmin() ? d?.vgw_id : (states[2] === 'ok' ? 'shared' : ''), states[2] === 'ok')
     + link('IPsec · BGP', allUp ? 'ok' : x.attention ? 'warn' : '')
     + node('cloud', 'NIOS-XaaS', d?.service_ip || d?.service_network?.dns, states[1] === 'ok'));
 
   setHTML($('#tunnels'), tel.length ? tel.map((t, i) => {
     const up = String(t.status).toUpperCase() === 'UP' && (t.routes || 0) > 0;
-    return `<div class="tunnel ${up ? 'up' : 'down'}"><div class="tunnel-head"><b>Tunnel ${i + 1}</b><span class="pill ${up ? 'ok' : 'warn'}">${up ? 'BGP up' : esc(t.status || 'down')}</span></div><dl><dt>VPN</dt><dd>${esc(t.vpn)}</dd><dt>Outside IP</dt><dd>${esc(t.outside_ip)}</dd><dt>Routes learned</dt><dd>${esc(t.routes ?? 0)}</dd><dt>Status message</dt><dd>${esc(t.message || '—')}</dd></dl></div>`;
+    // SE view: is the connection up. VPN IDs, outside IPs and AWS messages are administrator detail.
+    const dl = isAdmin() ? `<dt>VPN</dt><dd>${esc(t.vpn)}</dd><dt>Outside IP</dt><dd>${esc(t.outside_ip)}</dd><dt>Routes learned</dt><dd>${esc(t.routes ?? 0)}</dd><dt>Status message</dt><dd>${esc(t.message || '—')}</dd>` : `<dt>Routes learned</dt><dd>${esc(t.routes ?? 0)}</dd>`;
+    return `<div class="tunnel ${up ? 'up' : 'down'}"><div class="tunnel-head"><b>Tunnel ${i + 1}</b><span class="pill ${up ? 'ok' : 'warn'}">${up ? 'BGP up' : esc(t.status || 'down')}</span></div><dl>${dl}</dl></div>`;
   }).join('') : (d?.vpn_connection_ids || []).length
-    ? d.vpn_connection_ids.map((v, i) => `<div class="tunnel"><div class="tunnel-head"><b>Tunnel ${i + 1}</b><span class="pill">Awaiting telemetry</span></div><dl><dt>VPN</dt><dd>${esc(v)}</dd><dt>Inside CIDR</dt><dd>${esc((d.tunnel_inside_cidrs || [])[i])}</dd></dl></div>`).join('')
+    ? d.vpn_connection_ids.map((v, i) => `<div class="tunnel"><div class="tunnel-head"><b>Tunnel ${i + 1}</b><span class="pill">Awaiting telemetry</span></div>${isAdmin() ? `<dl><dt>VPN</dt><dd>${esc(v)}</dd><dt>Inside CIDR</dt><dd>${esc((d.tunnel_inside_cidrs || [])[i])}</dd></dl>` : ''}</div>`).join('')
     : '<div class="empty" style="grid-column:1/-1"><b>No tunnels yet</b>Tunnels appear after the AWS VPN stage.</div>');
 
-  setHTML($('#statusFacts'), d ? [
+  $('#statusFactsTitle').textContent = isAdmin() ? 'Resources' : 'Summary';
+  // SE view: what the SE needs during a demo. Every AWS and VPN resource ID is administrator detail.
+  if (!isAdmin()) setHTML($('#statusFacts'), d ? [
+    ['Deployment', d.deployment_id], ['NIOS-XaaS service IP', d.service_ip || d.service_network?.dns], ['Service location', d.service_location || S.cfg?.values?.['infoblox.service_location']],
+    ['Infoblox portal', d.portal_url ? portalText(d.portal_url) : '—'], ['Expires', expiryText(x.s.expiry)], ['Last checked', statusSource(x)],
+  ].map(([k, v]) => fact(k, v)).join('') : '<div class="empty" style="grid-column:1/-1">No deployment yet.</div>');
+  else setHTML($('#statusFacts'), d ? [
     ['Deployment ID', d.deployment_id], ['Phase', d.phase], ['Infoblox portal', d.portal_url ? portalText(d.portal_url) : `Unknown realm (legacy record): run demo migrate-realm --deployment-id ${d.deployment_id}`],
     ['Region', d.region], ['VPC', d.vpc_id], ['Subnet', d.subnet_id], ['Route tables', d.route_table_ids],
     ['Service network', d.service_network?.cidr], ['Service IP', d.service_ip || d.service_network?.dns], ['PoP IPs', d.pop_ips], ['VGW', d.vgw_id],
@@ -1144,7 +1172,48 @@ function renderEstimates() {
   const sc = SCENARIOS.find(s => s.id === S.td.scenario) || SCENARIOS[0];
   $('#tdEst').innerHTML = est(+$('#tdLimit').value, +$('#tdRate').value, +$('#tdDur').value, sc.mult, sc.ratio);
 }
+// Defaults the SE can always return to, whatever they changed (devices, duration, rate, query types…).
+const TRAFFIC_DEFAULTS = {
+  dns: { dnsLimit: 10, dnsDur: 30, dnsRate: 1, profile: 'normal', types: ['A', 'AAAA'] },
+  td: { tdLimit: 5, tdDur: 30, tdRate: 1, scenario: 'mixed-workload' },
+  dhcp: { dhcpCount: 5, op: 'request' },
+  full: {},
+};
+const EVERY = [[0, 'Run once'], [15, 'Every 15 minutes'], [30, 'Every 30 minutes'], [60, 'Every hour'], [120, 'Every 2 hours'], [240, 'Every 4 hours']];
+const FOR_HOURS = [[1, '1 hour'], [4, '4 hours'], [8, '8 hours'], [24, '24 hours'], [72, '3 days']];
+const everyText = m => m >= 60 ? (m === 60 ? 'hour' : `${m / 60} hours`) : `${m} minutes`;
+const hoursText = h => h === 72 ? '3 days' : `${h} hour${h === 1 ? '' : 's'}`;
+const RUN_LABEL = { dns: ['play', 'Send DNS queries'], td: ['shield', 'Run Threat Defense scenario'], dhcp: ['plug', 'Send DHCP traffic'], full: ['play', 'Generate demo traffic'] };
+function runLabel(kind) {
+  const every = +($(`#${kind}Every`)?.value || 0), [icon, text] = RUN_LABEL[kind];
+  $(`#${kind}Run`).innerHTML = `${ico(every ? 'clock' : icon, 16)}${every ? `Start: ${esc(text.toLowerCase())} ${esc(EVERY.find(e => e[0] === every)[1].toLowerCase())}` : esc(text)}`;
+  $(`#${kind}Hours`).disabled = !every;
+}
+function resetDefaults(kind) {
+  const d = TRAFFIC_DEFAULTS[kind];
+  for (const [id, v] of Object.entries(d)) { const el = $('#' + id); if (el && el.type === 'range') { el.value = v; el.dispatchEvent(new Event('input')); } }
+  if (kind === 'dns') {
+    S.dns.profile = d.profile; S.dns.types = new Set(d.types); S.dns.mode = null; $('#dnsDomains').value = ''; $('#dnsDry').checked = false;
+    $$('#dnsProfile button').forEach(b => b.classList.toggle('on', b.dataset.v === d.profile)); $$('#dnsTypes .chipsel').forEach(b => b.classList.toggle('on', S.dns.types.has(b.dataset.q)));
+  }
+  if (kind === 'td') { S.td.scenario = d.scenario; S.td.mode = null; $('#tdDry').checked = false; $$('#tdScen button').forEach(b => b.classList.toggle('on', b.dataset.s === d.scenario)); }
+  if (kind === 'dhcp') { S.dhcp.op = d.op; $('#dhcpDry').checked = false; $$('#dhcpOp button').forEach(b => b.classList.toggle('on', b.dataset.v === d.op)); }
+  if (kind === 'full') { $('#fullDry').checked = false; $('#fullSkipDhcp').checked = false; }
+  $(`#${kind}Every`).value = '0'; runLabel(kind); renderEstimates(); renderTraffic(derive());
+  toast('Default settings restored');
+}
+function buildRepeat() {
+  $$('.repeat').forEach(box => {
+    const k = box.dataset.for;
+    box.innerHTML = `<label class="field"><span>Repeat</span><select id="${k}Every">${EVERY.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>`
+      + `<label class="field"><span>For</span><select id="${k}Hours" disabled>${FOR_HOURS.map(([v, l]) => `<option value="${v}" ${v === 8 ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`
+      + `<span class="spacer"></span><button class="btn sm ghost" type="button" data-defaults="${k}">Reset to defaults</button>`;
+    $(`#${k}Every`).onchange = () => { runLabel(k); renderTraffic(derive()); };
+    box.querySelector('[data-defaults]').onclick = () => resetDefaults(k);
+  });
+}
 function buildTraffic() {
+  buildRepeat();
   $('#dnsTypes').innerHTML = QTYPES.map(q => `<button class="chipsel ${S.dns.types.has(q) ? 'on' : ''}" data-q="${q}">${q}</button>`).join('');
   $$('#dnsTypes .chipsel').forEach(b => b.onclick = () => { const q = b.dataset.q; if (S.dns.types.has(q)) { if (S.dns.types.size > 1) S.dns.types.delete(q); } else S.dns.types.add(q); b.classList.toggle('on', S.dns.types.has(q)); });
   const helpTxt = { normal: 'Everyday business domains: a realistic baseline for DNS dashboards.', 'security-demo': 'Mixes TIDE threat domains into the stream, so Threat Defense activity appears alongside DNS.' };
@@ -1161,10 +1230,7 @@ function buildTraffic() {
   ['dnsLimit', 'dnsDur', 'dnsRate', 'tdLimit', 'tdDur', 'tdRate', 'dhcpCount'].forEach(bindRange);
   $$('.tab').forEach(t => t.onclick = () => { $$('.tab').forEach(x => x.classList.toggle('on', x === t)); $$('.tabpane').forEach(p => p.classList.toggle('on', p.id === `tab-${t.dataset.tab}`)); store.set('ib.tab', t.dataset.tab); });
   const saved = store.get('ib.tab'); if (saved) $(`.tab[data-tab="${saved}"]`)?.click();
-  $('#dnsRun').innerHTML = `${ico('play', 16)}Send DNS queries`;
-  $('#tdRun').innerHTML = `${ico('shield', 16)}Run Threat Defense scenario`;
-  $('#dhcpRun').innerHTML = `${ico('plug', 16)}Send DHCP traffic`;
-  $('#fullRun').innerHTML = `${ico('play', 16)}Generate demo traffic`;
+  ['dns', 'td', 'dhcp', 'full'].forEach(runLabel);
 }
 function renderTraffic(x) {
   const ban = $('#trafficBanner'), data = x.s.data || {};
@@ -1172,10 +1238,16 @@ function renderTraffic(x) {
   else if (!x.d && x.s.local_record_detected) ban.innerHTML = unverifiedBanner(x);
   else if (!x.ready) ban.innerHTML = banner('warn', 'rocket', 'Traffic needs a DEMO READY deployment', 'Queries go only to this deployment\'s NIOS-XaaS service IP. Finish provisioning first.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
   else if (data.assets == null) ban.innerHTML = banner('', 'db', 'No devices collected yet', 'Devices are collected automatically once the deployment is ready, and again by every <b>Generate demo traffic</b> run. If none are found, DNS and Threat Defense are skipped and synthetic DHCP still runs.');
-  else if (!x.trafficReady) ban.innerHTML = banner('warn', 'info', 'Traffic APIs not fully verified', 'Asset Insights or TIDE did not pass the access check; some runs may fail.', '<button class="btn sm" data-goto="access">Review</button>');
   else ban.innerHTML = banner('ok', 'target', `Target: NIOS-XaaS ${esc(x.d.service_ip)}`, `${esc(data.assets)} devices and ${esc(data.tide_domains ?? 0)} threat domains are available.`);
   const why = !x.ready ? 'Requires a DEMO READY deployment' : x.running ? 'Another operation is running' : '';
-  ['dnsRun', 'tdRun', 'dhcpRun', 'fullRun', 'leasesBtn'].forEach(id => gate($('#' + id), !!why, why));
+  ['leasesBtn'].forEach(id => gate($('#' + id), !!why, why));
+  // A schedule is started even while a run is going: its first run waits for that one to end.
+  const sch = x.s.schedule;
+  for (const k of ['dns', 'td', 'dhcp', 'full']) { const rpt = +($(`#${k}Every`)?.value || 0); gate($(`#${k}Run`), !x.ready || (!rpt && x.running) || (!!rpt && !!sch), !x.ready ? why : rpt && sch ? 'Stop the current schedule first' : why); }
+  setHTML($('#schedBar'), sch ? banner('run', 'clock', `Repeating: ${esc(sch.label)} every ${esc(everyText(sch.every_minutes))}`,
+    `${esc(sch.runs)} run${sch.runs === 1 ? '' : 's'} so far · ${sch.next_in > 0 ? `next run in <b>${esc(fmtDur(sch.next_in))}</b>` : 'next run starting'} · stops ${esc(new Date(sch.until * 1000).toLocaleString())}${sch.waiting ? `<br><small>${esc(sch.waiting)}</small>` : ''}<br><small>Keeps running with the browser closed. Stops by itself at that time or when the deployment expires.</small>`,
+    '<button class="btn sm" id="schedStop">Stop schedule</button>') : '');
+  const ss = $('#schedStop'); if (ss) ss.onclick = () => busy(ss, 'Stopping…', async () => { try { await wsApi('/schedule/stop', { method: 'POST', body: {} }); toast('Schedule stopped'); await refresh(); } catch (e) { reportError(e); } });
   const v = S.cfg?.values || {}, ins = S.insights || {}, tr = ins.traffic || {}, hp = tr.helpers || {}, dh = tr.dhcp || {};
   // Device identity: the deployment's configured mode until the SE picks one for this session.
   const deflt = tr.dns_source_mode || v['telemetry_integration.dns_source_mode'] || 'edns';
@@ -1358,6 +1430,18 @@ async function runTraffic(kind, btn) {
     Object.assign(body, { count: +$('#dhcpCount').value, operation: S.dhcp.op, dry_run: $('#dhcpDry').checked });
   } else {
     Object.assign(body, { dry_run: $('#fullDry').checked, skip_dhcp: $('#fullSkipDhcp').checked });
+  }
+  const every = +($(`#${kind}Every`)?.value || 0);
+  if (every) {
+    if (body.dry_run) { toast('A schedule sends real traffic. Turn off Dry run to repeat it.', 'warn'); return; }
+    const hours = +$(`#${kind}Hours`).value;
+    await busy(btn, 'Scheduling…', async () => {
+      try {
+        await wsApi('/schedule', { method: 'POST', body: { action: kind === 'full' ? 'traffic' : kind, body, every_minutes: every, hours } });
+        toast(`Scheduled every ${esc(everyText(every))} for ${esc(hoursText(hours))}. The first run starts within a minute.`); await refresh();
+      } catch (e) { reportError(e, 'Schedule: '); }
+    });
+    return;
   }
   await busy(btn, 'Starting…', async () => {
     try {

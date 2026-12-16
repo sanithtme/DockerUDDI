@@ -178,6 +178,35 @@ New in 1.3.0:
 
 Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
 
+## SE view simplified; repeating traffic (2026-12-16, preview feedback)
+
+- **Step 2 "Access check" runs by itself.** It runs after step 1 hands the key over, and whenever step 2 opens without
+  a result.
+  - The key field appears only if the workspace no longer holds the key, for example after a restart.
+  - "How validation works" and the per-check list are shown to administrators only.
+- **Step 3 "Services"** shows SEs one card: service location, DNS, DHCP, Threat Defense and security policy. AWS,
+  VPN, BGP and the traffic defaults are shown to administrators only.
+- **Step 4** keeps the progress timeline.
+  - SEs get no Edit or Change buttons on the plan or the services.
+  - Deploy starts without a confirmation popup. The banner states the usual duration (15 to 25 minutes) and that the
+    browser may be closed.
+- **Step 5** shows SEs the connection, the DNS zone and DHCP scope, and a short summary (deployment, service IP,
+  location, portal, expiry). VPC, VPN and gateway IDs and the cleanup card are shown to administrators only.
+- **Step 6:**
+  - The "Traffic APIs not fully verified" banner is removed.
+  - The tabs are green.
+  - Every tab has **Reset to defaults** and **Repeat** ("Run once", or every 15 minutes up to every 4 hours) **for**
+    1 hour up to 3 days.
+- **Repeating traffic runs in the workspace container**, so it continues with the browser closed.
+  - It is managed through `POST /api/schedule`, `POST /api/schedule/stop` and `schedule` in `/api/state`, and saved
+    in `state/schedule.json` with no secrets.
+  - There is one schedule per workspace.
+  - It never overlaps another job, waits while the key is missing or the deployment is not confirmed READY, stops
+    when the deployment changes, and never runs past the deployment's expiry.
+  - Scheduled runs are always real (no dry run).
+- Administrators still see everything (`body.is-admin`). The SE view is a presentation choice, not a security
+  boundary.
+
 ## Workspace labelled from the API key's account; per-SE workspace inventory (2026-12-16)
 
 - **No customer name to type.** When the API key is validated (`POST /api/credentials`), the workspace reads

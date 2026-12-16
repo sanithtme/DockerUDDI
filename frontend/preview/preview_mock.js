@@ -210,7 +210,9 @@
   // ------------------------------------------------------------------ routes
   function state() {
     tickDeploy(); const job = jobView();
-    return { se_identity: 'sanith', customer: 'ACME Bank', shared_identity: false, deployment: M.authed ? M.dep : null, local_record_detected: !!M.dep,
+    const sch = M.schedule ? { ...M.schedule, next_in: Math.max(0, Math.round(M.schedule.next_at - now())) } : null;
+    if (sch && sch.next_in === 0 && M.schedule.runs < 99) { M.schedule.runs += 1; M.schedule.next_at = now() + M.schedule.every_minutes * 60; }
+    return { schedule: sch, account: { name: 'ACME Bank', id: 'acct-4F2A9C' }, se_identity: 'sanith', customer: 'ACME Bank', shared_identity: false, deployment: M.authed ? M.dep : null, local_record_detected: !!M.dep,
       local_record_phase: M.dep ? M.dep.phase : null, reconciliation: (M.readiness || {}).reconciliation || { state: 'unverified', verified: false, detail: 'Credential/readiness required' },
       job, readiness: M.readiness, credentials: { infoblox_api_key_configured: M.authed }, config_exists: M.configExists,
       data: M.dep && M.dep.phase === 'ready' ? M.data : null, portal: PORTAL,
@@ -325,6 +327,12 @@
       return configView();
     }
     if (path === '/api/credentials') { M.authed = true; return { configured: true, persisted: false, account: ACCOUNT }; }
+    if (path === '/api/schedule') {   // repeating traffic: the real container runs it on a timer; the preview only counts
+      const labels = { traffic: 'Full demo', dns: 'DNS queries', td: 'Threat Defense', dhcp: 'DHCP' };
+      M.schedule = { action: body.action, label: labels[body.action], body: body.body, every_minutes: body.every_minutes, hours: body.hours, created_at: now(), until: now() + body.hours * 3600, next_at: now() + 45, runs: 0, last: null, waiting: null };
+      return { schedule: M.schedule };
+    }
+    if (path === '/api/schedule/stop') { M.schedule = null; return { schedule: null }; }
     if (path === '/api/readiness') { await new Promise(r => setTimeout(r, 1400)); M.readiness = readiness(); return M.readiness; }
     if (path === '/api/job/stop') { if (M.job && M.job.running) { M.job.running = false; M.job.returncode = 130; M.job.ended = now(); M.job.lines.push('Deployment interrupted. Checkpointed resources were not deleted.'); } return { stopped: true }; }
     const r = path.match(/^\/api\/run\/([a-z]+)$/);

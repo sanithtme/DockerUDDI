@@ -645,6 +645,120 @@ def telemetry_plan(action, body):
 
 TELEMETRY_ACTIONS={"prepare","map","discover","tide","zones","ipam","dns","dnsquery","td","dhcp"}
 
+# ---------------------------------------------------------------- traffic launch (shared by the API and the schedule)
+def traffic_gate():
+    """None when traffic and service jobs may run now, else (http_status, payload)."""
+    st=_active_state()
+    if not st or st.get("phase")!="ready":
+        return 409,{"error":"Services and traffic need a DEMO READY deployment. Finish provisioning first."}
+    if not (_session_api_key or os.environ.get("INFOBLOX_API_KEY")):
+        return 412,{"error":"Enter and validate the Infoblox API key first"}
+    if not _status_view(st,True)["ready_verified"]:
+        return 409,{"error":"The deployment is recorded as ready but not confirmed live. Run the access check (step 2) "
+                          "or resume the deployment, then try again.","reconciliation":_status_view(st,True)["reconciliation"]}
+    return None
+
+def launch_traffic(action, body):
+    """Start a traffic or service job. ValueError = bad request, RuntimeError = another job is running."""
+    body=body or {}
+    if action in TELEMETRY_ACTIONS:
+        label,kind,targs=telemetry_plan(action,body)
+        return start_job("telemetry",["--",*targs],label=label,kind=kind)
+    if action=="traffic":
+        args=(["--dry-run"] if body.get("dry_run") else [])+(["--skip-dhcp"] if body.get("skip_dhcp") else [])
+        return start_job("traffic",args,label="Full customer demo"+(" (dry run)" if body.get("dry_run") else ""),kind="traffic")
+    raise ValueError("unsupported action")
+
+# ---------------------------------------------------------------- repeating traffic (one schedule per workspace)
+# The SE picks how often a run repeats and for how long. The schedule lives in this container, so it keeps running
+# with the browser closed. It never outlives the deployment's expiry, runs only while the deployment is confirmed
+# READY and the API key is held (a restarted container waits for the key), and never overlaps another job.
+SCHEDULE_ACTIONS={"traffic":"Full demo","dns":"DNS queries","td":"Threat Defense","dhcp":"DHCP"}
+SCHEDULE_EVERY_MIN=(15,30,60,120,240)
+SCHEDULE_HOURS=(1,4,8,24,72)
+_schedule=None
+_sched_lock=threading.RLock()
+
+def _schedule_file(): return WORKSPACE/"state"/"schedule.json"
+
+def _save_schedule():
+    p=_schedule_file()
+    if _schedule is None:
+        try: p.unlink()
+        except FileNotFoundError: pass
+        return
+    p.parent.mkdir(parents=True,exist_ok=True); tmp=p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(_schedule)+"\n"); os.chmod(tmp,0o600); os.replace(tmp,p)
+
+def _load_schedule():
+    global _schedule
+    try:
+        d=json.loads(_schedule_file().read_text())
+        _schedule=d if isinstance(d,dict) and d.get("action") in SCHEDULE_ACTIONS and d.get("until") and d.get("next_at") else None
+    except (OSError,ValueError): _schedule=None
+
+def schedule_view(now=None):
+    s=_schedule
+    if not s: return None
+    now=now or time.time()
+    v={k:s.get(k) for k in ("action","body","every_minutes","hours","created_at","until","next_at","runs","last","waiting","deployment_id")}
+    v.update(label=SCHEDULE_ACTIONS[s["action"]],next_in=max(0,int(s["next_at"]-now)))
+    return v
+
+def set_schedule(action, body, every_minutes, hours, now=None):
+    global _schedule
+    if action not in SCHEDULE_ACTIONS: raise ValueError(f"action must be one of: {', '.join(SCHEDULE_ACTIONS)}")
+    try: every=int(every_minutes); hrs=int(hours)
+    except (TypeError,ValueError): raise ValueError("every_minutes and hours must be numbers")
+    if every not in SCHEDULE_EVERY_MIN: raise ValueError(f"every_minutes must be one of {SCHEDULE_EVERY_MIN}")
+    if hrs not in SCHEDULE_HOURS: raise ValueError(f"hours must be one of {SCHEDULE_HOURS}")
+    body={k:v for k,v in (body or {}).items() if k!="dry_run"}   # scheduled runs are real runs
+    if action!="traffic": telemetry_plan(action,body)              # refuse a bad request now, not at the first run
+    st=_active_state()
+    if not st or st.get("phase")!="ready": raise ValueError("A schedule needs a DEMO READY deployment")
+    now=now or time.time(); until=now+hrs*3600
+    import demo_expiry
+    exp=demo_expiry.expiry_of(st,int(((_config() or {}).get("platform") or {}).get("lifetime_days") or 10))
+    if exp: until=min(until,exp)
+    with _sched_lock:
+        _schedule={"action":action,"body":body,"every_minutes":every,"hours":hrs,"created_at":now,"until":until,
+                   "next_at":now,"runs":0,"last":None,"waiting":None,"deployment_id":st.get("deployment_id")}
+        _save_schedule()
+    return schedule_view(now)
+
+def stop_schedule():
+    global _schedule
+    with _sched_lock:
+        _schedule=None; _save_schedule()
+
+def schedule_tick(now=None, launch=None, gate=None):
+    """Start the scheduled run when it is due. Returns what happened: none, ended, waiting, blocked, busy, invalid, started."""
+    global _schedule
+    with _sched_lock:
+        s=_schedule
+        if not s: return "none"
+        now=now or time.time()
+        st=_active_state()
+        if now>=s["until"] or not st or st.get("deployment_id")!=s.get("deployment_id"):
+            _schedule=None; _save_schedule(); return "ended"
+        if now<s["next_at"]: return "waiting"
+        g=(gate or traffic_gate)()
+        if g:
+            s["waiting"]=g[1].get("error"); _save_schedule(); return "blocked"
+        try: job=(launch or launch_traffic)(s["action"],s["body"])
+        except RuntimeError:
+            s["waiting"]="Another operation is running; this run starts when it ends"; _save_schedule(); return "busy"
+        except ValueError:
+            _schedule=None; _save_schedule(); return "invalid"
+        s.update(runs=s["runs"]+1,last={"at":now,"job":(job or {}).get("id")},waiting=None,next_at=now+s["every_minutes"]*60)
+        _save_schedule(); return "started"
+
+def _schedule_loop():
+    while True:
+        time.sleep(20)
+        try: schedule_tick()
+        except Exception: pass   # never let the timer thread die
+
 SOURCE_MODES={"spoof","edns","direct","bind"}
 
 def _load_json(p):
@@ -807,7 +921,7 @@ class H(BaseHTTPRequestHandler):
         if path=="/api/state":
             local=_active_state(); authed=bool(_session_api_key or os.environ.get("INFOBLOX_API_KEY"))
             sv=_status_view(local,authed); rec=sv["reconciliation"]; visible=sv["visible"]
-            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"account":_account(),"shared_identity":identity()=="ssm-user","deployment":visible,"ready_verified":sv["ready_verified"],"expiry":_expiry_view(local),"status_source":sv["status_source"],"verified_at":sv["verified_at"],"live":sv["live"],"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"portal":_portal_view(),"cleanup_enabled":CLEANUP_ENABLED,"pending_plan":_pending_plan() if authed else None,"cleanup_pending":_cleanup_pending_state() if authed else None,"data":_data_inventory() if visible else None,"mapping":_mapping_view(visible)})
+            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"account":_account(),"shared_identity":identity()=="ssm-user","deployment":visible,"ready_verified":sv["ready_verified"],"expiry":_expiry_view(local),"status_source":sv["status_source"],"verified_at":sv["verified_at"],"live":sv["live"],"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"portal":_portal_view(),"cleanup_enabled":CLEANUP_ENABLED,"pending_plan":_pending_plan() if authed else None,"cleanup_pending":_cleanup_pending_state() if authed else None,"data":_data_inventory() if visible else None,"mapping":_mapping_view(visible),"schedule":schedule_view()})
         if path in ("/","/index.html"): path="/index.html"
         f=(STATIC/path.lstrip("/")).resolve()
         if STATIC.resolve() not in f.parents or not f.is_file(): self.send_error(404); return
@@ -839,6 +953,11 @@ class H(BaseHTTPRequestHandler):
                 _session_api_key=key
                 return self._json({"configured":True,"persisted":False,"account":acct,"warning":" ".join(warn) or None})
             if path=="/api/readiness": return self._json(run_readiness())
+            if path=="/api/schedule":
+                b=self._body() or {}
+                try: return self._json({"schedule":set_schedule(str(b.get("action") or ""),b.get("body"),b.get("every_minutes"),b.get("hours"))})
+                except ValueError as e: return self._json({"error":str(e)},400)
+            if path=="/api/schedule/stop": stop_schedule(); return self._json({"schedule":None})
             if path=="/api/config":
                 try: return self._json(save_config((self._body() or {}).get("values")))
                 except ValueError as e: return self._json({"error":str(e)},400)
@@ -848,22 +967,10 @@ class H(BaseHTTPRequestHandler):
                 if action not in allowed: return self._json({"error":"unsupported action"},400)
                 if action=="readiness": return self._json(run_readiness(),200)
                 if action in TELEMETRY_ACTIONS or action=="traffic":
-                    st=_active_state()
-                    if not st or st.get("phase")!="ready":
-                        return self._json({"error":"Services and traffic need a DEMO READY deployment. Finish provisioning first."},409)
-                    if not (_session_api_key or os.environ.get("INFOBLOX_API_KEY")):
-                        return self._json({"error":"Enter and validate the Infoblox API key first"},412)
-                    if not _status_view(st,True)["ready_verified"]:
-                        return self._json({"error":"The deployment is recorded as ready but not confirmed live. Run the access check (step 2) "
-                                                   "or resume the deployment, then try again.","reconciliation":_status_view(st,True)["reconciliation"]},409)
-                if action in TELEMETRY_ACTIONS:
-                    try: label,kind,targs=telemetry_plan(action,body)
+                    g=traffic_gate()
+                    if g: return self._json(g[1],g[0])
+                    try: return self._json(launch_traffic(action,body),202)
                     except ValueError as e: return self._json({"error":str(e)},400)
-                    return self._json(start_job("telemetry",["--",*targs],label=label,kind=kind),202)
-                if action=="traffic":
-                    if body.get("dry_run"): args.append("--dry-run")
-                    if body.get("skip_dhcp"): args.append("--skip-dhcp")
-                    return self._json(start_job("traffic",args,label="Full customer demo"+(" (dry run)" if body.get("dry_run") else ""),kind="traffic"),202)
                 if action=="deploy":
                     # Backend-authoritative gate: never trust a previous browser readiness result.
                     gate=run_readiness()
@@ -903,6 +1010,7 @@ def serve(host="127.0.0.1",port=8787,pidfile=None):
     if identity() == "ssm-user":
         print("WARNING: generic ssm-user is suitable only for single-user testing.")
         print("         Production multi-SE mode requires SSO / SSM Run As.")
+    _load_schedule(); threading.Thread(target=_schedule_loop,daemon=True,name="traffic-schedule").start()
     try:
         server=ThreadingHTTPServer((host,port),H)
     except OSError as e:

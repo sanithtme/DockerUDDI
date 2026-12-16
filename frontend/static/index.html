@@ -93,28 +93,29 @@
     <section class="panel" id="p-access">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 2 · API key &amp; access</div>
-          <h1>Validate the API key and API access</h1>
-          <p class="lead">Confirms the Infoblox API key authenticates. Then makes one read-only call to each API the demo needs, so a missing role, tenant permission or entitlement shows up now instead of halfway through a deployment.</p>
+          <div class="eyebrow">Step 2 · Access check</div>
+          <h1>Can this account run the demo?</h1>
+          <p class="lead">Runs automatically with the API key from step 1. Read-only: nothing is created or changed.</p>
         </div>
       </div>
 
-      <div class="card">
+      <div class="card hidden" id="keyCard">
+        <p class="small" style="margin:0 0 10px"><b>The API key is no longer held by this workspace</b> (for example after a restart). Paste it again to continue.</p>
         <div class="row" style="align-items:flex-end;gap:14px">
           <label class="field" style="flex:1;min-width:260px"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M17 6l3 3M14 9l2 2"/></svg>Infoblox API key</span>
             <div class="input-wrap"><input type="password" id="apiKey" autocomplete="off" spellcheck="false" placeholder="Paste a Universal DDI / CSP API key"><button class="eye" id="eyeBtn" type="button" aria-label="Show key"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
           </label>
-          <button class="btn primary lg" id="validateBtn">Validate key &amp; check access</button>
+          <button class="btn primary lg" id="validateBtn">Use this key</button>
         </div>
         <p class="small faint" style="margin-top:10px" id="credState">The key is kept in backend memory for this session only. It is never written to config, state, logs or browser storage.</p>
       </div>
 
-      <div class="section-title"><h2>Can this workspace deploy and run the demo?</h2><span class="line"></span><span class="pill" id="readyPill">Not checked</span></div>
+      <div class="section-title"><h2>Access</h2><span class="line"></span><span class="pill" id="readyPill">Not checked</span><button class="btn sm" id="recheckBtn" type="button">Check again</button></div>
       <div id="accessSummary"></div>
       <details class="adv" id="allChecks" style="margin-top:16px"><summary id="allChecksSum">Show every check (for the administrator)</summary><div class="grid g2" id="entGrid" style="margin-top:12px"></div></details>
       <div id="reconBox" style="margin-top:16px"></div>
 
-      <div class="section-title"><h2>How validation works</h2><span class="line"></span></div>
+      <div class="admin-only"><div class="section-title"><h2>How validation works</h2><span class="line"></span></div>
       <div class="explain">
         <div class="explain-grid">
           <div class="ex"><div class="ex-ico" data-ico="eye"></div><div><b>Read-only probes</b><span>Each check makes a single GET (or a 1-row search). Nothing is created or changed.</span></div></div>
@@ -123,7 +124,7 @@
           <div class="ex"><div class="ex-ico" data-ico="info"></div><div><b>Reading a failure</b><span>401 = key rejected. 403 = the key's role or tenant access does not allow that API; on its own this does not prove a licence is missing. 404 = API not available on this tenant.</span></div></div>
           <div class="ex"><div class="ex-ico" data-ico="sync"></div><div><b>State reconciliation</b><span>A saved deployment is checked against AWS and Infoblox before it is resumed or shown as active.</span></div></div>
         </div>
-      </div>
+      </div></div>
       <div class="nextbar" data-next-for="access"></div>
     </section>
 
@@ -131,11 +132,11 @@
     <section class="panel" id="p-params">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 3 · Deployment parameters</div>
-          <h1>Set the deployment parameters</h1>
-          <p class="lead">Where NIOS-XaaS runs, how it connects to AWS, which services it delivers, and how demo traffic behaves. Saved to this workspace's <code>config.yaml</code>; no secrets are stored.</p>
+          <div class="eyebrow">Step 3 · Services</div>
+          <h1>Choose the services for this demo</h1>
+          <p class="lead">Where NIOS-XaaS runs, which services it delivers and the Threat Defense security policy. Everything else (AWS, VPN, BGP) is set up for you.</p>
         </div>
-        <div class="actions row"><button class="btn" id="cfgRevert">Revert</button><button class="btn primary" id="cfgSave">Save parameters</button></div>
+        <div class="actions row admin-only"><button class="btn" id="cfgRevert">Revert</button><button class="btn primary" id="cfgSave">Save parameters</button></div>
       </div>
       <div id="cfgBanner"></div>
       <div id="cfgForm" class="stack"></div>
@@ -155,11 +156,11 @@
         <div class="stack">
           <div id="provDecision"></div>
           <div class="card">
-            <div class="card-head"><div><h3>Deployment plan</h3><div class="sub">From step 3 parameters</div></div><button class="btn sm ghost" data-goto="params">Edit</button></div>
+            <div class="card-head"><div><h3>Deployment plan</h3><div class="sub">What this deployment creates</div></div><button class="btn sm ghost admin-only" data-goto="params">Edit</button></div>
             <div class="facts" id="planFacts"></div>
           </div>
           <div class="card">
-            <div class="card-head"><div><h3>Services on this deployment</h3><div class="sub">Chosen in step 3 and switched on by the deploy. Nothing to enable separately.</div></div><button class="btn sm ghost" data-goto="params">Change</button></div>
+            <div class="card-head"><div><h3>Services on this deployment</h3><div class="sub">Switched on by the deploy. Nothing to enable separately.</div></div><button class="btn sm ghost admin-only" data-goto="params">Change</button></div>
             <div class="facts" id="svcStatus"></div>
           </div>
           <div class="explain">
@@ -186,7 +187,7 @@
         <div>
           <div class="eyebrow">Step 5 · Deployment status</div>
           <h1>Deployment status</h1>
-          <p class="lead">Live view of the deployment record, VPN tunnel and BGP telemetry, and every resource this workspace owns. A stage gets a ✓ only when it is confirmed, never just because it was attempted.</p>
+          <p class="lead">Whether the NIOS-XaaS service is up and connected, and the DNS zone and DHCP scope ready for the demo. A ✓ appears only when it is confirmed.</p>
         </div>
         <div class="actions row"><button class="btn" id="statusCheckBtn">Run status check</button><button class="btn dark" id="statusRefresh">Refresh</button></div>
       </div>
@@ -199,15 +200,15 @@
       <div class="grid g2" id="tunnels"></div>
       <div class="section-title"><h2>DNS and DHCP on this deployment</h2><span class="line"></span><button class="btn sm" id="mapBtn">Check mapping</button></div>
       <div class="grid g2" id="mapping"></div>
-      <div class="section-title"><h2>Resources</h2><span class="line"></span></div>
+      <div class="section-title"><h2 id="statusFactsTitle">Summary</h2><span class="line"></span></div>
       <div class="facts" id="statusFacts"></div>
-      <div class="section-title"><h2>Danger zone</h2><span class="line"></span></div>
+      <div class="admin-only"><div class="section-title"><h2>Danger zone</h2><span class="line"></span></div>
       <div class="card" style="border-color:var(--bad-line)">
         <div class="row">
           <div class="spacer"><b>Clean up this deployment</b><p class="small muted" id="cleanupText">Checking whether cleanup is available…</p></div>
           <button class="btn danger" id="cleanupBtn">Clean up…</button>
         </div>
-      </div>
+      </div></div>
       <div class="nextbar" data-next-for="status"></div>
     </section>
 
@@ -243,6 +244,7 @@
         </div>
       </div>
       <div id="trafficBanner"></div>
+      <div id="schedBar" style="margin-top:12px"></div>
       <details class="card devbox" id="devicesBox" style="margin-top:16px">
         <summary><b>Devices and threat intelligence</b> <span class="muted small" id="devSummary">Collected automatically when the deployment is ready, and again by every demo traffic run</span></summary>
         <div class="row" style="justify-content:flex-end;margin:10px 0"><div class="actions row"><button class="btn" id="discoverBtn">Refresh devices</button><button class="btn" id="tideBtn">Fetch TIDE domains</button><button class="btn primary" id="prepareBtn">Refresh both</button></div></div>
@@ -283,6 +285,7 @@
           </div>
           <div class="stack">
             <div class="estimate" id="dnsEst"></div>
+            <div class="repeat" data-for="dns"></div>
             <button class="btn primary lg" id="dnsRun" data-ico-btn="play">Send DNS queries</button>
             <div class="card stack" style="gap:12px">
               <div class="card-head" style="margin:0"><div><h3>Send one test query</h3><div class="sub">One device, one name; useful to show a single entry appearing in the portal</div></div></div>
@@ -312,6 +315,7 @@
           </div>
           <div class="stack">
             <div class="estimate" id="tdEst"></div>
+            <div class="repeat" data-for="td"></div>
             <button class="btn primary lg" id="tdRun">Run Threat Defense scenario</button>
             <div class="card"><div class="card-head"><div><h3>Threat domains in play</h3><div class="sub" id="tdDomSub">From the TIDE snapshot (step 6)</div></div></div><ul class="domlist mono small" id="tdDomains"></ul></div>
             <div class="banner"><div class="b-ico" data-ico="info"></div><div><b>Where to show it</b><p>Blocked and logged queries appear under Security Activity / Threat Defense reports in the Infoblox Portal. Allow a few minutes for aggregation. Whether a domain is blocked depends on the feeds your security policy enables.</p></div></div>
@@ -328,6 +332,7 @@
             <label class="field"><span>Synthetic DHCP clients</span><div class="range"><input type="range" id="dhcpCount" min="1" max="100" value="5"><output id="dhcpCountO">5</output></div></label>
             <div><div class="field"><span>Exchange</span></div><div class="seg" id="dhcpOp"><button class="on" data-v="request">Full lease (DORA)</button><button data-v="discover">Discover only</button></div></div>
             <label class="switch"><input type="checkbox" id="dhcpDry"><span class="track"></span>Dry run: show packets, send nothing</label>
+            <div class="repeat" data-for="dhcp"></div>
             <button class="btn primary lg" id="dhcpRun">Send DHCP traffic</button>
           </div>
           <div class="stack">
@@ -357,6 +362,7 @@
             <label class="switch"><input type="checkbox" id="fullDry"><span class="track"></span>Dry run: plan only, send nothing</label>
             <label class="switch"><input type="checkbox" id="fullSkipDhcp"><span class="track"></span>Skip DHCP</label>
           </div>
+          <div class="repeat" data-for="full"></div>
           <div id="fullNow"></div>
           <div class="row" style="margin:12px 0 6px"><div class="progress spacer" id="fullBarWrap"><span id="fullBar" style="width:0"></span></div><b class="mono" id="fullPct">—</b></div>
           <div class="sub" id="fullResultSub" style="margin-bottom:4px">No demo traffic run yet</div>
