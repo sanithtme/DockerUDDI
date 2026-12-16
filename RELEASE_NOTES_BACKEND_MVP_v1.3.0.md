@@ -178,6 +178,10 @@ New in 1.3.0:
 
 Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
 
+## Traffic module tabs as buttons (2026-12-16)
+
+- Full demo, DNS queries, Threat Defense and DHCP are outlined pill buttons, filled green when selected.
+
 ## 30-day lifetime with one 20-day extension (2026-12-16, preview feedback)
 
 - **Lifetime:** new deployments record `expires_at` = creation + `platform.lifetime_days`, now 30 days (was 10). Existing deployments keep the expiry they recorded. The host expiry report uses 30 for records without one.
@@ -202,6 +206,7 @@ Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
 - **Template:** `deploy/ecs/infoblox-demo-ecs.yaml` (ECR, cluster, base task definition, roles, task security group, logs, Workspace Manager policy). It does not touch the shared VPC, subnet, route table or VGW. Lint-checked with cfn-lint; not deployed.
 - **Switch-over steps:** `docs/ECS_MIGRATION_DESIGN.md`, "Switching a controller to ECS".
 - **Tests:** `tests/test_ecs_runtime.py` and `tests/test_ecs_workspaces.py`, against a fake ECS API.
+- **End-to-end runbook:** `docs/ECS_E2E_RUNBOOK.md`, with every command for set-up, smoke test, Demo Center run and rollback. It includes the NAT-gateway task subnet that awsvpc tasks need when the shared subnet routes through an internet gateway.
 - **Not validated live:** placement, ENI limits per instance type, task-role permissions (Option A or B is undecided), DHCP and DNS from a task IP, and the agent settings. Host volumes restrict this to one container instance.
 
 ## SE view simplified; repeating traffic (2026-12-16, preview feedback)

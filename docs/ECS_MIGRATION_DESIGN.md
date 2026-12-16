@@ -106,6 +106,9 @@ DynamoDB for the registry, and `ecs:ExecuteCommand`.
 
 ## Switching a controller to ECS
 
+Every command for a full end-to-end test (set-up, smoke test, Demo Center run, rollback) is in
+[ECS_E2E_RUNBOOK.md](ECS_E2E_RUNBOOK.md). The steps below are the summary.
+
 Each step marked **(approval)** changes the AWS account or the controller; do it only after approval.
 
 1. **Check how many tasks fit (read-only).** With awsvpc every task uses one network interface (ENI). The controller's
@@ -139,6 +142,9 @@ Each step marked **(approval)** changes the AWS account or the controller; do it
 - **DHCP relay (giaddr):** the task's own IP. Workspaces no longer share UDP 67 on the host.
   `unified_demo.dhcp_scope` derives the scope from the relay as before.
 - **DNS spoof mode:** depends on the source/destination check of the task ENI. `edns` (the default) is unaffected.
+- **Internet access:** awsvpc tasks on the EC2 launch type get no public IP. If the shared subnet reaches the
+  internet through an internet gateway, tasks there cannot reach the Infoblox Portal or the AWS APIs. They need a task
+  subnet whose default route is a NAT gateway (runbook step 2), in the controller's Availability Zone.
 - **Constraint:** host volumes tie every task to the controller. Run one container instance only, until the registry
   and workspaces move to EFS or DynamoDB.
 
