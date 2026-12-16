@@ -913,6 +913,8 @@ body:not(.is-admin) .admin-only{display:none !important}
     'telemetry_integration.tide_limit': 100, 'telemetry_integration.max_assets': 500, 'telemetry_integration.dhcp.subnet': '10.10.1.0', 'telemetry_integration.dhcp.cidr': 24,
     'telemetry_integration.dhcp.range_start': '10.10.1.200', 'telemetry_integration.dhcp.range_end': '10.10.1.220',
     'telemetry_integration.dhcp.relay_agent_ip': null,
+    // Step 2 extras (SE-editable): sample values so the preview shows more than one zone and range.
+    'telemetry_integration.zones.extra': 'corp.internal', 'telemetry_integration.dhcp.extra_ranges': '10.10.1.150-10.10.1.160',
   };
   const REALMS = [{ realm: 'us', label: 'US', url: 'https://csp.infoblox.com' }, { realm: 'eu', label: 'EU', url: 'https://csp.eu.infoblox.com' },
     { realm: 'au', label: 'Sydney', url: 'https://csp.au.infoblox.com' }, { realm: 'stage', label: 'Stage', url: 'https://stage.csp.infoblox.com' }];
@@ -962,12 +964,18 @@ body:not(.is-admin) .admin-only{display:none !important}
   // ------------------------------------------------------------------ scenario state
   const SHORT = DEP.split('-').pop();
   // What `demo map` records in state/mapping.json for this deployment.
-  const mappingSample = () => ({ checked_at: iso(), ip_space: DEP,
-    dns: { status: 'ok', zones: [SHORT + '.demo.internal'], served_by: 'dns/host/2041789', server: '10.20.7.3', created: true, answered: 3, expected: 3,
-      detail: '3/3 names answered authoritatively by 10.20.7.3',
-      records: [{ name: 'host1.' + SHORT + '.demo.internal', type: 'A', value: '10.99.0.10' }, { name: 'host2.' + SHORT + '.demo.internal', type: 'A', value: '10.99.0.11' }] },
-    dhcp: { status: 'ok', ip_space: DEP, server: '10.20.7.3', relay: '10.10.1.123', served_by: 'dhcp/host/4569789', created: true,
-      subnets: ['10.10.1.0/24'], ranges: ['10.10.1.200-10.10.1.220'], detail: '1/1 subnet(s) present with their range and assigned to dhcp/host/4569789' } });
+  const listOf = v => String(v || '').split(/[\s,;]+/).filter(Boolean);
+  const mappingSample = () => {
+    const zones = [SHORT + '.demo.internal', ...listOf(values['telemetry_integration.zones.extra']).map(z => `${SHORT}.${z}`)];
+    const ranges = ['10.10.1.200-10.10.1.220', ...listOf(values['telemetry_integration.dhcp.extra_ranges'])];
+    const records = zones.flatMap(z => [{ name: 'host1.' + z, type: 'A', value: '10.99.0.10' }, { name: 'host2.' + z, type: 'A', value: '10.99.0.11' }]);
+    const n = records.length + zones.length;
+    return { checked_at: iso(), ip_space: DEP,
+      dns: { status: 'ok', zones, served_by: 'dns/host/2041789', server: '10.20.7.3', created: true, answered: n, expected: n,
+        detail: `${n}/${n} names answered authoritatively by 10.20.7.3`, records },
+      dhcp: { status: 'ok', ip_space: DEP, server: '10.20.7.3', relay: '10.10.1.123', served_by: 'dhcp/host/4569789', created: true,
+        subnets: ['10.10.1.0/24'], ranges, detail: '1/1 subnet(s) present with their range and assigned to dhcp/host/4569789' } };
+  };
   const ACCOUNT = { name: 'ACME Bank', id: 'acct-4F2A9C' };   // sample account for the API key (not real)
   const M = { portal: SC === 'portal', ws: null, workspaces: [], install: null, authed: true, readiness: null, dep: null, plan: null, cleanup: null,
     data: null, job: null, deploySim: null, configExists: true };
@@ -1113,6 +1121,7 @@ body:not(.is-admin) .admin-only{display:none !important}
       expiry: M.dep ? { status: 'active', expires_at: new Date(Date.now() + (M.extended ? 49.5 : 29.5) * 86400000).toISOString().replace(/\.\d+Z$/, 'Z'), hours_left: (M.extended ? 49.5 : 29.5) * 24, host_report: { status: 'active', generated_at: new Date().toISOString() }, extendable: !M.extended, extension_days: 20, extended_at: M.extended || null } : null, mapping: M.dep && M.dep.phase === 'ready' ? M.mapping : null, cleanup_enabled: false, pending_plan: M.authed ? M.plan : null, cleanup_pending: M.authed ? M.cleanup : null };
   }
   const configView = () => ({ exists: M.configExists, values: { ...values }, fields, locked: !!M.dep, realms: REALMS, portal: PORTAL, realm_pinned: 'eu', locations: [], location_validated: false, admin_edit: !!M.admin,
+    dhcp_scope: { subnet: '10.10.1.0', cidr: 24, range_start: '10.10.1.200', range_end: '10.10.1.220', relay: '10.10.1.123', derived: true },
     locked_reason: M.dep ? `Deployment ${M.dep.deployment_id} is active. Footprint parameters are locked until it is cleaned up.` : '' });
 
   function run(action, body) {
@@ -1214,7 +1223,12 @@ body:not(.is-admin) .admin-only{display:none !important}
     if (path === '/api/state') return state();
     if (path === '/api/insights') return insights();
     if (path === '/api/config') {
-      if (method === 'POST') { Object.assign(values, body.values || {}); M.configExists = true; }
+      if (method === 'POST') {
+        const before = [values['telemetry_integration.zones.extra'], values['telemetry_integration.dhcp.extra_ranges']].join('|');
+        Object.assign(values, body.values || {}); M.configExists = true;
+        const changed = before !== [values['telemetry_integration.zones.extra'], values['telemetry_integration.dhcp.extra_ranges']].join('|');
+        if (changed && M.dep && M.dep.phase === 'ready') { M.mapping = mappingSample(); return { ...configView(), applied: { state: 'mapping', detail: 'Saved. Creating the new zones and ranges now (step 4 shows the result).' } }; }
+      }
       return configView();
     }
     if (path === '/api/credentials') { M.authed = true; return { configured: true, persisted: false, account: ACCOUNT }; }
@@ -1429,6 +1443,10 @@ const CFG_GROUPS = [
     ['services.dhcp_enabled', 'DHCP', 'bool', { help: 'DHCP served from the same service IP.' }],
     ['services.threat_defense_enabled', 'Threat Defense', 'bool', { help: 'DNS firewall using the security policy below.' }],
     ['services.security_policy', 'Security policy', 'text', { help: 'Threat Defense policy name. It must already exist in the tenant.' }],
+  ] },
+  { title: 'DNS zones & DHCP ranges', ico: 'globe', sub: 'Optional: more zones and ranges next to the default ones', fields: [
+    ['telemetry_integration.zones.extra', 'Extra DNS zones (optional)', 'text', { help: () => `Up to 4, comma-separated, for example corp.internal, lab.internal. Each one gets this deployment's ID in front (${shortId()}.corp.internal) and two demo records, next to the default zone ${shortId()}.demo.internal.` }],
+    ['telemetry_integration.dhcp.extra_ranges', 'Extra DHCP ranges (optional)', 'text', { help: c => { const sc = c.dhcp_scope; return `Up to 4, comma-separated start-end${sc ? `, inside the scope ${sc.subnet}/${sc.cidr} and outside the default range ${sc.range_start}-${sc.range_end}` : ''}, for example ${sc ? `${sc.subnet.replace(/\.0$/, '')}.150-${sc.subnet.replace(/\.0$/, '')}.160` : '10.10.1.150-10.10.1.160'}. Not the relay address${sc ? ` ${sc.relay}` : ''}.`; } }],
   ] },
 ];
 const CFG_ADVANCED = [
@@ -1663,12 +1681,12 @@ function renderMapping(x) {
   if (!x.ready) { setHTML(el, `<div class="empty" style="grid-column:1/-1"><b>Available once the deployment is DEMO READY</b>The DNS zone and DHCP scope are then mapped to this NIOS-XaaS automatically.</div>`); return; }
   const d = m?.dns, h = m?.dhcp;
   const recs = (d?.records || []).map(r => `${r.name} ${r.type} ${r.value}`).join(' · ');
-  setHTML(el, card('globe', 'DNS zone', d, [fact('Zone', (d?.zones || []).join(', ') || '—'), fact('Records', recs || '—'),
+  setHTML(el, card('globe', (d?.zones || []).length > 1 ? 'DNS zones' : 'DNS zone', d, [fact((d?.zones || []).length > 1 ? 'Zones' : 'Zone', (d?.zones || []).join(', ') || '—'), fact('Records', recs || '—'),
       fact('Served by', d?.served_by ? `${d.served_by} (${d.server})` : '—'), fact('Answering', d?.expected ? `${d.answered}/${d.expected} names authoritative` : '—')],
-      'Authoritative zone for this deployment only, on its NIOS-XaaS DNS service')
-    + card('plug', 'DHCP scope', h, [fact('IP space', h?.ip_space || '—'), fact('Scope', (h?.subnets || []).join(', ') || '—'), fact('Range', (h?.ranges || []).join(', ') || '—'),
+      (d?.zones || []).length > 1 ? 'Authoritative zones for this deployment only, on its NIOS-XaaS DNS service' : 'Authoritative zone for this deployment only, on its NIOS-XaaS DNS service')
+    + card('plug', 'DHCP scope', h, [fact('IP space', h?.ip_space || '—'), fact('Scope', (h?.subnets || []).join(', ') || '—'), fact((h?.ranges || []).length > 1 ? 'Ranges' : 'Range', (h?.ranges || []).join(', ') || '—'),
       fact('Served by', h?.served_by ? `${h.served_by} (${h.server})` : '—'), fact('Relay (this controller)', h?.relay || '—')],
-      'Own IP space, subnet and range, on its NIOS-XaaS DHCP service')
+      (h?.ranges || []).length > 1 ? 'Own IP space, subnet and ranges, on its NIOS-XaaS DHCP service' : 'Own IP space, subnet and range, on its NIOS-XaaS DHCP service')
     + (m?.checked_at ? `<p class="small muted" style="grid-column:1/-1;margin:0">Last mapped and checked ${esc(when(m.checked_at))}. The DNS and DHCP tabs also confirm the mapping before they send.</p>` : ''));
 }
 function renderTop(x) {
@@ -1982,6 +2000,8 @@ async function loadConfig() {
   try { S.cfg = await wsApi('/config'); S.cfgDirty = false; S.svcDraft = null; } catch (e) { S.cfg = { error: e.message }; }
   renderParams(); render();
 }
+// The deployment's short ID (last part of demo-<date>-<time>-<hex>) that prefixes its zones; '<id>' before deploying.
+const shortId = () => { const d = S.state?.deployment?.deployment_id || S.state?.pending_plan?.deployment_id; return d ? d.split('-').pop() : '<id>'; };
 function fieldHtml([key, label, type, opt], cfg) {
   const id = 'cf-' + key.replace(/\./g, '_');
   const v = cfg.values?.[key];
@@ -1991,6 +2011,7 @@ function fieldHtml([key, label, type, opt], cfg) {
   const openLoc = key === 'infoblox.service_location' && !!cfg.location_open;   // nothing created yet: location may change
   const locked = pinned || admin || (cfg.locked && cfg.fields?.[key]?.locked && !openLoc);
   const lock = locked ? `<span class="lock" title="${pinned ? 'Fixed when the workspace was installed' : admin ? 'Managed by the controller administrator' : 'Locked while a deployment is active'}">${ico('lock', 13)}</span>` : '';
+  if (typeof opt.help === 'function') opt = { ...opt, help: opt.help(cfg) };
   const helpText = pinned ? `Fixed to ${realmByKey(cfg.realm_pinned)?.label || cfg.realm_pinned} when this workspace was installed. Create a new workspace for another realm.`
     : admin ? `${opt.help ? opt.help + ' ' : ''}Managed by the controller administrator for the shared AWS environment.`
     : type === 'location' && !cfg.location_validated ? `${opt.help} No administrator list exists for this realm yet: type the exact name from the Infoblox Portal.` : opt.help;
@@ -2037,7 +2058,8 @@ function renderParams() {
     // SE view: only what the SE decides. AWS, VPN, BGP and traffic defaults are set by the administrator.
     const loc = CFG_GROUPS[0].fields.find(f => f[0] === 'infoblox.service_location');
     const svc = CFG_GROUPS.find(g => g.title === 'Services');
-    box.innerHTML = groupCard({ title: 'Services', ico: 'shield', sub: 'Where NIOS-XaaS runs, what it serves and the Threat Defense security policy', fields: [loc, ...svc.fields] }) + foot;
+    const extra = CFG_GROUPS.find(g => g.title === 'DNS zones & DHCP ranges');
+    box.innerHTML = groupCard({ title: 'Services', ico: 'shield', sub: 'Where NIOS-XaaS runs, what it serves and the Threat Defense security policy', fields: [loc, ...svc.fields] }) + groupCard(extra) + foot;
   } else box.innerHTML = cards.join('')
     + `<details class="adv"><summary>Advanced: demo traffic defaults, network &amp; timing</summary><div class="form-grid">${CFG_ADVANCED.map(f => fieldHtml(f, cfg)).join('')}</div></details>` + foot;
   $('#cfgContinue').onclick = continueToProvision;
@@ -2095,7 +2117,7 @@ async function saveConfig(values, btn) {
     try {
       S.cfg = await wsApi('/config', { method: 'POST', body: { values } });
       S.cfgDirty = false; S.svcDraft = null; renderParams(); await refresh();
-      toast(isAdmin() ? 'Parameters saved to the workspace config.yaml' : 'Services saved');
+      toast(S.cfg?.applied?.detail ? esc(S.cfg.applied.detail) : isAdmin() ? 'Parameters saved to the workspace config.yaml' : 'Services saved', S.cfg?.applied?.state === 'failed' ? 'warn' : undefined);
       return true;
     } catch (e) {
       const parts = String(e.message).split('; ');
