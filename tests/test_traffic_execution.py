@@ -164,6 +164,11 @@ class TrafficPath(ToolCase):
             state, detail = self.t._traffic_path(self.p(True), {"subnet_id": "subnet-1"}, {"telemetry_integration": {"dns_source_mode": "spoof"}})
         self.assertEqual(state, "fail"); self.assertIn("dropped by AWS", detail)
 
+    def test_no_mode_means_edns(self):
+        with self.imds():
+            state, detail = self.t._traffic_path(self.p(True), {"subnet_id": "subnet-1"}, {})
+        self.assertEqual(state, "pass"); self.assertIn("fine for edns mode", detail)
+
     def test_edns_mode_passes_and_explains(self):
         with self.imds():
             state, detail = self.t._traffic_path(self.p(True), {"subnet_id": "subnet-1"}, {"telemetry_integration": {"dns_source_mode": "edns"}})

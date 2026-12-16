@@ -93,9 +93,9 @@
     <section class="panel" id="p-access">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 2 · Access check</div>
-          <h1>Can this account run the demo?</h1>
-          <p class="lead">Runs automatically with the API key from step 1. Read-only: nothing is created or changed.</p>
+          <div class="eyebrow">Step 2 · Access &amp; services</div>
+          <h1>Check access and choose the services</h1>
+          <p class="lead">The access check runs automatically with the API key from step 1 (read-only). Then pick where NIOS-XaaS runs, its services and the Threat Defense policy. AWS, VPN and BGP are set up for you.</p>
         </div>
       </div>
 
@@ -115,6 +115,12 @@
       <details class="adv" id="allChecks" style="margin-top:16px"><summary id="allChecksSum">Show every check (for the administrator)</summary><div class="grid g2" id="entGrid" style="margin-top:12px"></div></details>
       <div id="reconBox" style="margin-top:16px"></div>
 
+      <div id="svcSection" class="hidden">
+        <div class="section-title"><h2>Services</h2><span class="line"></span><span class="actions row admin-only"><button class="btn sm" id="cfgRevert">Revert</button><button class="btn sm primary" id="cfgSave">Save parameters</button></span></div>
+        <div id="cfgBanner"></div>
+        <div id="cfgForm" class="stack"></div>
+      </div>
+
       <div class="admin-only"><div class="section-title"><h2>How validation works</h2><span class="line"></span></div>
       <div class="explain">
         <div class="explain-grid">
@@ -128,25 +134,12 @@
       <div class="nextbar" data-next-for="access"></div>
     </section>
 
-    <!-- ============================================================ 3 PARAMS -->
-    <section class="panel" id="p-params">
-      <div class="panel-head">
-        <div>
-          <div class="eyebrow">Step 3 · Services</div>
-          <h1>Choose the services for this demo</h1>
-          <p class="lead">Where NIOS-XaaS runs, which services it delivers and the Threat Defense security policy. Everything else (AWS, VPN, BGP) is set up for you.</p>
-        </div>
-        <div class="actions row admin-only"><button class="btn" id="cfgRevert">Revert</button><button class="btn primary" id="cfgSave">Save parameters</button></div>
-      </div>
-      <div id="cfgBanner"></div>
-      <div id="cfgForm" class="stack"></div>
-    </section>
 
     <!-- ============================================================ 4 PROVISION -->
     <section class="panel" id="p-provision">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 4 · Provision NIOS-XaaS</div>
+          <div class="eyebrow">Step 3 · Provision NIOS-XaaS</div>
           <h1>Provision NIOS-XaaS and connect it to AWS</h1>
           <p class="lead">Creates the NIOS-XaaS universal service in the Infoblox Portal, builds two redundant AWS site-to-site VPN tunnels with BGP, and connects them to this workspace on the controller (no client EC2). Each stage is checkpointed, so an interrupted run resumes where it stopped.</p>
         </div>
@@ -156,14 +149,14 @@
         <div class="stack">
           <div id="provDecision"></div>
           <div class="card">
-            <div class="card-head"><div><h3>Deployment plan</h3><div class="sub">What this deployment creates</div></div><button class="btn sm ghost admin-only" data-goto="params">Edit</button></div>
+            <div class="card-head"><div><h3>Deployment plan</h3><div class="sub">What this deployment creates</div></div><button class="btn sm ghost admin-only" data-goto="access">Edit</button></div>
             <div class="facts" id="planFacts"></div>
           </div>
           <div class="card">
-            <div class="card-head"><div><h3>Services on this deployment</h3><div class="sub">Switched on by the deploy. Nothing to enable separately.</div></div><button class="btn sm ghost admin-only" data-goto="params">Change</button></div>
+            <div class="card-head"><div><h3>Services on this deployment</h3><div class="sub">Switched on by the deploy. Nothing to enable separately.</div></div><button class="btn sm ghost admin-only" data-goto="access">Change</button></div>
             <div class="facts" id="svcStatus"></div>
           </div>
-          <div class="explain">
+          <div class="explain admin-only">
             <h4>Safety rules</h4>
             <div class="stack" style="gap:10px">
               <div class="ex"><div class="ex-ico" data-ico="plus"></div><div><b>Deploy new</b><span>Always a fresh deployment ID, service network and tunnel /30s. Never adopts an older endpoint.</span></div></div>
@@ -185,7 +178,7 @@
     <section class="panel" id="p-status">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 5 · Deployment status</div>
+          <div class="eyebrow">Step 4 · Deployment status</div>
           <h1>Deployment status</h1>
           <p class="lead">Whether the NIOS-XaaS service is up and connected, and the DNS zone and DHCP scope ready for the demo. A ✓ appears only when it is confirmed.</p>
         </div>
@@ -214,7 +207,7 @@
 
     <!-- ============================================================ 6 DISCOVERY -->
 
-    <!-- Services are chosen in step 3 and enabled by the deploy; their status shows under step 4. This panel is no longer a step. -->
+    <!-- Services are chosen in step 2 and enabled by the deploy; their status shows under step 3. This panel is no longer a step. -->
     <section class="panel hidden" id="p-services" aria-hidden="true">
       <div class="panel-head">
         <div>
@@ -228,8 +221,8 @@
       <div class="grid g3" id="svcCards" style="margin-top:16px"></div>
       <div class="card" style="margin-top:16px">
         <div class="row">
-          <div class="spacer"><b>Demo data</b><p class="small muted">Devices: <b id="dataAssets">—</b> · Threat domains: <b id="dataTide">—</b>. Refresh both in step 6.</p></div>
-          <button class="btn sm" data-goto="discovery">Go to step 6</button>
+          <div class="spacer"><b>Demo data</b><p class="small muted">Devices: <b id="dataAssets">—</b> · Threat domains: <b id="dataTide">—</b>. Refresh both in step 5.</p></div>
+          <button class="btn sm" data-goto="discovery">Go to step 5</button>
         </div>
       </div>
     </section>
@@ -238,13 +231,14 @@
     <section class="panel" id="p-traffic">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 6 · Generate traffic</div>
+          <div class="eyebrow">Step 5 · Generate traffic</div>
           <h1>Generate DNS, Threat Defense and DHCP queries</h1>
           <p class="lead">Send controlled, rate-limited traffic to the deployed NIOS-XaaS service IP, so the customer sees real activity in the Infoblox Portal. Every run can be previewed first as a dry run.</p>
         </div>
       </div>
       <div id="trafficBanner"></div>
       <div id="schedBar" style="margin-top:12px"></div>
+      <div id="pathNote" style="margin-top:12px"></div>
       <details class="card devbox" id="devicesBox" style="margin-top:16px">
         <summary><b>Devices and threat intelligence</b> <span class="muted small" id="devSummary">Collected automatically when the deployment is ready, and again by every demo traffic run</span></summary>
         <div class="row" style="justify-content:flex-end;margin:10px 0"><div class="actions row"><button class="btn" id="discoverBtn">Refresh devices</button><button class="btn" id="tideBtn">Fetch TIDE domains</button><button class="btn primary" id="prepareBtn">Refresh both</button></div></div>
@@ -273,7 +267,7 @@
         <div class="modrun" id="dnsLive"></div>
         <div class="split">
           <div class="card stack">
-            <div><div class="field"><span>Traffic profile</span></div><div class="seg" id="dnsProfile"><button class="on" data-v="normal">Normal</button><button data-v="security-demo">Security demo</button></div><p class="small faint" style="margin-top:6px" id="dnsProfileHelp"></p></div>
+            
                         <div><div class="field"><span>Query types</span></div><div class="chips" id="dnsTypes"></div></div>
             <label class="field"><span>Devices (Asset Insights)</span><div class="range"><input type="range" id="dnsLimit" min="1" max="100" value="10"><output id="dnsLimitO">10</output></div></label>
             <label class="field"><span>Duration (seconds)</span><div class="range"><input type="range" id="dnsDur" min="5" max="300" step="5" value="30"><output id="dnsDurO">30</output></div></label>
@@ -281,7 +275,7 @@
             <label class="field"><span>Custom domains <small class="faint">(optional, one per line; empty = everyday names plus this deployment's zone)</small></span><textarea id="dnsDomains" placeholder="www.example.com&#10;api.example.com"></textarea></label>
             <div class="row" style="margin-top:-6px"><span class="spacer small faint" id="dnsZoneHint">Only this deployment's own zone, answered by NIOS-XaaS as the authoritative server.</span><button class="btn sm" type="button" id="dnsZoneOnly">Demo zone only</button></div>
             <label class="switch"><input type="checkbox" id="dnsDry"><span class="track"></span>Dry run: plan only, send nothing</label>
-            <details class="adv"><summary>Advanced: how queries are attributed to devices</summary><div style="margin-top:10px"><div class="field"><span>Device identity</span></div><div class="seg" id="dnsMode"></div><p class="small faint" style="margin-top:6px" id="dnsModeHelp"></p></div></details>
+            <details class="adv admin-only"><summary>Advanced: how queries are attributed to devices</summary><div style="margin-top:10px"><div class="field"><span>Device identity</span></div><div class="seg" id="dnsMode"></div><p class="small faint" style="margin-top:6px" id="dnsModeHelp"></p></div></details>
           </div>
           <div class="stack">
             <div class="estimate" id="dnsEst"></div>
@@ -311,13 +305,13 @@
             <label class="field"><span>Duration (seconds)</span><div class="range"><input type="range" id="tdDur" min="5" max="300" step="5" value="30"><output id="tdDurO">30</output></div></label>
             <label class="field"><span>Base rate per device (queries/sec)</span><div class="range"><input type="range" id="tdRate" min="0.5" max="5" step="0.5" value="1"><output id="tdRateO">1</output></div></label>
             <label class="switch"><input type="checkbox" id="tdDry"><span class="track"></span>Dry run: plan only, send nothing</label>
-            <details class="adv"><summary>Advanced: how queries are attributed to devices</summary><div style="margin-top:10px"><div class="field"><span>Device identity</span></div><div class="seg" id="tdMode"></div><p class="small faint" style="margin-top:6px" id="tdModeHelp"></p></div></details>
+            <details class="adv admin-only"><summary>Advanced: how queries are attributed to devices</summary><div style="margin-top:10px"><div class="field"><span>Device identity</span></div><div class="seg" id="tdMode"></div><p class="small faint" style="margin-top:6px" id="tdModeHelp"></p></div></details>
           </div>
           <div class="stack">
             <div class="estimate" id="tdEst"></div>
             <div class="repeat" data-for="td"></div>
             <button class="btn primary lg" id="tdRun">Run Threat Defense scenario</button>
-            <div class="card"><div class="card-head"><div><h3>Threat domains in play</h3><div class="sub" id="tdDomSub">From the TIDE snapshot (step 6)</div></div></div><ul class="domlist mono small" id="tdDomains"></ul></div>
+            <div class="card"><div class="card-head"><div><h3>Threat domains in play</h3><div class="sub" id="tdDomSub">From the TIDE snapshot (step 5)</div></div></div><ul class="domlist mono small" id="tdDomains"></ul></div>
             <div class="banner"><div class="b-ico" data-ico="info"></div><div><b>Where to show it</b><p>Blocked and logged queries appear under Security Activity / Threat Defense reports in the Infoblox Portal. Allow a few minutes for aggregation. Whether a domain is blocked depends on the feeds your security policy enables.</p></div></div>
           </div>
         </div>

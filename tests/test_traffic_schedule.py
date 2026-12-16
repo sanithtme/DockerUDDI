@@ -40,19 +40,19 @@ class Schedule(unittest.TestCase):
         return self.app.schedule_tick(t, launch=launch or self.launch, gate=gate or self.ok)
 
     def test_runs_now_then_every_interval_until_the_end(self):
-        v = self.app.set_schedule("dns", {"limit": 10, "dry_run": True}, 30, 1, now=T0)
+        v = self.app.set_schedule("dns", {"limit": 10, "dry_run": True}, 720, 24, now=T0)
         self.assertEqual((v["label"], v["next_in"], v["body"]), ("DNS queries", 0, {"limit": 10}))   # dry run dropped
         self.assertEqual(self.tick(T0), "started")
         self.assertEqual(self.tick(T0 + 60), "waiting")
-        self.assertEqual(self.tick(T0 + 1800), "started")
-        self.assertEqual(self.app.schedule_view(T0 + 1800)["runs"], 2)
-        self.assertEqual(self.tick(T0 + 3600), "ended")
+        self.assertEqual(self.tick(T0 + 720 * 60), "started")
+        self.assertEqual(self.app.schedule_view(T0 + 720 * 60)["runs"], 2)
+        self.assertEqual(self.tick(T0 + 24 * 3600), "ended")
         self.assertIsNone(self.app.schedule_view())
         self.assertEqual(self.launched, [("dns", {"limit": 10})] * 2)
         self.assertFalse((self.ws / "state" / "schedule.json").exists())
 
     def test_never_overlaps_and_waits_for_the_gate(self):
-        self.app.set_schedule("traffic", {}, 15, 4, now=T0)
+        self.app.set_schedule("traffic", {}, 60, 24, now=T0)
         def busy(action, body): raise RuntimeError("Another demo operation is already running")
         self.assertEqual(self.tick(T0, launch=busy), "busy")
         self.assertIn("Another operation", self.app.schedule_view(T0)["waiting"])
@@ -72,19 +72,19 @@ class Schedule(unittest.TestCase):
         self.assertAlmostEqual(v["until"], T0 + 600, delta=1)                      # capped at the deployment's expiry
 
     def test_bad_requests_are_refused_up_front(self):
-        for args in (("deploy", {}, 30, 1), ("dns", {}, 7, 1), ("dns", {}, 30, 5), ("td", {"scenario": "nope"}, 30, 1)):
+        for args in (("deploy", {}, 60, 24), ("dns", {}, 15, 24), ("dns", {}, 60, 8), ("td", {"scenario": "nope"}, 60, 24)):
             with self.assertRaises(ValueError): self.app.set_schedule(*args, now=T0)
         self.state = dict(READY, phase="bgp-attention")
-        with self.assertRaises(ValueError): self.app.set_schedule("dns", {}, 30, 1, now=T0)
+        with self.assertRaises(ValueError): self.app.set_schedule("dns", {}, 60, 24, now=T0)
 
     def test_survives_a_restart_and_holds_no_secret(self):
-        self.app.set_schedule("dns", {"limit": 3}, 15, 8, now=T0)
+        self.app.set_schedule("dns", {"limit": 3}, 480, 168, now=T0)
         raw = (self.ws / "state" / "schedule.json").read_text()
         self.assertNotIn("key", raw.lower())
         if os.name == "posix": self.assertEqual(os.stat(self.ws / "state" / "schedule.json").st_mode & 0o777, 0o600)
         self.app._schedule = None
         self.app._load_schedule()
-        self.assertEqual(self.app.schedule_view(T0)["every_minutes"], 15)
+        self.assertEqual(self.app.schedule_view(T0)["every_minutes"], 480)
         self.app.stop_schedule(); self.assertIsNone(self.app.schedule_view())
 
 
@@ -106,9 +106,9 @@ class ScheduleApi(unittest.TestCase):
         self.env.stop(); sys.modules.pop("demo_web.app", None); self.tmp.cleanup()
 
     def test_set_show_and_stop(self):
-        st, body = call(self.base + "/api/schedule", "POST", {"action": "traffic", "body": {"skip_dhcp": True}, "every_minutes": 60, "hours": 8})
+        st, body = call(self.base + "/api/schedule", "POST", {"action": "traffic", "body": {"skip_dhcp": True}, "every_minutes": 60, "hours": 24})
         self.assertEqual((st, body["schedule"]["label"], body["schedule"]["every_minutes"]), (200, "Full demo", 60))
-        self.assertEqual(call(self.base + "/api/schedule", "POST", {"action": "traffic", "every_minutes": 5, "hours": 8})[0], 400)
+        self.assertEqual(call(self.base + "/api/schedule", "POST", {"action": "traffic", "every_minutes": 5, "hours": 24})[0], 400)
         st, body = call(self.base + "/api/schedule/stop", "POST", {})
         self.assertEqual((st, body["schedule"]), (200, None))
         self.assertIsNone(self.app.schedule_view())

@@ -57,8 +57,7 @@ const hydrateIcons = (root = document) => $$('[data-ico]', root).forEach(el => {
 /* ------------------------------------------------------------------ static data */
 const STEPS = [
   { id: 'install', title: 'Connect account', sub: 'API key and realm' },
-  { id: 'access', title: 'Access check', sub: 'Runs automatically' },
-  { id: 'params', title: 'Services', sub: 'DNS · DHCP · Threat Defense' },
+  { id: 'access', title: 'Access & services', sub: 'Checked automatically · DNS · DHCP · TD' },
   { id: 'provision', title: 'Provision NIOS-XaaS', sub: 'Live progress' },
   { id: 'status', title: 'Deployment status', sub: 'Connection · DNS zone · DHCP scope' },
   { id: 'traffic', title: 'Generate traffic', sub: 'DNS · TD · DHCP queries' },
@@ -142,8 +141,8 @@ const CFG_GROUPS = [
   ] },
 ];
 const CFG_ADVANCED = [
-  // Demo traffic defaults: they work as shipped, so SEs need not see them (step 6 can still change device identity per run).
-  ['telemetry_integration.dns_source_mode', 'Default device identity', 'select', { options: [['edns', 'edns · EDNS client-subnet (recommended)'], ['spoof', 'spoof · source IP = device IP'], ['direct', 'direct · controller IP'], ['bind', 'bind · local IP aliases']], help: 'How each demo DNS query is tied to a device. Spoof needs the controller\'s source/destination check turned off.' }],
+  // Demo traffic defaults: they work as shipped, so SEs need not see them (step 5 can still change device identity per run).
+  ['telemetry_integration.dns_source_mode', 'Default device identity', 'select', { options: [['edns', 'edns · EDNS client-subnet (default)'], ['spoof', 'spoof · source IP = device IP'], ['direct', 'direct · controller IP'], ['bind', 'bind · local IP aliases']], help: 'How each demo DNS query is tied to a device. Spoof needs the controller\'s source/destination check turned off.' }],
   ['telemetry_integration.tide_limit', 'TIDE threat domains to fetch', 'number', {}],
   ['telemetry_integration.max_assets', 'Max Asset Insights devices', 'number', { help: '0 = whole inventory.' }],
   ['platform.shared_vpc.cidr', 'Shared VPC CIDR', 'text', {}],
@@ -153,8 +152,8 @@ const CFG_ADVANCED = [
   ['infoblox.provision_timeout_seconds', 'Provision timeout (s)', 'number', {}],
   ['infoblox.poll_interval_seconds', 'Poll interval (s)', 'number', {}],
   // DHCP scope: derived per deployment from the relay (this controller), so the SE does not set it. An administrator
-  // value is used only when it contains the relay; otherwise the controller's subnet is used (shown in step 5).
-  ['telemetry_integration.dhcp.subnet', 'DHCP scope override: subnet', 'text', { help: 'Normally derived automatically from the controller\'s subnet (see step 5). Used only if it contains the relay address.' }],
+  // value is used only when it contains the relay; otherwise the controller's subnet is used (shown in step 4).
+  ['telemetry_integration.dhcp.subnet', 'DHCP scope override: subnet', 'text', { help: 'Normally derived automatically from the controller\'s subnet (see step 4). Used only if it contains the relay address.' }],
   ['telemetry_integration.dhcp.cidr', 'DHCP scope override: prefix length', 'number', {}],
   ['telemetry_integration.dhcp.range_start', 'DHCP scope override: range start', 'text', {}],
   ['telemetry_integration.dhcp.range_end', 'DHCP scope override: range end', 'text', {}],
@@ -287,6 +286,7 @@ function buildRail() {
   $$('.navstep').forEach(b => b.onclick = () => go(b.dataset.step));
 }
 function go(step, { quiet = false } = {}) {
+  if (step === 'params') step = 'access';   // services moved into step 2
   if (!STEPS.some(s => s.id === step)) step = 'install';
   const x = derive(), u = unlocked(x);
   if (!u[step]) {
@@ -298,15 +298,14 @@ function go(step, { quiet = false } = {}) {
   $$('.navstep').forEach(b => b.classList.toggle('active', b.dataset.step === step));
   try { history.replaceState(null, '', `#${step}`); } catch { /* sandboxed */ }
   window.scrollTo({ top: 0, behavior: 'smooth' });
-  if (step === 'params' && !S.cfgDirty) loadConfig();
+  if (step === 'access' && !S.cfgDirty) loadConfig();
   if (step === 'access' && x.authed && !x.r) autoCheck();
   if (['discovery', 'services', 'traffic'].includes(step)) loadInsights().then(() => render());
 }
 function recommendedStep(x) {
   const u = unlocked(x);
   if (!u.access) return 'install';
-  if (!u.params) return 'access';
-  if (!u.provision) return 'params';
+  if (!u.provision) return 'access';
   if (!x.ready) return 'provision';
   return 'traffic';
 }
@@ -315,10 +314,9 @@ function recommendedStep(x) {
 // (for example a full shared VGW), so it can still be resumed or used.
 const LOCK_WHEN = {
   access: 'a workspace is connected in step 1',
-  params: 'every deployment check passes in step 2',
-  provision: 'the services are saved in step 3',
-  status: 'a deployment has been started in step 4',
-  traffic: 'the deployment is DEMO READY (if it stopped, use Resume in step 4)',
+  provision: 'every deployment check passes and the services are saved in step 2',
+  status: 'a deployment has been started in step 3',
+  traffic: 'the deployment is DEMO READY (if it stopped, use Resume in step 3)',
 };
 function unlocked(x) {
   const st = stepStates(x), u = { install: true };
@@ -333,8 +331,7 @@ function stepStates(x) {
   const inst = S.install;
   const st = {};
   st.install = S.mode === 'direct' ? 'done' : inst && !inst.done ? 'running' : inst?.error ? 'blocked' : (S.ws && x.connected) ? 'done' : '';
-  st.access = x.depReady ? 'done' : (x.authed && x.d) ? 'attention' : x.r ? 'blocked' : '';
-  st.params = x.cfgExists ? 'done' : '';
+  st.access = x.depReady ? (x.cfgExists ? 'done' : 'attention') : (x.authed && x.d) ? 'attention' : x.r ? 'blocked' : '';
   st.provision = x.ready ? 'done' : x.deploying ? 'running' : x.d ? 'attention' : '';
   st.status = x.ready ? 'done' : x.attention ? 'attention' : x.deploying ? 'running' : (x.d || x.s.cleanup_pending) ? 'attention' : '';
   st.traffic = x.running && x.j.kind === 'traffic' ? 'running' : S.insights?.last_demo && x.ready ? 'done' : '';
@@ -346,6 +343,8 @@ function renderNext(x) {
   $$('.nextbar').forEach(el => {
     const i = STEPS.findIndex(s => s.id === el.dataset.nextFor), nx = STEPS[i + 1];
     if (!nx) return;
+    if (el.dataset.nextFor === 'access' && u.params) { setHTML(el, ''); el.hidden = true; return; }   // the Services form has its own Save and continue
+    el.hidden = false;
     setHTML(el, u[nx.id]
       ? `<div class="nb-text">${ico('check', 16)}<span><b>Step ${i + 1} complete.</b> Next: ${esc(nx.title)}.</span></div><button class="btn primary" data-goto="${nx.id}">Continue to step ${i + 2}: ${esc(nx.title)} →</button>`
       : `<div class="nb-text locked">${ico('lock', 16)}<span><b>Step ${i + 2}, ${esc(nx.title)}, is locked.</b> It opens when ${esc(LOCK_WHEN[nx.id])}.</span></div><button class="btn" disabled>Continue to step ${i + 2} →</button>`);
@@ -359,8 +358,9 @@ function render() {
   renderTop(x); renderRail(x); renderInstall(x); renderAccess(x); renderProvision(x);
   renderStatus(x); renderDiscovery(x); renderServices(x); renderTraffic(x); renderConsole(x);
   renderSvcStatus(x); renderFullResult(x); renderModuleRuns(x); renderNext(x); renderMapping(x);
+  $('#svcSection').classList.toggle('hidden', !unlocked(x).params);   // services open once the deployment checks pass
 }
-/* Step 5: this deployment's DNS zone and DHCP scope, mapped to its NIOS-XaaS service (state/mapping.json via `demo map`). */
+/* Step 4: this deployment's DNS zone and DHCP scope, mapped to its NIOS-XaaS service (state/mapping.json via `demo map`). */
 const MAP_PILL = { ok: ['ok', 'Mapped'], warn: ['warn', 'Check'], failed: ['bad', 'Failed'], planned: ['', 'Planned'] };
 function renderMapping(x) {
   const el = $('#mapping'); if (!el) return;
@@ -434,7 +434,7 @@ function renderInstall() {
     if (sel && sel.options.length <= 1) sel.insertAdjacentHTML('beforeend', realms().map(r => `<option value="${esc(r.realm)}">${esc(realmText(r))}</option>`).join(''));
     const existing = S.workspaces.find(w => w.workspace === ($('#wsName').value || '').trim().toLowerCase());
     $('#wsRealmHelp').textContent = existing
-      ? (existing.realm ? `Existing workspace: stays on ${realmText(realmByKey(existing.realm))}. Create a new workspace for a different realm.` : 'Existing workspace created before realm selection: it keeps the portal in its config.yaml (see step 3).')
+      ? (existing.realm ? `Existing workspace: stays on ${realmText(realmByKey(existing.realm))}. Create a new workspace for a different realm.` : 'Existing workspace created before realm selection: it keeps the portal in its config.yaml (see step 2).')
       : 'Fixed for the life of the workspace. Every API call (provisioning and traffic) goes to this portal only. An existing workspace keeps its realm; create a new workspace for a different one.';
   }
   const inst = S.install;
@@ -601,7 +601,7 @@ function attnReason(c) {
   const a = ATTN_API[c.name]; if (!a) return null;
   const d = String(c.detail || ''), code = (d.match(/^HTTP (\d{3})/) || [])[1];
   if (code === '403') return `${a.what}: access denied for this key (HTTP 403). The key's role or tenant does not allow this API, so ${a.effect}. Ask the tenant administrator for access.`;
-  if (code === '404') return `${a.what}: not available at this realm's portal (HTTP 404), so ${a.effect}. Check the realm in step 3.`;
+  if (code === '404') return `${a.what}: not available at this realm's portal (HTTP 404), so ${a.effect}. Check the realm in step 2.`;
   if (Number(code) >= 500) return `${a.what}: the service did not answer (HTTP ${code}). ${a.retry}`;
   if (/^not reachable/.test(d)) return `${a.what}: no answer within the check's time limit (${esc(d.replace(/^not reachable:\s*/, ''))}). Access may be fine. ${a.retry}`;
   if (code) return `${a.what}: unexpected answer (HTTP ${code}). ${a.retry}`;
@@ -728,7 +728,7 @@ function renderParams() {
   if (!cfg.exists) notes.push(banner('warn', 'info', 'Template defaults shown', 'This workspace has no config.yaml yet. Review the values and select <b>Save parameters</b> to create it.'));
   if (cfg.portal?.error) notes.push(banner('bad', 'alert', 'Infoblox portal configuration invalid', esc(cfg.portal.error)));
   if (cfg.locked && !isAdmin()) notes.push(banner('', 'lock', 'Service location fixed', 'This workspace already has a deployment, so its service location stays as it is. The services and security policy can still change.'));
-  else if (cfg.locked) notes.push(banner('warn', 'lock', 'Footprint parameters locked', `${esc(cfg.locked_reason)} Services and traffic settings stay editable.${cfg.location_open ? ' The service location can still be changed: this deployment has not created anything yet. Save, then resume it in step 4.' : ''}`));
+  else if (cfg.locked) notes.push(banner('warn', 'lock', 'Footprint parameters locked', `${esc(cfg.locked_reason)} Services and traffic settings stay editable.${cfg.location_open ? ' The service location can still be changed: this deployment has not created anything yet. Save, then resume it in step 3.' : ''}`));
   ban.innerHTML = notes.join('<div style="height:10px"></div>');
   const groupCard = g => `<div class="card"><div class="card-head"><div class="row"><div class="ex-ico">${ico(g.ico)}</div><div><h3>${g.title}</h3><div class="sub">${g.sub}</div></div></div></div><div class="form-grid">${g.fields.map(f => fieldHtml(f, cfg)).join('')}</div></div>`;
   // Groups whose every field is administrator-managed (AWS, VPN & BGP) are folded into one read-only
@@ -830,7 +830,7 @@ function provDecision(x) {
   }
   if (x.rec === 'partial') return banner('bad', 'alert', 'Review required', 'Only part of the saved deployment could be verified. No deployment changes are allowed until the ownership/state issue is resolved.');
   if (x.running) return banner('run', 'sync', `Running: ${esc(x.j.label)}`, 'Follow progress here and in the live console. Closing the browser does not stop the job.', '<button class="btn sm" id="dStop">Interrupt</button>');
-  if (!x.cfgExists) return banner('warn', 'list', 'Save deployment parameters', 'This workspace has no config.yaml yet.', goto('params', 'Go to step 3', 'primary'));
+  if (!x.cfgExists) return banner('warn', 'list', 'Save deployment parameters', 'This workspace has no config.yaml yet.', goto('access', 'Go to step 2', 'primary'));
   if (!x.d && x.s.local_record_detected && x.s.local_record_phase && !['cleaned', 'aws-cleaned'].includes(x.s.local_record_phase)) {
     // The engine treats this record as the active deployment and refuses "Deploy new", so do not offer it.
     const rd = x.s.reconciliation?.detail;
@@ -840,13 +840,13 @@ function provDecision(x) {
   }
   if (!x.d) {
     const stale = x.rec === 'stale' ? ' A stale local record was found and will be ignored.' : '';
-    const cp = x.s.cleanup_pending ? `<br><small>Previous deployment <b class="mono">${esc(x.s.cleanup_pending.deployment_id)}</b> still has a NIOS-XaaS service to remove (see step 5); its service network stays reserved.</small>` : '';
+    const cp = x.s.cleanup_pending ? `<br><small>Previous deployment <b class="mono">${esc(x.s.cleanup_pending.deployment_id)}</b> still has a NIOS-XaaS service to remove (see step 4); its service network stays reserved.</small>` : '';
     const plan = x.s.pending_plan;
     const planPortal = plan?.portal_url || '';
     // A legacy plan without realm metadata is refused by the backend (UNKNOWN REALM), like one from another realm.
     const planMismatch = plan && (!plan.portal_url || (x.s.portal?.url && planPortal !== x.s.portal.url));
     if (plan && planMismatch) return banner('bad', 'alert', `Saved plan ${esc(plan.deployment_id)} belongs to another realm`,
-      `It was planned against <b>${plan.portal_url ? esc(portalText(planPortal)) : 'an unknown realm (legacy plan)'}</b>, but this workspace uses <b>${esc(portalText(x.s.portal.url))}</b>. The backend refuses to deploy it. Restore the original realm in step 3, or plan again.${cp}`,
+      `It was planned against <b>${plan.portal_url ? esc(portalText(planPortal)) : 'an unknown realm (legacy plan)'}</b>, but this workspace uses <b>${esc(portalText(x.s.portal.url))}</b>. The backend refuses to deploy it. Restore the original realm in step 2, or plan again.${cp}`,
       '<button class="btn" id="dPlan">Discard &amp; plan again</button>');
     if (plan) return banner('ok', 'list', `Saved plan ${esc(plan.deployment_id)}`,
       `Previewed ${esc(plan.created_at || '')} against <b>${esc(portalText(planPortal))}</b>: service network <b class="mono">${esc(plan.service_network?.cidr)}</b>, tunnels <b class="mono">${esc((plan.tunnel_inside_cidrs || []).join(', '))}</b>. Deploying executes exactly this plan.${stale}${cp}`,
@@ -955,12 +955,12 @@ function renderStatus(x) {
   }
   else if (!d) ban.innerHTML = x.s.local_record_detected
     ? unverifiedBanner(x)
-    : banner('', 'info', 'No active deployment', 'Provision NIOS-XaaS in step 4 to see live status here.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+    : banner('', 'info', 'No active deployment', 'Provision NIOS-XaaS in step 3 to see live status here.', '<button class="btn sm" data-goto="provision">Go to step 3</button>');
   else if (x.s.expiry?.status === 'expired') ban.innerHTML = banner('warn', 'alert', 'Past its lifetime: cleanup due', `Deployment <b class="mono">${esc(d.deployment_id)}</b> expired ${esc(expiryText(x.s.expiry))}. Automatic cleanup is disabled in this release: ask the controller administrator for a reviewed cleanup. Its resources keep running and billing until then.`);
   else if (x.ready) ban.innerHTML = banner('ok', 'check', 'DEMO READY', `Deployment <b class="mono">${esc(d.deployment_id)}</b> · service IP <b class="mono">${esc(d.service_ip)}</b> · updated ${esc(d.last_updated_at || '—')}`);
-  else if (x.unconfirmed) ban.innerHTML = unconfirmedBanner(x, '<button class="btn sm" data-goto="provision">Go to step 4</button>');
-  else if (x.attention) ban.innerHTML = banner('warn', 'alert', 'Connectivity attention required', `${esc(d.last_error || 'BGP readiness timeout')}. State is preserved; resume from step 4 after fixing connectivity.`, '<button class="btn sm" data-goto="provision">Go to step 4</button>');
-  else if (x.failed) ban.innerHTML = banner('bad', 'x', 'Last deploy run failed', `Exit code ${esc(x.j.returncode)} at “${esc(phaseTitle(nextPhase(x.phase)))}”. Resume from step 4.`, '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (x.unconfirmed) ban.innerHTML = unconfirmedBanner(x, '<button class="btn sm" data-goto="provision">Go to step 3</button>');
+  else if (x.attention) ban.innerHTML = banner('warn', 'alert', 'Connectivity attention required', `${esc(d.last_error || 'BGP readiness timeout')}. State is preserved; resume from step 3 after fixing connectivity.`, '<button class="btn sm" data-goto="provision">Go to step 3</button>');
+  else if (x.failed) ban.innerHTML = banner('bad', 'x', 'Last deploy run failed', `Exit code ${esc(x.j.returncode)} at “${esc(phaseTitle(nextPhase(x.phase)))}”. Resume from step 3.`, '<button class="btn sm" data-goto="provision">Go to step 3</button>');
   else ban.innerHTML = banner(x.deploying ? 'run' : 'warn', 'sync', x.deploying ? 'Provisioning in progress' : 'Deployment incomplete', `Current stage: <b>${esc(phaseTitle(x.phase))}</b>`, '<button class="btn sm" data-goto="provision">View progress</button>');
 
   // Prefer the live AWS observation from the last reconciliation; otherwise the checkpoint's saved telemetry.
@@ -1025,7 +1025,7 @@ async function cleanup() {
   const x0 = derive(), d = x0.d; if (!d || !x0.s.cleanup_enabled) return;
   const ok = await modal({ title: 'Clean up this deployment?', tone: 'danger', ok: 'Clean up', icon: 'trash', confirmText: d.deployment_id,
     body: `<p><b>Deleted (AWS):</b> this deployment's VPN connections, customer gateways, demo client (if any) and security groups. Each is checked for this deployment's tag before deletion and verified gone afterwards. The shared VPC/VGW stays.</p>
-      <p><b>Not deleted:</b> the NIOS-XaaS universal service, endpoint and access location in the Infoblox Portal, and any demo DNS zone or DHCP network created in step 6. Remove those in the Infoblox Portal; this page then verifies the endpoint is gone and finishes the cleanup.</p>
+      <p><b>Not deleted:</b> the NIOS-XaaS universal service, endpoint and access location in the Infoblox Portal, and any demo DNS zone or DHCP network created in step 5. Remove those in the Infoblox Portal; this page then verifies the endpoint is gone and finishes the cleanup.</p>
       <p>If any AWS deletion fails, nothing is marked cleaned and the PSKs are kept so you can retry. A cleaned deployment cannot be resumed.</p>` });
   if (!ok) return;
   try { await runAction('cleanup', { confirm_deployment_id: d.deployment_id }); } catch (e) { reportError(e, 'Cleanup: '); }
@@ -1057,7 +1057,7 @@ function renderDiscovery(x) {
   if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
   else if (!x.authed) ban.innerHTML = banner('warn', 'key', 'API key required', 'The inventory is shown once the API key is validated for this session.', '<button class="btn sm" data-goto="access">Go to step 2</button>');
   else if (!x.d && x.s.local_record_detected) ban.innerHTML = unverifiedBanner(x);
-  else if (!x.ready) ban.innerHTML = banner('warn', 'rocket', 'Discovery runs against a DEMO READY deployment', 'It uses the deployment\'s portal and traffic settings. Finish provisioning first.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (!x.ready) ban.innerHTML = banner('warn', 'rocket', 'Discovery runs against a DEMO READY deployment', 'It uses the deployment\'s portal and traffic settings. Finish provisioning first.', '<button class="btn sm" data-goto="provision">Go to step 3</button>');
   else if (d?.error) ban.innerHTML = banner('bad', 'alert', 'Device inventory unreadable', esc(d.error));
   else if (!d) ban.innerHTML = banner('', 'db', 'No devices discovered yet', 'Select <b>Refresh devices</b> to pull the tenant\'s Asset Insights inventory, or <b>Prepare both</b> to also snapshot TIDE threat domains.');
   else ban.innerHTML = banner('ok', 'users', `${num(d.assets)} devices from Asset Insights`, `Inventory updated ${esc(when(d.updated_at))}. ${num(d.with_ip)} have a usable IP, so DNS and Threat Defense queries can be sent on their behalf.${d.synthetic ? ` ${num(d.synthetic)} synthetic DHCP clients are kept separate.` : ''}`);
@@ -1107,7 +1107,7 @@ function renderServices(x) {
   const ban = $('#svcBanner');
   const changed = SVC.some(s => draft[s.key] !== !!v[s.key]) || (draft['services.security_policy'] ?? '') !== (v['services.security_policy'] || '');
   if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
-  else if (!x.ready) ban.innerHTML = banner('warn', 'info', 'Nothing to switch on here: the deploy enables the services', 'DNS, DHCP and Threat Defense are turned on during provisioning, from your step 3 choices. Once the deployment is DEMO READY, devices and threat domains are collected automatically, and <b>Full demo</b> creates the demo zone and DHCP network for you. The buttons below are optional.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (!x.ready) ban.innerHTML = banner('warn', 'info', 'Nothing to switch on here: the deploy enables the services', 'DNS, DHCP and Threat Defense are turned on during provisioning, from your step 2 choices. Once the deployment is DEMO READY, devices and threat domains are collected automatically, and <b>Full demo</b> creates the demo zone and DHCP network for you. The buttons below are optional.', '<button class="btn sm" data-goto="provision">Go to step 3</button>');
   else if (changed) ban.innerHTML = banner('warn', 'sync', 'Unapplied service changes', 'Select <b>Apply service changes</b>. The parameters are saved, then the deployment is reconciled so NIOS-XaaS picks up the new capabilities.');
   else ban.innerHTML = banner('ok', 'check', 'Services are on: nothing to click here', `NIOS-XaaS <b class="mono">${esc(x.d?.service_ip)}</b> is delivering the enabled capabilities below. The buttons are optional: <b>Full demo</b> in step 8 creates the demo zone and DHCP network itself.`);
 
@@ -1141,7 +1141,7 @@ function renderServices(x) {
     b.onclick = () => serviceAction(b);
   });
   gate($('#svcApply'), !changed || lockToggles, !changed ? 'No changes to apply' : 'Wait for the running operation');
-  // Same local files step 6 shows; state.data is withheld until the deployment is verified.
+  // Same local files step 5 shows; state.data is withheld until the deployment is verified.
   const ins = S.insights || {};
   $('#dataAssets').textContent = data.assets ?? ins.discovery?.assets ?? '—';
   $('#dataTide').textContent = data.tide_domains ?? ins.tide?.count ?? '—';
@@ -1179,10 +1179,10 @@ const TRAFFIC_DEFAULTS = {
   dhcp: { dhcpCount: 5, op: 'request' },
   full: {},
 };
-const EVERY = [[0, 'Run once'], [15, 'Every 15 minutes'], [30, 'Every 30 minutes'], [60, 'Every hour'], [120, 'Every 2 hours'], [240, 'Every 4 hours']];
-const FOR_HOURS = [[1, '1 hour'], [4, '4 hours'], [8, '8 hours'], [24, '24 hours'], [72, '3 days']];
-const everyText = m => m >= 60 ? (m === 60 ? 'hour' : `${m / 60} hours`) : `${m} minutes`;
-const hoursText = h => h === 72 ? '3 days' : `${h} hour${h === 1 ? '' : 's'}`;
+const EVERY = [[0, 'Run once'], [60, 'Every hour'], [480, 'Every 8 hours'], [720, 'Every 12 hours'], [1440, 'Every 24 hours']];
+const FOR_HOURS = [[24, '1 day'], [72, '3 days'], [168, '7 days'], [240, 'Until the deployment expires']];
+const everyText = m => m === 60 ? 'hour' : `${m / 60} hours`;
+const hoursText = h => (FOR_HOURS.find(f => f[0] === h) || [0, `${h} hours`])[1].toLowerCase();
 const RUN_LABEL = { dns: ['play', 'Send DNS queries'], td: ['shield', 'Run Threat Defense scenario'], dhcp: ['plug', 'Send DHCP traffic'], full: ['play', 'Generate demo traffic'] };
 function runLabel(kind) {
   const every = +($(`#${kind}Every`)?.value || 0), [icon, text] = RUN_LABEL[kind];
@@ -1194,7 +1194,7 @@ function resetDefaults(kind) {
   for (const [id, v] of Object.entries(d)) { const el = $('#' + id); if (el && el.type === 'range') { el.value = v; el.dispatchEvent(new Event('input')); } }
   if (kind === 'dns') {
     S.dns.profile = d.profile; S.dns.types = new Set(d.types); S.dns.mode = null; $('#dnsDomains').value = ''; $('#dnsDry').checked = false;
-    $$('#dnsProfile button').forEach(b => b.classList.toggle('on', b.dataset.v === d.profile)); $$('#dnsTypes .chipsel').forEach(b => b.classList.toggle('on', S.dns.types.has(b.dataset.q)));
+    $$('#dnsTypes .chipsel').forEach(b => b.classList.toggle('on', S.dns.types.has(b.dataset.q)));
   }
   if (kind === 'td') { S.td.scenario = d.scenario; S.td.mode = null; $('#tdDry').checked = false; $$('#tdScen button').forEach(b => b.classList.toggle('on', b.dataset.s === d.scenario)); }
   if (kind === 'dhcp') { S.dhcp.op = d.op; $('#dhcpDry').checked = false; $$('#dhcpOp button').forEach(b => b.classList.toggle('on', b.dataset.v === d.op)); }
@@ -1206,7 +1206,7 @@ function buildRepeat() {
   $$('.repeat').forEach(box => {
     const k = box.dataset.for;
     box.innerHTML = `<label class="field"><span>Repeat</span><select id="${k}Every">${EVERY.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>`
-      + `<label class="field"><span>For</span><select id="${k}Hours" disabled>${FOR_HOURS.map(([v, l]) => `<option value="${v}" ${v === 8 ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`
+      + `<label class="field"><span>For</span><select id="${k}Hours" disabled>${FOR_HOURS.map(([v, l]) => `<option value="${v}" ${v === 72 ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`
       + `<span class="spacer"></span><button class="btn sm ghost" type="button" data-defaults="${k}">Reset to defaults</button>`;
     $(`#${k}Every`).onchange = () => { runLabel(k); renderTraffic(derive()); };
     box.querySelector('[data-defaults]').onclick = () => resetDefaults(k);
@@ -1216,9 +1216,6 @@ function buildTraffic() {
   buildRepeat();
   $('#dnsTypes').innerHTML = QTYPES.map(q => `<button class="chipsel ${S.dns.types.has(q) ? 'on' : ''}" data-q="${q}">${q}</button>`).join('');
   $$('#dnsTypes .chipsel').forEach(b => b.onclick = () => { const q = b.dataset.q; if (S.dns.types.has(q)) { if (S.dns.types.size > 1) S.dns.types.delete(q); } else S.dns.types.add(q); b.classList.toggle('on', S.dns.types.has(q)); });
-  const helpTxt = { normal: 'Everyday business domains: a realistic baseline for DNS dashboards.', 'security-demo': 'Mixes TIDE threat domains into the stream, so Threat Defense activity appears alongside DNS.' };
-  seg('dnsProfile', v => { S.dns.profile = v; $('#dnsProfileHelp').textContent = helpTxt[v]; });
-  $('#dnsProfileHelp').textContent = helpTxt.normal;
   $('#tdScen').innerHTML = SCENARIOS.map(s => `<button data-s="${s.id}" class="${s.id === S.td.scenario ? 'on' : ''}"><b>${s.id}</b><p>${s.desc}</p><div class="meter"><span style="width:${Math.max(3, s.ratio * 100)}%"></span></div><div class="mrow"><span>threat ${Math.round(s.ratio * 100)}%</span><span>rate ×${s.mult}</span></div></button>`).join('');
   $$('#tdScen button').forEach(b => b.onclick = () => { S.td.scenario = b.dataset.s; $$('#tdScen button').forEach(x => x.classList.toggle('on', x === b)); renderEstimates(); });
   seg('dhcpOp', v => { S.dhcp.op = v; });
@@ -1236,7 +1233,7 @@ function renderTraffic(x) {
   const ban = $('#trafficBanner'), data = x.s.data || {};
   if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
   else if (!x.d && x.s.local_record_detected) ban.innerHTML = unverifiedBanner(x);
-  else if (!x.ready) ban.innerHTML = banner('warn', 'rocket', 'Traffic needs a DEMO READY deployment', 'Queries go only to this deployment\'s NIOS-XaaS service IP. Finish provisioning first.', '<button class="btn sm" data-goto="provision">Go to step 4</button>');
+  else if (!x.ready) ban.innerHTML = banner('warn', 'rocket', 'Traffic needs a DEMO READY deployment', 'Queries go only to this deployment\'s NIOS-XaaS service IP. Finish provisioning first.', '<button class="btn sm" data-goto="provision">Go to step 3</button>');
   else if (data.assets == null) ban.innerHTML = banner('', 'db', 'No devices collected yet', 'Devices are collected automatically once the deployment is ready, and again by every <b>Generate demo traffic</b> run. If none are found, DNS and Threat Defense are skipped and synthetic DHCP still runs.');
   else ban.innerHTML = banner('ok', 'target', `Target: NIOS-XaaS ${esc(x.d.service_ip)}`, `${esc(data.assets)} devices and ${esc(data.tide_domains ?? 0)} threat domains are available.`);
   const why = !x.ready ? 'Requires a DEMO READY deployment' : x.running ? 'Another operation is running' : '';
@@ -1251,6 +1248,10 @@ function renderTraffic(x) {
   const v = S.cfg?.values || {}, ins = S.insights || {}, tr = ins.traffic || {}, hp = tr.helpers || {}, dh = tr.dhcp || {};
   // Device identity: the deployment's configured mode until the SE picks one for this session.
   const deflt = tr.dns_source_mode || v['telemetry_integration.dns_source_mode'] || 'edns';
+  // Device-IP (spoof) queries leave with the device's IP; AWS drops them while the controller's source/destination check is on.
+  const path = (x.r?.checks || []).find(c => c.name === 'Traffic path from this controller');
+  setHTML($('#pathNote'), deflt === 'spoof' && path?.state === 'fail' ? banner('warn', 'alert', 'DNS and Threat Defense queries will not reach NIOS-XaaS yet',
+    'They are sent with each device\'s IP as the source, and AWS drops them while this controller\'s source/destination check is on. Ask the administrator to turn the check off. DHCP is not affected.') : '');
   for (const [id, key] of [['dnsMode', 'dns'], ['tdMode', 'td']]) {
     const cur = S[key].mode || deflt, m = MODES.find(z => z.v === cur);
     $$(`#${id} button`).forEach(b => b.classList.toggle('on', b.dataset.v === cur));
@@ -1261,7 +1262,7 @@ function renderTraffic(x) {
   // One test query: devices with a usable IP from the discovered inventory.
   const devs = (ins.discovery?.devices || []).filter(r => r.dns);
   const sel = $('#qAsset'), keep = sel.value;
-  const opts = devs.length ? devs.map(r => `<option value="${esc(r.asset_id)}">${esc(r.hostname || r.asset_id)} · ${esc(r.ip)}</option>`).join('') : '<option value="">Discover devices first (step 6)</option>';
+  const opts = devs.length ? devs.map(r => `<option value="${esc(r.asset_id)}">${esc(r.hostname || r.asset_id)} · ${esc(r.ip)}</option>`).join('') : '<option value="">Discover devices first (step 5)</option>';
   if (sel._opts !== opts) { sel._opts = opts; sel.innerHTML = opts; if (keep && devs.some(r => r.asset_id === keep)) sel.value = keep; }
   gate($('#qRun'), !!why || !devs.length, why || 'Discover devices first');
   setHTML($('#dnsRuns'), runCards('dns'));
@@ -1312,14 +1313,14 @@ function latestDhcpRun(all) {
 }
 function useDemoZone() {
   const recs = (S.state?.mapping?.dns?.records || []).map(r => r.name).filter(Boolean);
-  if (!recs.length) { toast('The demo zone is not mapped yet. It is mapped automatically after the deployment is READY (step 5).', 'warn'); return; }
+  if (!recs.length) { toast('The demo zone is not mapped yet. It is mapped automatically after the deployment is READY (step 4).', 'warn'); return; }
   $('#dnsDomains').value = recs.join('\n');
   toast(`Custom domains set to the ${recs.length} record(s) of ${S.state.mapping.dns.zones?.[0] || 'the demo zone'}.`);
 }
 function renderSvcStatus(x) {
   const el = $('#svcStatus'); if (!el) return;
   const v = S.cfg?.values || {};
-  const state = on => !on ? 'Off (change it in step 3)' : x.ready ? 'On' : x.d ? 'Enabled by this deployment' : 'Switched on when you deploy';
+  const state = on => !on ? 'Off (change it in step 2)' : x.ready ? 'On' : x.d ? 'Enabled by this deployment' : 'Switched on when you deploy';
   el.innerHTML = [['DNS', v['services.dns_enabled']], ['DHCP', v['services.dhcp_enabled']],
     ['Threat Defense', v['services.threat_defense_enabled'] ? `${state(true)}${v['services.security_policy'] ? ` · policy ${v['services.security_policy']}` : ''}` : null]]
     .map(([k, on]) => fact(k, typeof on === 'string' ? on : on === null ? state(false) : state(!!on))).join('');
@@ -1467,7 +1468,7 @@ async function runAction(action, body = {}) {
 async function stopJob() {
   const j = derive().j; if (!j?.running) return;
   const ok = await modal({ title: `Interrupt “${j.label}”?`, tone: 'danger', ok: 'Interrupt', icon: 'alert',
-    body: j.action === 'deploy' ? '<p>Checkpointed resources are <b>not</b> deleted. Resume later from step 4; do not use Deploy new to resume.</p>' : '<p>The running operation receives an interrupt signal and stops at the next safe point.</p>' });
+    body: j.action === 'deploy' ? '<p>Checkpointed resources are <b>not</b> deleted. Resume later from step 3; do not use Deploy new to resume.</p>' : '<p>The running operation receives an interrupt signal and stops at the next safe point.</p>' });
   if (!ok) return;
   try { await wsApi('/job/stop', { method: 'POST', body: {} }); toast('Interrupt sent', 'warn'); await refresh(); } catch (e) { reportError(e); }
 }
@@ -1512,7 +1513,7 @@ function trackJob() {
   const prev = S.lastJob;
   if (prev && prev.id === j.id && prev.running && !j.running) {
     const ok = j.returncode === 0, attn = j.returncode === EXIT_ATTENTION;
-    const attnMsg = j.action === 'cleanup' ? 'AWS cleaned; the NIOS-XaaS service still needs removing (see step 5)' : 'stopped in a resumable attention state; state preserved (see step 4)';
+    const attnMsg = j.action === 'cleanup' ? 'AWS cleaned; the NIOS-XaaS service still needs removing (see step 4)' : 'stopped in a resumable attention state; state preserved (see step 3)';
     toast(`${esc(j.label || j.action)} ${ok ? 'completed' : attn ? attnMsg : `finished with exit code ${esc(j.returncode)}`}`, ok ? '' : attn ? 'warn' : 'bad');
     if ((j.action === 'deploy' || j.action === 'cleanup') && j.kind !== 'plan') { reverify(); loadConfig(); }
     if (j.action === 'telemetry' || j.action === 'traffic') { S.insightsDue = true; S.notifyInventory = ok; }   // new inventory or run results

@@ -178,6 +178,13 @@ New in 1.3.0:
 
 Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
 
+## Access and services in one step; one device-identity mode for SEs (2026-12-16, preview feedback)
+
+- **Five steps:** the access check and the Services form are one step ("Access & services"). The form opens once the deployment checks pass. Later steps are renumbered (Provision 3, Status 4, Traffic 5).
+- **SE view:** "Safety rules" (step 3), the DNS "Security demo" profile and the device-identity picker are hidden or removed. Threat Defense has its own tab; administrators keep the picker.
+- **Repeat:** every 1, 8, 12 or 24 hours, for 1, 3 or 7 days or until the deployment expires (backend accepts only these).
+- **Device identity:** the default stays `edns`, with the device IP and MAC in an EDNS option on queries from the controller. SEs no longer pick a mode; administrators can still set `spoof` under Advanced. Spoof needs the controller's source/destination check off, and step 5 warns when it is configured but the check is on. Whether the portal reports attribute EDNS-tagged queries to the asset is not yet verified live.
+
 ## Workspaces on Amazon ECS (2026-12-16, code only)
 
 - **Switch:** `INFOBLOX_DEMO_RUNTIME_BACKEND=ecs` in the portal environment runs each workspace as an ECS-on-EC2 task with awsvpc networking (`backend/src/demo_ecs.py`). Docker stays the default; nothing changes without the setting.

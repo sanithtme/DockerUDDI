@@ -674,8 +674,8 @@ def launch_traffic(action, body):
 # with the browser closed. It never outlives the deployment's expiry, runs only while the deployment is confirmed
 # READY and the API key is held (a restarted container waits for the key), and never overlaps another job.
 SCHEDULE_ACTIONS={"traffic":"Full demo","dns":"DNS queries","td":"Threat Defense","dhcp":"DHCP"}
-SCHEDULE_EVERY_MIN=(15,30,60,120,240)
-SCHEDULE_HOURS=(1,4,8,24,72)
+SCHEDULE_EVERY_MIN=(60,480,720,1440)      # every 1, 8, 12 or 24 hours
+SCHEDULE_HOURS=(24,72,168,240)            # 1, 3 or 7 days, or 10 = until the deployment expires (capped anyway)
 _schedule=None
 _sched_lock=threading.RLock()
 
