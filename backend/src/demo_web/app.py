@@ -461,7 +461,12 @@ CONFIG_FIELDS={
     # The DHCP scope is derived from the relay (the controller) per deployment, in the deployment's own IP space
     # (named after the deployment ID); the values here apply only when the administrator sets a scope that contains it.
     "telemetry_integration.dhcp.relay_agent_ip":{"admin":True,"type":"ip","optional":True},
+    # SE-editable (step 2): extra demo zones (each prefixed with the deployment's short ID) and extra DHCP ranges inside
+    # the deployment's scope. Shown and accepted as comma-separated text, stored as lists (demo_scope.py).
+    "telemetry_integration.zones.extra":{"type":"zones","optional":True},
+    "telemetry_integration.dhcp.extra_ranges":{"type":"ranges","optional":True},
 }
+EXTRA_KEYS=("telemetry_integration.zones.extra","telemetry_integration.dhcp.extra_ranges")
 
 def _dig(d, dotted):
     for k in dotted.split("."):
@@ -483,6 +488,11 @@ def _template():
 
 def _coerce(key, spec, raw):
     t=spec["type"]
+    if t in ("zones","ranges"):
+        import demo_scope
+        try: v=demo_scope.parse_zone_names(raw) if t=="zones" else demo_scope.parse_ranges(raw)
+        except ValueError as e: raise ValueError(f"{key}: {e}")
+        return v or None
     if raw is None or (isinstance(raw,str) and not raw.strip()):
         if spec.get("optional"): return None
         raise ValueError(f"{key} is required")
@@ -539,6 +549,9 @@ def get_config_view():
         inf=cfg.setdefault("infoblox",{}); inf["realm"]=pv["pinned"]
         inf["service_location"]=demo_locations.default(pv["pinned"],inf.get("service_location"))
     values={k:_dig(cfg,k) for k in CONFIG_FIELDS}; values["infoblox.realm"]=_realm_of(cfg)
+    import demo_scope
+    values["telemetry_integration.zones.extra"]=", ".join(values.get("telemetry_integration.zones.extra") or [])
+    values["telemetry_integration.dhcp.extra_ranges"]=demo_scope.range_text(values.get("telemetry_integration.dhcp.extra_ranges"))
     values["platform.traffic_execution"]=values.get("platform.traffic_execution") or "controller_container"
     locs=demo_locations.choices(pv.get("pinned") or values["infoblox.realm"])
     return {"exists":exists,"values":values,"locations":locs,"location_validated":bool(locs),"admin_edit":_admin_edit(),
@@ -547,7 +560,19 @@ def get_config_view():
             "realm_pinned":pv.get("pinned"),
             "locked":bool(active),"locked_reason":(f"Deployment {active.get('deployment_id')} is active. Footprint parameters are locked until it is cleaned up." if active else ""),
             # A deployment that never created anything may still change its service location (e.g. after a CREATE refused with 400).
-            "location_open":bool(active) and demo_locations.untouched(active)}
+            "location_open":bool(active) and demo_locations.untouched(active),
+            "dhcp_scope":_scope_view(cfg)}
+
+def _scope_view(cfg):
+    """The DHCP scope this runtime would use (relay = configured address, else this runtime's own IP), so step 2 can
+    say where extra ranges must sit. Same derivation as the engine (demo_scope.dhcp_scope)."""
+    import demo_scope
+    d=((cfg or {}).get("telemetry_integration") or {}).get("dhcp") or {}
+    try:
+        relay=d.get("relay_agent_ip") or demo_scope.local_ipv4()
+        sc=demo_scope.dhcp_scope(d,relay,((cfg.get("platform") or {}).get("shared_vpc") or {}).get("client_subnet_cidr"))
+        return {**sc,"relay":relay}
+    except (ValueError,TypeError): return None
 
 def save_config(values):
     if not isinstance(values,dict): raise ValueError("values must be an object")
@@ -591,10 +616,31 @@ def save_config(values):
             if d.get("range_start") and d.get("range_end") and ipaddress.IPv4Address(d["range_start"])>ipaddress.IPv4Address(d["range_end"]):
                 errors.append("DHCP range start must not be after range end")
         except ValueError: errors.append("DHCP subnet/cidr is not a valid network boundary")
+    extra=_dig(cfg,"telemetry_integration.dhcp.extra_ranges")
+    if extra and "telemetry_integration.dhcp.extra_ranges" in values:
+        import demo_scope
+        sc=_scope_view(cfg)
+        if sc: errors+=demo_scope.fit_ranges(sc,sc["relay"],extra)[1]
     if errors: raise ValueError("; ".join(errors))
     secure_workspace(create=True)
+    changed_extra=any(_dig(original,k)!=_dig(cfg,k) for k in EXTRA_KEYS)
     p.write_text(yaml.safe_dump(cfg,sort_keys=False),encoding="utf-8"); secure_file(p)
-    return get_config_view()
+    view=get_config_view()
+    if changed_extra: view["applied"]=_apply_extra()
+    return view
+
+def _apply_extra():
+    """After step 2 changed the extra zones or ranges of a DEMO READY deployment: regenerate telemetry.config.yaml and
+    start the mapping job, which creates what is missing and checks it (nothing is deleted: a removed zone or range
+    stays in the Infoblox Portal until cleanup). Before READY, the deploy maps them itself."""
+    st=_active_state()
+    if not st or st.get("phase")!="ready": return {"state":"later","detail":"Created by the deploy, after DEMO READY."}
+    if not (_session_api_key or os.environ.get("INFOBLOX_API_KEY")): return {"state":"pending","detail":"Saved. Validate the API key, then use Check mapping in step 4."}
+    try:
+        # `demo telemetry -- map` regenerates telemetry.config.yaml from config.yaml first, then maps (same as Check mapping).
+        job=start_job("telemetry",["--","map"],label="Map DNS zone and DHCP scope to this NIOS-XaaS",kind="service")
+        return {"state":"mapping","detail":"Saved. Creating the new zones and ranges now (step 4 shows the result).","job":job.get("id")}
+    except RuntimeError as e: return {"state":"pending","detail":f"Saved. {e}; use Check mapping in step 4 once it ends."}
 
 # ---------------------------------------------------------------- post-deployment operations
 # high-volume-dns is not offered: the generated config leaves it disabled for safety (it would be refused).

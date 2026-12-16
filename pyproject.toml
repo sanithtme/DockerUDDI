@@ -23,7 +23,7 @@ demo-workspace = "demo_workspace_launcher:main"
 
 [tool.setuptools]
 package-dir = {"" = "backend/src"}
-py-modules = ["demo_launcher", "demo_identity", "demo_realm", "demo_workspace", "demo_workspace_launcher", "workspace_web_launcher", "traffic_helpers", "web_guard", "demo_locations", "demo_allocator", "demo_expiry", "demo_sso", "demo_apikey", "demo_account", "demo_ecs"]
+py-modules = ["demo_launcher", "demo_identity", "demo_realm", "demo_workspace", "demo_workspace_launcher", "workspace_web_launcher", "traffic_helpers", "web_guard", "demo_locations", "demo_allocator", "demo_expiry", "demo_sso", "demo_apikey", "demo_account", "demo_ecs", "demo_scope"]
 
 [tool.setuptools.packages.find]
 where = ["backend/src"]

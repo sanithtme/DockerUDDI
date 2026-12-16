@@ -14,6 +14,7 @@ from pathlib import Path
 import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from demo_realm import check_state
+from demo_scope import dhcp_scope, fit_ranges, local_ipv4, parse_ranges, parse_zone_names, zone_entries  # noqa: F401 (re-exported)
 
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = Path(os.environ.get("INFOBLOX_DEMO_WORKSPACE", str(Path.home() / ".infoblox-demo"))).expanduser().resolve()
@@ -64,18 +65,6 @@ def select_state(deployment_id: str | None) -> dict:
     return states[0]
 
 
-def local_ipv4() -> str:
-    # No packets are sent by connect() for UDP; it selects the local route/address.
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("8.8.8.8", 80))
-        return str(s.getsockname()[0])
-    except OSError:
-        return "127.0.0.1"
-    finally:
-        s.close()
-
-
 DEFAULT_ZONES = [{"fqdn": "demo.internal.", "comment": "unified demo zone", "records": [
     {"name": "host1", "type": "A", "rdata": {"address": "10.99.0.10"}, "ttl": 300},
     {"name": "host2", "type": "A", "rdata": {"address": "10.99.0.11"}, "ttl": 300},
@@ -94,36 +83,6 @@ def deployment_zones(zone_list: list, deployment_id: str) -> list:
     return out
 
 
-def dhcp_scope(dhcp: dict, relay: str, client_subnet: str | None) -> dict:
-    """The DHCP demo scope. The server answers only for a subnet that contains the relay address (giaddr), so the
-    scope is derived from the relay: the shared client subnet when the relay is in it, else the relay's /24.
-    A scope set by the administrator is kept only when it contains the relay. Range: 21 addresses near the top
-    of the subnet (.200-.220 in a /24). Each deployment has its own IP space and DHCP host, so SEs never collide."""
-    ip = ipaddress.ip_address(relay)
-    try:
-        conf = ipaddress.ip_network(f"{dhcp.get('subnet')}/{int(dhcp.get('cidr', 24))}", strict=False) if dhcp.get("subnet") else None
-    except ValueError:
-        conf = None
-    if conf and ip in conf and dhcp.get("range_start") and dhcp.get("range_end"):
-        return {"subnet": str(conf.network_address), "cidr": conf.prefixlen, "range_start": dhcp["range_start"],
-                "range_end": dhcp["range_end"], "derived": False}
-    net = None
-    if client_subnet:
-        try:
-            cs = ipaddress.ip_network(client_subnet, strict=False)
-            net = cs if ip in cs else None
-        except ValueError:
-            net = None
-    net = net or ipaddress.ip_network(f"{relay}/24", strict=False)
-    first, last = int(net.network_address) + 4, int(net.broadcast_address) - 1      # AWS reserves .0-.3 and the top
-    start = max(first, int(net.broadcast_address) - 55)
-    end = min(last, start + 20)
-    if int(ip) in range(start, end + 1):                                            # never hand out the relay itself
-        start, end = int(ip) + 1, min(last, int(ip) + 21)
-    return {"subnet": str(net.network_address), "cidr": net.prefixlen, "range_start": str(ipaddress.ip_address(start)),
-            "range_end": str(ipaddress.ip_address(end)), "derived": True}
-
-
 def build_telemetry_config(config_path: Path, state: dict) -> dict:
     parent = load_yaml(config_path)
     integ = parent.get("telemetry_integration", {})
@@ -137,7 +96,12 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
     zones = integ.get("zones", {})
     safety = integ.get("safety", {})
 
-    zone_list = deployment_zones(zones.get("zones") or DEFAULT_ZONES, state["deployment_id"])
+    # Extra zones from step 2 (telemetry_integration.zones.extra); a bad list is reported and ignored, never fatal.
+    try:
+        extra_zones = parse_zone_names(zones.get("extra"))
+    except ValueError as e:
+        print(f"Extra DNS zones ignored: {e}", file=sys.stderr); extra_zones = []
+    zone_list = deployment_zones(zone_entries(zones.get("zones") or DEFAULT_ZONES, extra_zones), state["deployment_id"])
     zone_names = [f"{r['name']}.{z['fqdn'].rstrip('.')}" for z in zone_list for r in (z.get("records") or []) if r.get("name")]
     normal_domains = list(integ.get("normal_domains") or ["www.example.com", "api.example.com", "updates.example.com", "cdn.example.com"]) + zone_names
     cfg = {
@@ -195,13 +159,23 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
             "dra": {"relay_agent_ip": relay, "lease_dir": "state/dhcp", "send_hostname": True, "use_sudo": False,
                     "timeout": int(dhcp.get("timeout", 30)), "verbose": bool(dhcp.get("verbose", True))},
         }
+        # Extra ranges from step 2 (telemetry_integration.dhcp.extra_ranges), inside this scope only.
+        try:
+            extra_ranges = parse_ranges(dhcp.get("extra_ranges"))
+        except ValueError as e:
+            print(f"Extra DHCP ranges ignored: {e}", file=sys.stderr); extra_ranges = []
+        ranges, problems = fit_ranges(scope, relay, extra_ranges) if subnet and range_start and range_end else ([], [])
+        for msg in problems:
+            print(f"{msg}; left out", file=sys.stderr)
+        if ranges:
+            ranges[0]["name"] = dhcp.get("range_name", "demo-range")
         if subnet and range_start and range_end:
             cfg["ipam"] = {
                 "enabled": True, "ip_space": ip_space_name(state["deployment_id"]), "create_ip_space": True,
                 "legacy_ip_spaces": legacy_ip_space_names(state["deployment_id"]),
                 "wait_seconds": int(dhcp.get("wait_seconds", 60)),
                 "subnets": [{"address": subnet, "cidr": int(scope["cidr"]), "name": dhcp.get("subnet_name", "demo-subnet"),
-                             "ranges": [{"start": range_start, "end": range_end, "name": dhcp.get("range_name", "demo-range")}]}],
+                             "ranges": ranges}],
             }
     return cfg
 

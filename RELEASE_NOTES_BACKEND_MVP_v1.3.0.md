@@ -182,6 +182,25 @@ Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
 
 - Full demo, DNS queries, Threat Defense and DHCP are outlined pill buttons, filled green when selected.
 
+## More DNS zones and DHCP ranges in step 2 (2026-12-16)
+
+- **Step 2** has a card "DNS zones & DHCP ranges" that the SE can edit. It sits below Services.
+- **Extra DNS zones:** up to 4, comma-separated (`telemetry_integration.zones.extra`).
+  - Each zone is prefixed with the deployment's short ID, for example `<short>.corp.internal`.
+  - Each zone gets the two demo records, next to the default `<short>.demo.internal`.
+  - Names are checked: at least two labels, not `demo.internal`, no duplicates.
+- **Extra DHCP ranges:** up to 4 `start-end` ranges (`telemetry_integration.dhcp.extra_ranges`), at most 254 addresses each.
+  - Ranges stay in the deployment's one DHCP scope. That scope is derived from the relay.
+  - A range must sit inside the usable part of the scope: AWS reserves .0–.3 and the broadcast address.
+  - It must not contain the relay, and must not overlap the default range or another range.
+  - Step 2 refuses a range that breaks these rules. Separate DHCP subnets are not offered, because each would need its own relay address.
+- **Applying the change:**
+  - Saving a change to a DEMO READY deployment starts the mapping job (`demo telemetry -- map`). Step 4 then lists every zone and range.
+  - Before READY, the deploy maps them itself.
+  - Removing a zone or range does not delete it in the Infoblox Portal.
+- **Generated config:** invalid extras in `config.yaml` are left out with a warning and do not stop the run. The parsing and fitting logic is in `backend/src/demo_scope.py`, which now also holds `dhcp_scope()` and `local_ipv4()` (re-exported by `unified_demo`).
+- **Tests:** `tests/test_extra_zones_ranges.py` (offline). Not tested against a live tenant.
+
 ## 30-day lifetime with one 20-day extension (2026-12-16, preview feedback)
 
 - **Lifetime:** new deployments record `expires_at` = creation + `platform.lifetime_days`, now 30 days (was 10). Existing deployments keep the expiry they recorded. The host expiry report uses 30 for records without one.

@@ -22,6 +22,8 @@
     'telemetry_integration.tide_limit': 100, 'telemetry_integration.max_assets': 500, 'telemetry_integration.dhcp.subnet': '10.10.1.0', 'telemetry_integration.dhcp.cidr': 24,
     'telemetry_integration.dhcp.range_start': '10.10.1.200', 'telemetry_integration.dhcp.range_end': '10.10.1.220',
     'telemetry_integration.dhcp.relay_agent_ip': null,
+    // Step 2 extras (SE-editable): sample values so the preview shows more than one zone and range.
+    'telemetry_integration.zones.extra': 'corp.internal', 'telemetry_integration.dhcp.extra_ranges': '10.10.1.150-10.10.1.160',
   };
   const REALMS = [{ realm: 'us', label: 'US', url: 'https://csp.infoblox.com' }, { realm: 'eu', label: 'EU', url: 'https://csp.eu.infoblox.com' },
     { realm: 'au', label: 'Sydney', url: 'https://csp.au.infoblox.com' }, { realm: 'stage', label: 'Stage', url: 'https://stage.csp.infoblox.com' }];
@@ -71,12 +73,18 @@
   // ------------------------------------------------------------------ scenario state
   const SHORT = DEP.split('-').pop();
   // What `demo map` records in state/mapping.json for this deployment.
-  const mappingSample = () => ({ checked_at: iso(), ip_space: DEP,
-    dns: { status: 'ok', zones: [SHORT + '.demo.internal'], served_by: 'dns/host/2041789', server: '10.20.7.3', created: true, answered: 3, expected: 3,
-      detail: '3/3 names answered authoritatively by 10.20.7.3',
-      records: [{ name: 'host1.' + SHORT + '.demo.internal', type: 'A', value: '10.99.0.10' }, { name: 'host2.' + SHORT + '.demo.internal', type: 'A', value: '10.99.0.11' }] },
-    dhcp: { status: 'ok', ip_space: DEP, server: '10.20.7.3', relay: '10.10.1.123', served_by: 'dhcp/host/4569789', created: true,
-      subnets: ['10.10.1.0/24'], ranges: ['10.10.1.200-10.10.1.220'], detail: '1/1 subnet(s) present with their range and assigned to dhcp/host/4569789' } });
+  const listOf = v => String(v || '').split(/[\s,;]+/).filter(Boolean);
+  const mappingSample = () => {
+    const zones = [SHORT + '.demo.internal', ...listOf(values['telemetry_integration.zones.extra']).map(z => `${SHORT}.${z}`)];
+    const ranges = ['10.10.1.200-10.10.1.220', ...listOf(values['telemetry_integration.dhcp.extra_ranges'])];
+    const records = zones.flatMap(z => [{ name: 'host1.' + z, type: 'A', value: '10.99.0.10' }, { name: 'host2.' + z, type: 'A', value: '10.99.0.11' }]);
+    const n = records.length + zones.length;
+    return { checked_at: iso(), ip_space: DEP,
+      dns: { status: 'ok', zones, served_by: 'dns/host/2041789', server: '10.20.7.3', created: true, answered: n, expected: n,
+        detail: `${n}/${n} names answered authoritatively by 10.20.7.3`, records },
+      dhcp: { status: 'ok', ip_space: DEP, server: '10.20.7.3', relay: '10.10.1.123', served_by: 'dhcp/host/4569789', created: true,
+        subnets: ['10.10.1.0/24'], ranges, detail: '1/1 subnet(s) present with their range and assigned to dhcp/host/4569789' } };
+  };
   const ACCOUNT = { name: 'ACME Bank', id: 'acct-4F2A9C' };   // sample account for the API key (not real)
   const M = { portal: SC === 'portal', ws: null, workspaces: [], install: null, authed: true, readiness: null, dep: null, plan: null, cleanup: null,
     data: null, job: null, deploySim: null, configExists: true };
@@ -222,6 +230,7 @@
       expiry: M.dep ? { status: 'active', expires_at: new Date(Date.now() + (M.extended ? 49.5 : 29.5) * 86400000).toISOString().replace(/\.\d+Z$/, 'Z'), hours_left: (M.extended ? 49.5 : 29.5) * 24, host_report: { status: 'active', generated_at: new Date().toISOString() }, extendable: !M.extended, extension_days: 20, extended_at: M.extended || null } : null, mapping: M.dep && M.dep.phase === 'ready' ? M.mapping : null, cleanup_enabled: false, pending_plan: M.authed ? M.plan : null, cleanup_pending: M.authed ? M.cleanup : null };
   }
   const configView = () => ({ exists: M.configExists, values: { ...values }, fields, locked: !!M.dep, realms: REALMS, portal: PORTAL, realm_pinned: 'eu', locations: [], location_validated: false, admin_edit: !!M.admin,
+    dhcp_scope: { subnet: '10.10.1.0', cidr: 24, range_start: '10.10.1.200', range_end: '10.10.1.220', relay: '10.10.1.123', derived: true },
     locked_reason: M.dep ? `Deployment ${M.dep.deployment_id} is active. Footprint parameters are locked until it is cleaned up.` : '' });
 
   function run(action, body) {
@@ -323,7 +332,12 @@
     if (path === '/api/state') return state();
     if (path === '/api/insights') return insights();
     if (path === '/api/config') {
-      if (method === 'POST') { Object.assign(values, body.values || {}); M.configExists = true; }
+      if (method === 'POST') {
+        const before = [values['telemetry_integration.zones.extra'], values['telemetry_integration.dhcp.extra_ranges']].join('|');
+        Object.assign(values, body.values || {}); M.configExists = true;
+        const changed = before !== [values['telemetry_integration.zones.extra'], values['telemetry_integration.dhcp.extra_ranges']].join('|');
+        if (changed && M.dep && M.dep.phase === 'ready') { M.mapping = mappingSample(); return { ...configView(), applied: { state: 'mapping', detail: 'Saved. Creating the new zones and ranges now (step 4 shows the result).' } }; }
+      }
       return configView();
     }
     if (path === '/api/credentials') { M.authed = true; return { configured: true, persisted: false, account: ACCOUNT }; }

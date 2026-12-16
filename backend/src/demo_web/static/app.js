@@ -139,6 +139,10 @@ const CFG_GROUPS = [
     ['services.threat_defense_enabled', 'Threat Defense', 'bool', { help: 'DNS firewall using the security policy below.' }],
     ['services.security_policy', 'Security policy', 'text', { help: 'Threat Defense policy name. It must already exist in the tenant.' }],
   ] },
+  { title: 'DNS zones & DHCP ranges', ico: 'globe', sub: 'Optional: more zones and ranges next to the default ones', fields: [
+    ['telemetry_integration.zones.extra', 'Extra DNS zones (optional)', 'text', { help: () => `Up to 4, comma-separated, for example corp.internal, lab.internal. Each one gets this deployment's ID in front (${shortId()}.corp.internal) and two demo records, next to the default zone ${shortId()}.demo.internal.` }],
+    ['telemetry_integration.dhcp.extra_ranges', 'Extra DHCP ranges (optional)', 'text', { help: c => { const sc = c.dhcp_scope; return `Up to 4, comma-separated start-end${sc ? `, inside the scope ${sc.subnet}/${sc.cidr} and outside the default range ${sc.range_start}-${sc.range_end}` : ''}, for example ${sc ? `${sc.subnet.replace(/\.0$/, '')}.150-${sc.subnet.replace(/\.0$/, '')}.160` : '10.10.1.150-10.10.1.160'}. Not the relay address${sc ? ` ${sc.relay}` : ''}.`; } }],
+  ] },
 ];
 const CFG_ADVANCED = [
   // Demo traffic defaults: they work as shipped, so SEs need not see them (step 5 can still change device identity per run).
@@ -372,12 +376,12 @@ function renderMapping(x) {
   if (!x.ready) { setHTML(el, `<div class="empty" style="grid-column:1/-1"><b>Available once the deployment is DEMO READY</b>The DNS zone and DHCP scope are then mapped to this NIOS-XaaS automatically.</div>`); return; }
   const d = m?.dns, h = m?.dhcp;
   const recs = (d?.records || []).map(r => `${r.name} ${r.type} ${r.value}`).join(' · ');
-  setHTML(el, card('globe', 'DNS zone', d, [fact('Zone', (d?.zones || []).join(', ') || '—'), fact('Records', recs || '—'),
+  setHTML(el, card('globe', (d?.zones || []).length > 1 ? 'DNS zones' : 'DNS zone', d, [fact((d?.zones || []).length > 1 ? 'Zones' : 'Zone', (d?.zones || []).join(', ') || '—'), fact('Records', recs || '—'),
       fact('Served by', d?.served_by ? `${d.served_by} (${d.server})` : '—'), fact('Answering', d?.expected ? `${d.answered}/${d.expected} names authoritative` : '—')],
-      'Authoritative zone for this deployment only, on its NIOS-XaaS DNS service')
-    + card('plug', 'DHCP scope', h, [fact('IP space', h?.ip_space || '—'), fact('Scope', (h?.subnets || []).join(', ') || '—'), fact('Range', (h?.ranges || []).join(', ') || '—'),
+      (d?.zones || []).length > 1 ? 'Authoritative zones for this deployment only, on its NIOS-XaaS DNS service' : 'Authoritative zone for this deployment only, on its NIOS-XaaS DNS service')
+    + card('plug', 'DHCP scope', h, [fact('IP space', h?.ip_space || '—'), fact('Scope', (h?.subnets || []).join(', ') || '—'), fact((h?.ranges || []).length > 1 ? 'Ranges' : 'Range', (h?.ranges || []).join(', ') || '—'),
       fact('Served by', h?.served_by ? `${h.served_by} (${h.server})` : '—'), fact('Relay (this controller)', h?.relay || '—')],
-      'Own IP space, subnet and range, on its NIOS-XaaS DHCP service')
+      (h?.ranges || []).length > 1 ? 'Own IP space, subnet and ranges, on its NIOS-XaaS DHCP service' : 'Own IP space, subnet and range, on its NIOS-XaaS DHCP service')
     + (m?.checked_at ? `<p class="small muted" style="grid-column:1/-1;margin:0">Last mapped and checked ${esc(when(m.checked_at))}. The DNS and DHCP tabs also confirm the mapping before they send.</p>` : ''));
 }
 function renderTop(x) {
@@ -691,6 +695,8 @@ async function loadConfig() {
   try { S.cfg = await wsApi('/config'); S.cfgDirty = false; S.svcDraft = null; } catch (e) { S.cfg = { error: e.message }; }
   renderParams(); render();
 }
+// The deployment's short ID (last part of demo-<date>-<time>-<hex>) that prefixes its zones; '<id>' before deploying.
+const shortId = () => { const d = S.state?.deployment?.deployment_id || S.state?.pending_plan?.deployment_id; return d ? d.split('-').pop() : '<id>'; };
 function fieldHtml([key, label, type, opt], cfg) {
   const id = 'cf-' + key.replace(/\./g, '_');
   const v = cfg.values?.[key];
@@ -700,6 +706,7 @@ function fieldHtml([key, label, type, opt], cfg) {
   const openLoc = key === 'infoblox.service_location' && !!cfg.location_open;   // nothing created yet: location may change
   const locked = pinned || admin || (cfg.locked && cfg.fields?.[key]?.locked && !openLoc);
   const lock = locked ? `<span class="lock" title="${pinned ? 'Fixed when the workspace was installed' : admin ? 'Managed by the controller administrator' : 'Locked while a deployment is active'}">${ico('lock', 13)}</span>` : '';
+  if (typeof opt.help === 'function') opt = { ...opt, help: opt.help(cfg) };
   const helpText = pinned ? `Fixed to ${realmByKey(cfg.realm_pinned)?.label || cfg.realm_pinned} when this workspace was installed. Create a new workspace for another realm.`
     : admin ? `${opt.help ? opt.help + ' ' : ''}Managed by the controller administrator for the shared AWS environment.`
     : type === 'location' && !cfg.location_validated ? `${opt.help} No administrator list exists for this realm yet: type the exact name from the Infoblox Portal.` : opt.help;
@@ -746,7 +753,8 @@ function renderParams() {
     // SE view: only what the SE decides. AWS, VPN, BGP and traffic defaults are set by the administrator.
     const loc = CFG_GROUPS[0].fields.find(f => f[0] === 'infoblox.service_location');
     const svc = CFG_GROUPS.find(g => g.title === 'Services');
-    box.innerHTML = groupCard({ title: 'Services', ico: 'shield', sub: 'Where NIOS-XaaS runs, what it serves and the Threat Defense security policy', fields: [loc, ...svc.fields] }) + foot;
+    const extra = CFG_GROUPS.find(g => g.title === 'DNS zones & DHCP ranges');
+    box.innerHTML = groupCard({ title: 'Services', ico: 'shield', sub: 'Where NIOS-XaaS runs, what it serves and the Threat Defense security policy', fields: [loc, ...svc.fields] }) + groupCard(extra) + foot;
   } else box.innerHTML = cards.join('')
     + `<details class="adv"><summary>Advanced: demo traffic defaults, network &amp; timing</summary><div class="form-grid">${CFG_ADVANCED.map(f => fieldHtml(f, cfg)).join('')}</div></details>` + foot;
   $('#cfgContinue').onclick = continueToProvision;
@@ -804,7 +812,7 @@ async function saveConfig(values, btn) {
     try {
       S.cfg = await wsApi('/config', { method: 'POST', body: { values } });
       S.cfgDirty = false; S.svcDraft = null; renderParams(); await refresh();
-      toast(isAdmin() ? 'Parameters saved to the workspace config.yaml' : 'Services saved');
+      toast(S.cfg?.applied?.detail ? esc(S.cfg.applied.detail) : isAdmin() ? 'Parameters saved to the workspace config.yaml' : 'Services saved', S.cfg?.applied?.state === 'failed' ? 'warn' : undefined);
       return true;
     } catch (e) {
       const parts = String(e.message).split('; ');
