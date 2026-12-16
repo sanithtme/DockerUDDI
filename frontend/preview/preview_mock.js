@@ -77,6 +77,7 @@
       records: [{ name: 'host1.' + SHORT + '.demo.internal', type: 'A', value: '10.99.0.10' }, { name: 'host2.' + SHORT + '.demo.internal', type: 'A', value: '10.99.0.11' }] },
     dhcp: { status: 'ok', ip_space: DEP, server: '10.20.7.3', relay: '10.10.1.123', served_by: 'dhcp/host/4569789', created: true,
       subnets: ['10.10.1.0/24'], ranges: ['10.10.1.200-10.10.1.220'], detail: '1/1 subnet(s) present with their range and assigned to dhcp/host/4569789' } });
+  const ACCOUNT = { name: 'ACME Bank', id: 'acct-4F2A9C' };   // sample account for the API key (not real)
   const M = { portal: SC === 'portal', ws: null, workspaces: [], install: null, authed: true, readiness: null, dep: null, plan: null, cleanup: null,
     data: null, job: null, deploySim: null, configExists: true };
   if (SC === 'portal') { M.authed = false; M.configExists = false; }
@@ -282,7 +283,13 @@
       return { key, label, command, status, detail: status === 'ok' ? detail : '', elapsed: status === 'ok' ? per : null };
     });
     const done = steps.every(s => s.status === 'ok');
-    if (done && !I.done) { I.done = true; M.workspaces = [{ workspace: I.workspace, customer: I.customer, realm: I.realm, status: 'running', port: 18412 }]; M.configExists = true; }
+    if (done && !I.done) {
+      I.done = true; M.configExists = true;
+      // Inventory: this POC account plus a second, older one this browser also holds a code for.
+      M.workspaces = [{ workspace: I.workspace, customer: I.customer, realm: I.realm, status: 'running', port: 18412, account: ACCOUNT, account_label: ACCOUNT.name, deployments: [] },
+        { workspace: 'globex-7d01e2', realm: 'us', status: 'running', port: 18413, account: { name: 'Globex Corp', id: 'acct-7D01E2' }, account_label: 'Globex Corp',
+          deployments: [{ deployment_id: 'demo-20261208-101500-91ab3c', phase: 'ready', service_location: 'AWS US East (N. Virginia)', expiry: 'due-soon', expires_at: new Date(Date.now() + 20 * 3600e3).toISOString().replace(/\.\d+Z$/, 'Z'), hours_left: 20 }] }];
+    }
     return { workspace: I.workspace, customer: I.customer, started: I.started, done, error: null, record: done ? M.workspaces[0] : null,
       log: steps.filter(s => s.status !== 'pending').map(s => '$ ' + s.command), steps };
   }
@@ -300,6 +307,14 @@
     if (M.portal) {
       if (path === '/api/workspaces') return { workspaces: M.workspaces };
       if (path === '/api/workspaces/install') return { ...portalInstall(body), access_code: 'preview-sample-code-not-real' };
+      if (path === '/api/workspaces/connect') {   // step 1: API key + realm; the sample account names the workspace
+        if (!body.realm) throw Object.assign(new Error('Select the Infoblox realm'), { status: 400 });
+        const ws = body.workspace || 'acme-bank-4f2a9c';
+        portalInstall({ workspace: ws, customer: ACCOUNT.name, realm: body.realm });
+        M.install.steps.push(['apikey', 'API key handed to the workspace', 'POST /api/credentials (kept in memory, never written to disk)', 'Accepted · account ' + ACCOUNT.name]);
+        M.authed = true;
+        return { ...installView(), account: ACCOUNT, access_code: 'preview-sample-code-not-real' };
+      }
       const m = path.match(/^\/api\/workspaces\/([^/]+)(\/.*)$/);
       if (m) { if (m[2] === '/install') return installView(); path = '/api' + m[2]; }
     }
@@ -309,7 +324,7 @@
       if (method === 'POST') { Object.assign(values, body.values || {}); M.configExists = true; }
       return configView();
     }
-    if (path === '/api/credentials') { M.authed = true; return { configured: true, persisted: false }; }
+    if (path === '/api/credentials') { M.authed = true; return { configured: true, persisted: false, account: ACCOUNT }; }
     if (path === '/api/readiness') { await new Promise(r => setTimeout(r, 1400)); M.readiness = readiness(); return M.readiness; }
     if (path === '/api/job/stop') { if (M.job && M.job.running) { M.job.running = false; M.job.returncode = 130; M.job.ended = now(); M.job.lines.push('Deployment interrupted. Checkpointed resources were not deleted.'); } return { stopped: true }; }
     const r = path.match(/^\/api\/run\/([a-z]+)$/);

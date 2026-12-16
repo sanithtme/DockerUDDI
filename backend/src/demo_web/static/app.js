@@ -56,7 +56,7 @@ const hydrateIcons = (root = document) => $$('[data-ico]', root).forEach(el => {
 
 /* ------------------------------------------------------------------ static data */
 const STEPS = [
-  { id: 'install', title: 'Install workspace', sub: 'Demo installer' },
+  { id: 'install', title: 'Connect account', sub: 'API key and realm' },
   { id: 'access', title: 'API key & access', sub: 'Validate API access' },
   { id: 'params', title: 'Deployment parameters', sub: 'Region · VPN · services' },
   { id: 'provision', title: 'Provision NIOS-XaaS', sub: 'Live progress' },
@@ -196,7 +196,7 @@ async function api(path, { method = 'GET', body, code } = {}) {
   const headers = { 'Content-Type': 'application/json', 'X-Infoblox-Demo': '1' };
   const m = path.match(/^\/api\/workspaces\/([^/]+)\//);
   if (m) headers['X-Infoblox-Demo-Code'] = codes.get(decodeURIComponent(m[1]));
-  else if (path === '/api/workspaces') headers['X-Infoblox-Demo-Codes'] = JSON.stringify(codes.all());
+  else if (path === '/api/workspaces' || path === '/api/workspaces/connect') headers['X-Infoblox-Demo-Codes'] = JSON.stringify(codes.all());
   if (code) headers['X-Infoblox-Demo-Code'] = code;
   if (adminCode.get()) headers['X-Infoblox-Demo-Admin-Code'] = adminCode.get();
   const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' });
@@ -379,7 +379,7 @@ function renderMapping(x) {
     + (m?.checked_at ? `<p class="small muted" style="grid-column:1/-1;margin:0">Last mapped and checked ${esc(when(m.checked_at))}. The DNS and DHCP tabs also confirm the mapping before they send.</p>` : ''));
 }
 function renderTop(x) {
-  const ws = S.mode === 'portal' ? (S.ws || 'No workspace') : (S.health?.customer || 'Workspace');
+  const ws = S.mode === 'portal' ? (S.ws || 'No workspace') : (S.health?.account?.name || S.health?.customer || 'Workspace');
   $('#wsChip').innerHTML = `${ico('building', 14)}${esc(ws)}`;
   const rec = S.workspaces.find(w => w.workspace === S.ws);
   const portal = x.s.portal || S.health?.portal;
@@ -425,7 +425,7 @@ function renderInstall() {
   $('#directCard').classList.toggle('hidden', portal);
   if (!portal) {
     const pv = S.state?.portal || S.health?.portal;
-    $('#directFacts').innerHTML = fact('SE identity', S.health?.se_identity) + fact('Customer', S.health?.customer || '—') + fact('Workspace', S.health?.workspace)
+    $('#directFacts').innerHTML = fact('SE identity', S.health?.se_identity) + fact('Infoblox account', acctText(S.health?.account) || S.health?.customer || 'Set when the API key is validated') + fact('Workspace', S.health?.workspace)
       + fact('Infoblox portal', pv?.error ? `Invalid: ${pv.error}` : `${portalText(pv?.url)}${pv?.pinned ? ' (fixed at install)' : ''}`);
   } else {
     const sel = $('#wsRealm');
@@ -454,9 +454,19 @@ function renderInstall() {
   if (inst) { const pre = $('#installLog'); const txt = (inst.log || []).join('\n') || 'No output yet.'; if (pre.textContent !== txt) { pre.textContent = txt; pre.scrollTop = pre.scrollHeight; } }
   gate($('#installBtn'), !!(inst && !inst.done), 'Installer already running');
   if (portal) {
-    setHTML($('#wsList'), S.workspaces.length ? S.workspaces.map(w => `<div class="ws ${w.workspace === S.ws ? 'on' : ''}"><div class="si ${w.status === 'running' ? 'ok' : ''}">${w.status === 'running' ? ico('check', 14) : ico('box', 14)}</div><div class="spacer"><b>${esc(w.workspace)}</b><span>${esc(w.customer || '—')} · ${esc(w.realm ? realmByKey(w.realm)?.label || w.realm : 'realm from config')} · ${esc(w.status || 'unknown')} · port ${esc(w.port)}</span></div>${w.workspace === S.ws ? '<span class="pill ok">Selected</span>' : `<button class="btn sm" data-open="${esc(w.workspace)}" data-customer="${esc(w.customer || '')}">${w.status === 'running' ? 'Open' : 'Start & open'}</button>`}</div>`).join('')
+    const sub = $('#wsListSub'); if (sub) sub.textContent = S.health?.auth === 'verified-access' ? `Your inventory: every workspace you own${S.health?.user ? ` as ${S.health.user}` : ''}, one per POC account, with its deployment and expiry.` : 'Your inventory: workspaces this browser holds an access code for, one per POC account, with its deployment and expiry. Open others with their code below.';
+    setHTML($('#wsList'), S.workspaces.length ? S.workspaces.map(wsRow).join('')
       : '<div class="empty"><b>No workspaces in this browser yet</b>Create one above, or open an existing one with its access code below.</div>');
   }
+}
+function acctText(a) { return a ? (a.name || '') + (a.name && a.id ? ` (${a.id})` : (a.id || '')) : ''; }
+// One inventory row: the Infoblox account (from the API key), then the workspace, realm and its deployment's phase and expiry.
+function wsRow(w) {
+  const d = (w.deployments || [])[0], more = (w.deployments || []).length - 1;
+  const exp = !d ? '' : d.expiry === 'expired' ? '<span class="pill bad">Expired</span>' : d.expiry === 'due-soon' ? `<span class="pill warn">Expires in ${esc(Math.max(0, Math.round(d.hours_left)))} h</span>` : d.expires_at ? `<span class="faint">expires ${esc(d.expires_at.slice(0, 10))}</span>` : '';
+  const dep = d ? `${esc(d.deployment_id)} · ${esc(d.phase === 'ready' ? 'DEMO READY' : d.phase || 'unknown')}${d.service_location ? ' · ' + esc(d.service_location) : ''}${more > 0 ? ` · +${more} more` : ''} ${exp}` : 'No deployment yet';
+  const title = w.account_label || w.customer || 'Account not known yet: validate the API key';
+  return `<div class="ws ${w.workspace === S.ws ? 'on' : ''}"><div class="si ${w.status === 'running' ? 'ok' : ''}">${w.status === 'running' ? ico('check', 14) : ico('box', 14)}</div><div class="spacer"><b>${esc(title)}</b><span>${esc(w.workspace)}${w.account?.id && w.account?.name ? ' · account ' + esc(w.account.id) : ''} · ${esc(w.realm ? realmByKey(w.realm)?.label || w.realm : 'realm from config')} · ${esc(w.status || 'unknown')}</span><span>${dep}</span></div>${w.workspace === S.ws ? '<span class="pill ok">Selected</span>' : `<button class="btn sm" data-open="${esc(w.workspace)}">${w.status === 'running' ? 'Open' : 'Start & open'}</button>`}</div>`;
 }
 async function loadWorkspaces() {
   if (S.mode !== 'portal') return;
@@ -464,7 +474,7 @@ async function loadWorkspaces() {
 }
 async function startInstall(name, customer, realm) {
   name = (name || '').trim(); customer = (customer || '').trim(); realm = realm || '';
-  if (!name || !customer) { toast('Enter both the SE / workspace name and the customer / demo name.', 'warn'); return; }
+  if (!name) { toast('Enter the workspace name.', 'warn'); return; }
   const existing = S.workspaces.find(w => w.workspace === name.toLowerCase());
   if (!existing && !realm) { toast('Select the Infoblox realm (US, EU, Sydney or Stage) for the new workspace.', 'warn'); $('#wsRealm')?.focus(); return; }
   if (existing?.realm && realm && existing.realm !== realm) {
@@ -476,6 +486,26 @@ async function startInstall(name, customer, realm) {
     toast(`Installer started for <b>${esc(S.install.workspace)}</b>`);
     render(); schedule(500);
   } catch (e) { reportError(e, 'Installer: '); }
+}
+// Step 1: API key + realm only. The backend reads the key's account, picks (or creates) that account's workspace and
+// hands the key to it; a running workspace is reopened at once, otherwise the installer runs.
+async function connectAccount() {
+  const keyEl = $('#connKey'), key = (keyEl.value || '').trim(), realm = $('#wsRealm').value, name = ($('#wsName').value || '').trim().toLowerCase();
+  if (!key) { toast('Paste the Infoblox API key of the POC account.', 'warn'); keyEl.focus(); return; }
+  if (!realm) { toast('Select the Infoblox realm (US, EU, Sydney or Stage) the account lives in.', 'warn'); $('#wsRealm').focus(); return; }
+  await busy($('#installBtn'), 'Reading the account…', async () => {
+    try {
+      const r = await api('/api/workspaces/connect', { method: 'POST', body: { infoblox_api_key: key, realm, ...(name ? { workspace: name } : {}) } });
+      keyEl.value = '';
+      if (r.warning) toast(r.warning, 'warn');
+      const who = r.account ? `<b>${esc(acctText(r.account))}</b>` : `<b>${esc(r.workspace)}</b>`;
+      if (r.opened) { toast(`Connected to ${who}. Workspace <b>${esc(r.workspace)}</b> reopened with the new key.`); await loadWorkspaces(); await selectWorkspace(r.workspace, true); go('access'); return; }
+      S.install = r;
+      if (r.access_code) { codes.set(r.workspace, r.access_code); showAccessCode(r.workspace, r.access_code); delete S.install.access_code; }
+      toast(`Account ${who}: setting up workspace <b>${esc(r.workspace)}</b>`);
+      render(); schedule(500);
+    } catch (e) { reportError(e, e.status === 401 ? 'API key refused: ' : 'Connect: '); }
+  });
 }
 function showAccessCode(ws, code) {
   modal({ title: `Access code for ${ws}`, ok: 'I have saved it', icon: 'key',
@@ -499,7 +529,7 @@ async function pollInstall() {
     S.install = await api(`/api/workspaces/${encodeURIComponent(inst.workspace)}/install`);
     if (S.install.done) {
       if (S.install.error) toast(`Installer failed: ${esc(S.install.error)}`, 'bad');
-      else { toast(`Workspace <b>${esc(S.install.workspace)}</b> is installed and running`); await selectWorkspace(S.install.workspace, true); go('access'); }
+      else { toast(`Workspace <b>${esc(S.install.workspace)}</b> is installed and running${(S.install.steps || []).some(s => s.key === 'apikey' && s.status === 'ok') ? '. The API key is set: run the access checks.' : ''}`); await selectWorkspace(S.install.workspace, true); go('access'); }
       loadWorkspaces();
     }
   } catch { /* transient */ }
@@ -599,7 +629,8 @@ async function validate() {
     try {
       if (key) {
         const c = await wsApi('/credentials', { method: 'POST', body: { infoblox_api_key: key } }); $('#apiKey').value = '';
-        if (c?.warning) toast(c.warning, 'warn');   // unusual key shape (length / non-hex only, never the key)
+        if (c?.warning) toast(c.warning, 'warn');   // unusual key shape, or why the account could not be read (never the key)
+        if (c?.account) { toast(`Infoblox account: <b>${esc(acctText(c.account))}</b>. The workspace is labelled with it.`); loadWorkspaces(); }
       }
       const r = await wsApi('/readiness', { method: 'POST', body: {} });
       await refresh();
@@ -1433,9 +1464,9 @@ function schedule(ms) {
 function bindStatic() {
   document.addEventListener('click', e => {
     const g = e.target.closest('[data-goto]'); if (g) { e.preventDefault(); go(g.dataset.goto); return; }
-    const o = e.target.closest('[data-open]'); if (o) { const w = S.workspaces.find(x => x.workspace === o.dataset.open); if (w?.status === 'running') selectWorkspace(o.dataset.open); else startInstall(o.dataset.open, o.dataset.customer || w?.customer || o.dataset.open); }
+    const o = e.target.closest('[data-open]'); if (o) { const w = S.workspaces.find(x => x.workspace === o.dataset.open); if (w?.status === 'running') selectWorkspace(o.dataset.open); else startInstall(o.dataset.open, w?.customer || '', w?.realm || ''); }
   });
-  $('#installBtn').onclick = () => startInstall($('#wsName').value, $('#wsCustomer').value, $('#wsRealm').value);
+  $('#installBtn').onclick = connectAccount;
   $('#wsName').addEventListener('input', () => renderInstall(derive()));
   $('#wsRefresh').onclick = async () => { await loadWorkspaces(); render(); };
   $('#openBtn').onclick = () => openWithCode($('#openName').value, $('#openCode').value);

@@ -43,6 +43,11 @@ def _portal_view(cfg=None):
     view["pinned"]=pinned
     return view
 
+def _account():
+    """Infoblox account recorded when the API key was validated (name and ID only)."""
+    import demo_account
+    return demo_account.load(WORKSPACE)
+
 def _states():
     d=WORKSPACE/"deployment"/"deployment-state"
     states=[]
@@ -793,7 +798,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         path=urlparse(self.path).path
         if self._refused("GET"): return
-        if path=="/api/health": return self._json({"ok":True,"runtime_id":RUNTIME_ID,"bind":"localhost","mode":"workspace","product":"Infoblox NIOS-XaaS Demo","se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"workspace":str(WORKSPACE),"portal":_portal_view(),"realms":REALM_CHOICES})
+        if path=="/api/health": return self._json({"ok":True,"runtime_id":RUNTIME_ID,"bind":"localhost","mode":"workspace","product":"Infoblox NIOS-XaaS Demo","se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"account":_account(),"workspace":str(WORKSPACE),"portal":_portal_view(),"realms":REALM_CHOICES})
         if path=="/api/config": return self._json(get_config_view())
         if path=="/api/insights":
             # Tenant inventory and run results: shown only once an API key is configured for this session.
@@ -802,7 +807,7 @@ class H(BaseHTTPRequestHandler):
         if path=="/api/state":
             local=_active_state(); authed=bool(_session_api_key or os.environ.get("INFOBLOX_API_KEY"))
             sv=_status_view(local,authed); rec=sv["reconciliation"]; visible=sv["visible"]
-            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"shared_identity":identity()=="ssm-user","deployment":visible,"ready_verified":sv["ready_verified"],"expiry":_expiry_view(local),"status_source":sv["status_source"],"verified_at":sv["verified_at"],"live":sv["live"],"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"portal":_portal_view(),"cleanup_enabled":CLEANUP_ENABLED,"pending_plan":_pending_plan() if authed else None,"cleanup_pending":_cleanup_pending_state() if authed else None,"data":_data_inventory() if visible else None,"mapping":_mapping_view(visible)})
+            return self._json({"se_identity":identity(),"customer":os.environ.get("INFOBLOX_DEMO_CUSTOMER",""),"account":_account(),"shared_identity":identity()=="ssm-user","deployment":visible,"ready_verified":sv["ready_verified"],"expiry":_expiry_view(local),"status_source":sv["status_source"],"verified_at":sv["verified_at"],"live":sv["live"],"local_record_detected":bool(local),"local_record_phase":(local or {}).get("phase") if authed else None,"reconciliation":rec,"job":_job_dict(_current),"readiness":_readiness,"credentials":{"infoblox_api_key_configured":authed},"config_exists":(WORKSPACE/"config.yaml").exists(),"portal":_portal_view(),"cleanup_enabled":CLEANUP_ENABLED,"pending_plan":_pending_plan() if authed else None,"cleanup_pending":_cleanup_pending_state() if authed else None,"data":_data_inventory() if visible else None,"mapping":_mapping_view(visible)})
         if path in ("/","/index.html"): path="/index.html"
         f=(STATIC/path.lstrip("/")).resolve()
         if STATIC.resolve() not in f.parents or not f.is_file(): self.send_error(404); return
@@ -821,8 +826,18 @@ class H(BaseHTTPRequestHandler):
                 from demo_apikey import ApiKeyError, clean_api_key, key_hint
                 try: key=clean_api_key(key)
                 except ApiKeyError as e: return self._json({"error":str(e)},400)
+                # The account behind the key labels the workspace (no customer name to type). A 401 means the key is
+                # wrong and is refused; any other lookup failure keeps the key and only explains why there is no label.
+                import demo_account
+                warn=[key_hint(key)] if key_hint(key) else []; acct=None
+                try:
+                    acct=demo_account.save(WORKSPACE,demo_account.fetch(_portal_view().get("url"),key))
+                except demo_account.AccountError as e:
+                    if e.kind=="unauthorized": return self._json({"error":" ".join([str(e)]+warn)},401)
+                    warn.append(str(e))
+                except OSError as e: warn.append(f"Account details were read but could not be saved ({e.strerror})")
                 _session_api_key=key
-                return self._json({"configured":True,"persisted":False,"warning":key_hint(key) or None})
+                return self._json({"configured":True,"persisted":False,"account":acct,"warning":" ".join(warn) or None})
             if path=="/api/readiness": return self._json(run_readiness())
             if path=="/api/config":
                 try: return self._json(save_config((self._body() or {}).get("values")))

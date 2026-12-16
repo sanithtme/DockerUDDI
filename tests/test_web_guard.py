@@ -88,8 +88,10 @@ class DemoCenterServer(unittest.TestCase):
         self.assertEqual(code, 403)
 
     def test_demo_center_requests_pass(self):
-        code, body = call(self.base + "/api/credentials", "POST", {"infoblox_api_key": "test-key-not-real"},
-                          {"Content-Type": "application/json", "X-Infoblox-Demo": "1"})
+        import demo_account   # no network: the account lookup is faked
+        with mock.patch.object(demo_account, "fetch", lambda url, key: {"name": "Test account", "id": "1"}):
+            code, body = call(self.base + "/api/credentials", "POST", {"infoblox_api_key": "test-key-not-real"},
+                              {"Content-Type": "application/json", "X-Infoblox-Demo": "1"})
         self.assertEqual((code, body.get("configured")), (200, True))
         self.app._session_api_key = None
 

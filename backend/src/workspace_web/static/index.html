@@ -35,21 +35,23 @@
     <section class="panel" id="p-install">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 1 · Demo installer</div>
-          <h1>Install the demo workspace</h1>
-          <p class="lead">Runs the demo installer (<code>install-demo.sh</code>) from the browser. It creates an isolated Docker runtime and persistent workspace for this SE and customer.</p>
+          <div class="eyebrow">Step 1 · API key and realm</div>
+          <h1>Connect your account</h1>
+          <p class="lead">Enter the POC account's API key and its portal. The Demo Center reads the account, then creates (or reopens) its isolated workspace and hands the key over. No customer name to type.</p>
         </div>
       </div>
 
       <div class="split">
         <div class="stack">
           <div class="card" id="installFormCard">
-            <div class="card-head"><div><h3>New or existing workspace</h3><div class="sub">The same name reopens the same isolated runtime.</div></div></div>
+            <div class="card-head"><div><h3>Connect your Infoblox account</h3><div class="sub">Only the API key and the portal. The account behind the key names and labels the workspace: one workspace per POC account.</div></div></div>
             <div class="stack" style="gap:14px">
-              <label class="field"><span>SE / workspace name</span><input type="text" id="wsName" placeholder="e.g. sanith" autocomplete="off" maxlength="48"><small class="help">Lowercase letters, digits, dot, dash or underscore. It labels ownership; it does not authenticate anyone.</small></label>
-              <label class="field"><span>Customer / demo name</span><input type="text" id="wsCustomer" placeholder="e.g. ACME Bank" autocomplete="off" maxlength="80"></label>
+              <label class="field"><span>Infoblox API key</span><input type="password" id="connKey" placeholder="Paste the API key for the POC account" autocomplete="off" spellcheck="false"><small class="help">Kept in memory only, in this workspace. It is never written to disk, logs or the browser.</small></label>
               <label class="field"><span>Infoblox realm</span><select id="wsRealm"><option value="">Select the portal your tenant lives in…</option></select><small class="help" id="wsRealmHelp">Fixed for the life of the workspace. Every API call (provisioning and traffic) goes to this portal only. An existing workspace keeps its realm; create a new workspace for a different one.</small></label>
-              <button class="btn primary lg" id="installBtn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Run demo installer</button>
+              <details class="adv"><summary>Workspace name (optional)</summary>
+                <label class="field" style="margin-top:10px"><span>Workspace name</span><input type="text" id="wsName" placeholder="Default: the account name, e.g. acme-bank-4f2a9c" autocomplete="off" maxlength="48"><small class="help">Lowercase letters, digits, dot, dash or underscore. Use it for a second workspace on the same account, or when the account cannot be read.</small></label>
+              </details>
+              <button class="btn primary lg" id="installBtn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Connect and set up the workspace</button>
             </div>
           </div>
           <div class="card" id="directCard">
@@ -57,7 +59,7 @@
             <div class="facts" id="directFacts"></div>
           </div>
           <div class="card" id="wsListCard">
-            <div class="card-head"><div><h3>Your workspaces</h3><div class="sub">Workspaces this browser holds an access code for. Other SEs' workspaces are not listed.</div></div><button class="btn sm ghost" id="wsRefresh">Refresh</button></div>
+            <div class="card-head"><div><h3>Your workspaces</h3><div class="sub" id="wsListSub">Your inventory: one row per POC account, with its deployment and expiry. Other SEs' workspaces are not listed.</div></div><button class="btn sm ghost" id="wsRefresh">Refresh</button></div>
             <div class="ws-list" id="wsList"></div>
             <div class="form-grid" style="margin-top:12px">
               <label class="field"><span>Workspace name</span><input type="text" id="openName" autocomplete="off" spellcheck="false"></label>

@@ -346,7 +346,7 @@ def save_registry(r):
         clash=[k for k,v in data.items() if k!=r['workspace'] and v.get('port')==r.get('port')]
         if clash: raise RuntimeError(f"Port {r.get('port')} is already allocated to workspace {clash[0]}; refusing to record {r['workspace']}")
         old=data.get(r['workspace']) or {}
-        keep={k:old[k] for k in SECRET_FIELDS+('code_issued_at',)+OWNER_FIELDS if k in old and k not in r}   # never drop secrets or the owner
+        keep={k:old[k] for k in SECRET_FIELDS+('code_issued_at','account')+OWNER_FIELDS if k in old and k not in r}   # never drop secrets, the owner or the account
         data[r['workspace']]={**{k:v for k,v in r.items() if k not in ('health','status')},**keep}
         _write_registry(data)
 
@@ -422,8 +422,51 @@ def start(name):
     subprocess.run(['docker','start',r['container']],check=True,stdout=subprocess.DEVNULL); wait_health(r); return r
 
 
+def set_account(name, acct):
+    """Record the Infoblox account (name and ID only) a workspace's API key belongs to; it labels the workspace."""
+    import demo_account
+    name=sanitize(name)
+    if not isinstance(acct,dict): return
+    keep={'name':demo_account._clean(acct.get('name')),'id':demo_account._clean(acct.get('id'),64),
+          'checked_at':demo_account._clean(acct.get('checked_at'),32)}
+    if not (keep['name'] or keep['id']): return
+    with _registry_lock():
+        data=_registry_data(); rec=data.get(name)
+        if rec is None: return
+        rec['account']=keep; data[name]=rec; _write_registry(data)
+
+
+INVENTORY_FIELDS=('deployment_id','phase','portal_url','service_location','created_at')
+
+
+def inventory(r, now=None):
+    """What an SE needs to pick a workspace: the Infoblox account and the deployments recorded in it (phase and
+    expiry, read from the workspace's checkpoints). Never returns secrets, PSKs or cloud resource details."""
+    import demo_account, demo_expiry
+    now=now or time.time(); p=Path(r.get('path') or BASE/r['workspace'])
+    acct=demo_account.load(p) or (r.get('account') if isinstance(r.get('account'),dict) else None)
+    deps=[]
+    sd=p/'deployment'/'deployment-state'
+    try: files=sorted(sd.glob('*.json'),key=lambda f:f.stat().st_mtime,reverse=True)
+    except OSError: files=[]
+    for f in files:
+        try: st=json.loads(f.read_text(encoding='utf-8'))
+        except (OSError,ValueError): deps.append({'deployment_id':f.stem,'phase':'unreadable'}); continue
+        if not isinstance(st,dict) or st.get('phase') in ('cleaned','aws-cleaned'): continue
+        status,exp=demo_expiry.classify(st,now)
+        d={k:st.get(k) for k in INVENTORY_FIELDS if st.get(k) is not None}
+        d.setdefault('deployment_id',f.stem)
+        d.update(expiry=status,expires_at=demo_expiry._iso(exp) if exp else None,
+                 hours_left=round((exp-now)/3600,1) if exp else None)
+        deps.append(d)
+    return {'account':acct,'account_label':demo_account.label(acct) or r.get('customer') or '','deployments':deps}
+
+
 def list_records():
     data=_registry_data(); out=[]
     for name,r in sorted(data.items()):
-        x=public(r); x['status']=container_status(r); x['access_code']=bool(r.get('code_hash')); out.append(x)
+        x=public(r); x['status']=container_status(r); x['access_code']=bool(r.get('code_hash'))
+        try: x.update(inventory(r))
+        except Exception: x.update(account=None,account_label=r.get('customer') or '',deployments=[])
+        out.append(x)
     return out

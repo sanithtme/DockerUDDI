@@ -25,6 +25,10 @@ INSTALL_STEPS=[
     ('setup','Demo workspace initialized','demo setup (creates config.yaml for the selected Infoblox realm)'),
 ]
 _installs={}
+# API keys given with "connect" for a workspace whose container is still being installed: held in memory only, handed to
+# the container (POST /api/credentials) after `demo setup`, and dropped when the install ends either way.
+_pending_keys={}
+APIKEY_STEP=('apikey','API key handed to the workspace','POST /api/credentials (kept in memory, never written to disk)')
 _install_lock=threading.Lock()
 # Published through AWS Verified Access (demo_sso.settings()); None = localhost/SSM mode with access codes only.
 AUTH=None
@@ -129,17 +133,27 @@ def _run_install(job):
         step('health',lambda: f"Healthy · identity {dw.wait_health(r).get('se_identity','?')}")
         where=f"{LABELS[r['realm']]} portal {REALMS[r['realm']]}" if r.get('realm') else 'portal from existing config.yaml'
         step('setup',lambda: (sh(['docker','exec',r['container'],'demo','setup']) and f'Workspace and config.yaml ready · {where}'))
+        if 'apikey' in steps:
+            def hand_over():
+                key=_pending_keys.pop(name,None)
+                if not key: raise RuntimeError('The API key is no longer held; enter it again in step 2')
+                code,data=_proxy(name,'POST','/api/credentials',{'infoblox_api_key':key}); del key
+                if code>=400: raise RuntimeError(data.get('error') or f'HTTP {code}')
+                dw.set_account(name,data.get('account'))
+                return 'Accepted' + (f" · account {data['account'].get('name') or data['account'].get('id')}" if data.get('account') else '') + (f" · {data['warning']}" if data.get('warning') else '')
+            step('apikey',hand_over)
         r['status']='running'; job['record']=r
     except Exception as e:
         job.setdefault('error',str(e))
     finally:
+        _pending_keys.pop(name,None)   # never outlives the install
         job['done']=True; job['finished']=time.time()
 
 class AccessDenied(Exception):
     pass
 
 
-def start_install(name, customer, realm=None, code=None, who=None):
+def start_install(name, customer, realm=None, code=None, who=None, api_key=None):
     """Start (or rejoin) an install. A new workspace gets an access code, returned once as job['access_code_once'].
     An existing workspace needs its access code; one created before access codes needs an administrator-issued code."""
     name=sanitize(name); customer=customer.strip()
@@ -150,21 +164,70 @@ def start_install(name, customer, realm=None, code=None, who=None):
         if not dw.has_code(name):
             raise AccessDenied(f'Workspace {name} was created before access codes. Ask the controller administrator to run: demo-workspace issue-code {name}')
         raise AccessDenied(f'Workspace {name} already exists. Enter its access code to open or update it, or choose another name.')
-    if not customer: raise ValueError('Customer / demo name is required')
-    if len(customer)>80: raise ValueError('Customer / demo name is too long')
+    # Optional label: the workspace is labelled with the Infoblox account once the API key is validated.
+    if len(customer)>80: raise ValueError('Label is too long (80 characters at most)')
     realm=dw.resolve_realm(name,realm or None,dw.registered(name))   # validated before anything is started
     with _install_lock:
         cur=_installs.get(name)
         if cur and not cur.get('done'): return cur
         job={'workspace':name,'customer':customer,'realm':realm,'started':time.time(),'done':False,'error':None,'record':None,'log':[],
-             'steps':[{'key':k,'label':l,'command':c,'status':'pending','detail':'','elapsed':None} for k,l,c in INSTALL_STEPS]}
+             'steps':[{'key':k,'label':l,'command':c,'status':'pending','detail':'','elapsed':None} for k,l,c in INSTALL_STEPS+([APIKEY_STEP] if api_key else [])]}
         _installs[name]=job
+        if api_key: _pending_keys[name]=api_key
         if not existing:
             r=dw.record(name,customer,realm); dw.ensure_dirs(r); dw.claim_port(r)   # claim the name before anything slow
             job['access_code_once']=dw.issue_code(name)
             if who: dw.set_owner(name,who['sub'],who.get('email',''))
         t=threading.Thread(target=_run_install,args=(job,),daemon=True); job['thread']=t; t.start()
         return job
+
+class Unauthorized(Exception):
+    pass
+
+
+def workspace_name_for(acct):
+    """Default workspace name for an Infoblox account: its name, then the last characters of its ID
+    (e.g. "acme-bank-4f2a9c"), so one workspace per POC account."""
+    base=re.sub(r'[^a-z0-9]+','-',(acct.get('name') or '').lower()).strip('-')[:32].strip('-')
+    ident=re.sub(r'[^a-z0-9]','',str(acct.get('id') or '').lower())[-6:]
+    return sanitize('-'.join(x for x in (base or 'account',ident) if x))
+
+
+def connect(api_key, realm, name=None, code=None, who=None, fetch=None, codes=None):
+    """Step 1 of the Demo Center: the SE gives only the API key and the realm. The key's Infoblox account names and
+    labels the workspace. A workspace already running gets the key and is reopened; otherwise it is installed (or
+    restarted) and the key is handed over after setup. Returns (http_status, body)."""
+    import demo_account
+    from demo_apikey import ApiKeyError, clean_api_key
+    try: key=clean_api_key(str(api_key or ''))
+    except ApiKeyError as e: raise ValueError(str(e))
+    if not key: raise ValueError('Infoblox API key is required')
+    if not realm: raise ValueError('Select the Infoblox realm (US, EU, Sydney or Stage) your tenant lives in')
+    realm=dw.check_realm(realm)
+    acct=None
+    try: acct=(fetch or demo_account.fetch)(REALMS[realm],key)
+    except demo_account.AccountError as e:
+        if e.kind=='unauthorized': raise Unauthorized(f'{e}. Check that the key belongs to the {LABELS[realm]} portal.')
+        if not name: raise ValueError(f'{e}. Enter a workspace name under "Workspace name (optional)" to continue without the account label.')
+    name=sanitize(name) if name else workspace_name_for(acct)
+    code=code or (codes or {}).get(name)   # the browser sends every code it holds: it cannot know the derived name
+    existing=dw.registered(name)
+    if existing and not may_open(name,who,code):
+        if who and existing.get('owner_sub'):
+            raise AccessDenied(f'Workspace {name} for this account belongs to another user. Enter a different workspace name.')
+        raise AccessDenied(f'Workspace {name} for this account already exists. Open it with its access code (below), '
+                           'or enter a different workspace name.')
+    if existing and existing.get('realm') and existing['realm']!=realm:
+        raise ValueError(f"Workspace {name} is set up for the {LABELS.get(existing['realm'],existing['realm'])} portal, not {LABELS[realm]}.")
+    if existing and container_status(existing)=='running' and not (_installs.get(name) and not _installs[name].get('done')):
+        st,data=_proxy(name,'POST','/api/credentials',{'infoblox_api_key':key})
+        if st>=400: return st,data
+        dw.set_account(name,data.get('account') or acct)
+        return 200,{'workspace':name,'opened':True,'account':data.get('account') or acct,'warning':data.get('warning')}
+    label='' if existing else demo_account.label(acct)
+    job=start_install(name,label,realm,code,who,api_key=key)
+    if acct: dw.set_account(name,acct)
+    return 202,{**(_install_view(job,reveal_code=True) or {}),'account':acct}
 
 # --------------------------------------------------------------------------- per-workspace proxy
 PROXY_GET={'/state','/config','/health','/insights'}
@@ -232,6 +295,15 @@ class H(BaseHTTPRequestHandler):
         if self._refused('POST'): return
         try: body=self._body()
         except Exception as e: return self._json({'error':f'Invalid JSON: {e}'},400)
+        if p=='/api/workspaces/connect':
+            try:
+                st,out=connect(body.get('infoblox_api_key'),body.get('realm'),body.get('workspace') or None,
+                               self.headers.get(web_guard.CODE_HEADER),self.who,codes=_codes(self.headers))
+                return self._json(out,st)
+            except Unauthorized as e: return self._json({'error':str(e)},401)
+            except AccessDenied as e: return self._json({'error':str(e)},403)
+            except ValueError as e: return self._json({'error':str(e)},400)
+            except Exception as e: return self._json({'error':f'Could not connect: {type(e).__name__}: {e}'},503)
         if p=='/api/workspaces/install':
             try: return self._json(_install_view(start_install(body.get('workspace',''),str(body.get('customer','')),body.get('realm'),
                                                                self.headers.get(web_guard.CODE_HEADER),self.who),reveal_code=True),202)
@@ -241,7 +313,6 @@ class H(BaseHTTPRequestHandler):
             # Legacy one-shot flow kept for scripted callers.
             try:
                 name=sanitize(body.get('workspace','')); customer=str(body.get('customer','')).strip(); key=str(body.get('infoblox_api_key','')).strip()
-                if not customer: return self._json({'error':'Customer / demo name is required'},400)
                 if not key: return self._json({'error':'Infoblox API key is required'},400)
                 if dw.registered(name) and not may_open(name,self.who,self.headers.get(web_guard.CODE_HEADER)):
                     return self._json({'error':f'Access code required for workspace {name}'},403)
@@ -250,6 +321,7 @@ class H(BaseHTTPRequestHandler):
                 except ValueError as e: return self._json({'error':str(e)},400)
                 code,data=_proxy(name,'POST','/api/credentials',{'infoblox_api_key':key})
                 if code>=400: return self._json(data,code)
+                dw.set_account(name,data.get('account'))
                 code,ready=_proxy(name,'POST','/api/readiness',{},timeout=120)
                 if code>=400: return self._json(ready,code)
                 _,state=_proxy(name,'GET','/api/state')
@@ -267,7 +339,9 @@ class H(BaseHTTPRequestHandler):
             if tail not in PROXY_POST and not RUN_RE.match(tail): return self._json({'error':'Unsupported workspace action'},404)
             try:
                 long_call=tail in ('/readiness','/run/deploy')
-                code,data=_proxy(name,'POST','/api'+tail,body,timeout=120 if long_call else 30,admin=self.admin); return self._json(data,code)
+                code,data=_proxy(name,'POST','/api'+tail,body,timeout=120 if long_call else 30,admin=self.admin)
+                if tail=='/credentials' and code<400 and isinstance(data,dict): dw.set_account(name,data.get('account'))
+                return self._json(data,code)
             except Exception as e: return self._json({'error':str(e)},503)
         return self._json({'error':'Not found'},404)
     def log_message(self,*_): pass

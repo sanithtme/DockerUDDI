@@ -523,21 +523,23 @@ body:has(.console.open) main{padding-bottom:calc(min(46vh,440px) + 40px)}
     <section class="panel" id="p-install">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">Step 1 · Demo installer</div>
-          <h1>Install the demo workspace</h1>
-          <p class="lead">Runs the demo installer (<code>install-demo.sh</code>) from the browser. It creates an isolated Docker runtime and persistent workspace for this SE and customer.</p>
+          <div class="eyebrow">Step 1 · API key and realm</div>
+          <h1>Connect your account</h1>
+          <p class="lead">Enter the POC account's API key and its portal. The Demo Center reads the account, then creates (or reopens) its isolated workspace and hands the key over. No customer name to type.</p>
         </div>
       </div>
 
       <div class="split">
         <div class="stack">
           <div class="card" id="installFormCard">
-            <div class="card-head"><div><h3>New or existing workspace</h3><div class="sub">The same name reopens the same isolated runtime.</div></div></div>
+            <div class="card-head"><div><h3>Connect your Infoblox account</h3><div class="sub">Only the API key and the portal. The account behind the key names and labels the workspace: one workspace per POC account.</div></div></div>
             <div class="stack" style="gap:14px">
-              <label class="field"><span>SE / workspace name</span><input type="text" id="wsName" placeholder="e.g. sanith" autocomplete="off" maxlength="48"><small class="help">Lowercase letters, digits, dot, dash or underscore. It labels ownership; it does not authenticate anyone.</small></label>
-              <label class="field"><span>Customer / demo name</span><input type="text" id="wsCustomer" placeholder="e.g. ACME Bank" autocomplete="off" maxlength="80"></label>
+              <label class="field"><span>Infoblox API key</span><input type="password" id="connKey" placeholder="Paste the API key for the POC account" autocomplete="off" spellcheck="false"><small class="help">Kept in memory only, in this workspace. It is never written to disk, logs or the browser.</small></label>
               <label class="field"><span>Infoblox realm</span><select id="wsRealm"><option value="">Select the portal your tenant lives in…</option></select><small class="help" id="wsRealmHelp">Fixed for the life of the workspace. Every API call (provisioning and traffic) goes to this portal only. An existing workspace keeps its realm; create a new workspace for a different one.</small></label>
-              <button class="btn primary lg" id="installBtn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Run demo installer</button>
+              <details class="adv"><summary>Workspace name (optional)</summary>
+                <label class="field" style="margin-top:10px"><span>Workspace name</span><input type="text" id="wsName" placeholder="Default: the account name, e.g. acme-bank-4f2a9c" autocomplete="off" maxlength="48"><small class="help">Lowercase letters, digits, dot, dash or underscore. Use it for a second workspace on the same account, or when the account cannot be read.</small></label>
+              </details>
+              <button class="btn primary lg" id="installBtn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Connect and set up the workspace</button>
             </div>
           </div>
           <div class="card" id="directCard">
@@ -545,7 +547,7 @@ body:has(.console.open) main{padding-bottom:calc(min(46vh,440px) + 40px)}
             <div class="facts" id="directFacts"></div>
           </div>
           <div class="card" id="wsListCard">
-            <div class="card-head"><div><h3>Your workspaces</h3><div class="sub">Workspaces this browser holds an access code for. Other SEs' workspaces are not listed.</div></div><button class="btn sm ghost" id="wsRefresh">Refresh</button></div>
+            <div class="card-head"><div><h3>Your workspaces</h3><div class="sub" id="wsListSub">Your inventory: one row per POC account, with its deployment and expiry. Other SEs' workspaces are not listed.</div></div><button class="btn sm ghost" id="wsRefresh">Refresh</button></div>
             <div class="ws-list" id="wsList"></div>
             <div class="form-grid" style="margin-top:12px">
               <label class="field"><span>Workspace name</span><input type="text" id="openName" autocomplete="off" spellcheck="false"></label>
@@ -958,6 +960,7 @@ body:has(.console.open) main{padding-bottom:calc(min(46vh,440px) + 40px)}
       records: [{ name: 'host1.' + SHORT + '.demo.internal', type: 'A', value: '10.99.0.10' }, { name: 'host2.' + SHORT + '.demo.internal', type: 'A', value: '10.99.0.11' }] },
     dhcp: { status: 'ok', ip_space: DEP, server: '10.20.7.3', relay: '10.10.1.123', served_by: 'dhcp/host/4569789', created: true,
       subnets: ['10.10.1.0/24'], ranges: ['10.10.1.200-10.10.1.220'], detail: '1/1 subnet(s) present with their range and assigned to dhcp/host/4569789' } });
+  const ACCOUNT = { name: 'ACME Bank', id: 'acct-4F2A9C' };   // sample account for the API key (not real)
   const M = { portal: SC === 'portal', ws: null, workspaces: [], install: null, authed: true, readiness: null, dep: null, plan: null, cleanup: null,
     data: null, job: null, deploySim: null, configExists: true };
   if (SC === 'portal') { M.authed = false; M.configExists = false; }
@@ -1163,7 +1166,13 @@ body:has(.console.open) main{padding-bottom:calc(min(46vh,440px) + 40px)}
       return { key, label, command, status, detail: status === 'ok' ? detail : '', elapsed: status === 'ok' ? per : null };
     });
     const done = steps.every(s => s.status === 'ok');
-    if (done && !I.done) { I.done = true; M.workspaces = [{ workspace: I.workspace, customer: I.customer, realm: I.realm, status: 'running', port: 18412 }]; M.configExists = true; }
+    if (done && !I.done) {
+      I.done = true; M.configExists = true;
+      // Inventory: this POC account plus a second, older one this browser also holds a code for.
+      M.workspaces = [{ workspace: I.workspace, customer: I.customer, realm: I.realm, status: 'running', port: 18412, account: ACCOUNT, account_label: ACCOUNT.name, deployments: [] },
+        { workspace: 'globex-7d01e2', realm: 'us', status: 'running', port: 18413, account: { name: 'Globex Corp', id: 'acct-7D01E2' }, account_label: 'Globex Corp',
+          deployments: [{ deployment_id: 'demo-20261208-101500-91ab3c', phase: 'ready', service_location: 'AWS US East (N. Virginia)', expiry: 'due-soon', expires_at: new Date(Date.now() + 20 * 3600e3).toISOString().replace(/\.\d+Z$/, 'Z'), hours_left: 20 }] }];
+    }
     return { workspace: I.workspace, customer: I.customer, started: I.started, done, error: null, record: done ? M.workspaces[0] : null,
       log: steps.filter(s => s.status !== 'pending').map(s => '$ ' + s.command), steps };
   }
@@ -1181,6 +1190,14 @@ body:has(.console.open) main{padding-bottom:calc(min(46vh,440px) + 40px)}
     if (M.portal) {
       if (path === '/api/workspaces') return { workspaces: M.workspaces };
       if (path === '/api/workspaces/install') return { ...portalInstall(body), access_code: 'preview-sample-code-not-real' };
+      if (path === '/api/workspaces/connect') {   // step 1: API key + realm; the sample account names the workspace
+        if (!body.realm) throw Object.assign(new Error('Select the Infoblox realm'), { status: 400 });
+        const ws = body.workspace || 'acme-bank-4f2a9c';
+        portalInstall({ workspace: ws, customer: ACCOUNT.name, realm: body.realm });
+        M.install.steps.push(['apikey', 'API key handed to the workspace', 'POST /api/credentials (kept in memory, never written to disk)', 'Accepted · account ' + ACCOUNT.name]);
+        M.authed = true;
+        return { ...installView(), account: ACCOUNT, access_code: 'preview-sample-code-not-real' };
+      }
       const m = path.match(/^\/api\/workspaces\/([^/]+)(\/.*)$/);
       if (m) { if (m[2] === '/install') return installView(); path = '/api' + m[2]; }
     }
@@ -1190,7 +1207,7 @@ body:has(.console.open) main{padding-bottom:calc(min(46vh,440px) + 40px)}
       if (method === 'POST') { Object.assign(values, body.values || {}); M.configExists = true; }
       return configView();
     }
-    if (path === '/api/credentials') { M.authed = true; return { configured: true, persisted: false }; }
+    if (path === '/api/credentials') { M.authed = true; return { configured: true, persisted: false, account: ACCOUNT }; }
     if (path === '/api/readiness') { await new Promise(r => setTimeout(r, 1400)); M.readiness = readiness(); return M.readiness; }
     if (path === '/api/job/stop') { if (M.job && M.job.running) { M.job.running = false; M.job.returncode = 130; M.job.ended = now(); M.job.lines.push('Deployment interrupted. Checkpointed resources were not deleted.'); } return { stopped: true }; }
     const r = path.match(/^\/api\/run\/([a-z]+)$/);
@@ -1313,7 +1330,7 @@ const hydrateIcons = (root = document) => $$('[data-ico]', root).forEach(el => {
 
 /* ------------------------------------------------------------------ static data */
 const STEPS = [
-  { id: 'install', title: 'Install workspace', sub: 'Demo installer' },
+  { id: 'install', title: 'Connect account', sub: 'API key and realm' },
   { id: 'access', title: 'API key & access', sub: 'Validate API access' },
   { id: 'params', title: 'Deployment parameters', sub: 'Region · VPN · services' },
   { id: 'provision', title: 'Provision NIOS-XaaS', sub: 'Live progress' },
@@ -1453,7 +1470,7 @@ async function api(path, { method = 'GET', body, code } = {}) {
   const headers = { 'Content-Type': 'application/json', 'X-Infoblox-Demo': '1' };
   const m = path.match(/^\/api\/workspaces\/([^/]+)\//);
   if (m) headers['X-Infoblox-Demo-Code'] = codes.get(decodeURIComponent(m[1]));
-  else if (path === '/api/workspaces') headers['X-Infoblox-Demo-Codes'] = JSON.stringify(codes.all());
+  else if (path === '/api/workspaces' || path === '/api/workspaces/connect') headers['X-Infoblox-Demo-Codes'] = JSON.stringify(codes.all());
   if (code) headers['X-Infoblox-Demo-Code'] = code;
   if (adminCode.get()) headers['X-Infoblox-Demo-Admin-Code'] = adminCode.get();
   const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' });
@@ -1636,7 +1653,7 @@ function renderMapping(x) {
     + (m?.checked_at ? `<p class="small muted" style="grid-column:1/-1;margin:0">Last mapped and checked ${esc(when(m.checked_at))}. The DNS and DHCP tabs also confirm the mapping before they send.</p>` : ''));
 }
 function renderTop(x) {
-  const ws = S.mode === 'portal' ? (S.ws || 'No workspace') : (S.health?.customer || 'Workspace');
+  const ws = S.mode === 'portal' ? (S.ws || 'No workspace') : (S.health?.account?.name || S.health?.customer || 'Workspace');
   $('#wsChip').innerHTML = `${ico('building', 14)}${esc(ws)}`;
   const rec = S.workspaces.find(w => w.workspace === S.ws);
   const portal = x.s.portal || S.health?.portal;
@@ -1682,7 +1699,7 @@ function renderInstall() {
   $('#directCard').classList.toggle('hidden', portal);
   if (!portal) {
     const pv = S.state?.portal || S.health?.portal;
-    $('#directFacts').innerHTML = fact('SE identity', S.health?.se_identity) + fact('Customer', S.health?.customer || '—') + fact('Workspace', S.health?.workspace)
+    $('#directFacts').innerHTML = fact('SE identity', S.health?.se_identity) + fact('Infoblox account', acctText(S.health?.account) || S.health?.customer || 'Set when the API key is validated') + fact('Workspace', S.health?.workspace)
       + fact('Infoblox portal', pv?.error ? `Invalid: ${pv.error}` : `${portalText(pv?.url)}${pv?.pinned ? ' (fixed at install)' : ''}`);
   } else {
     const sel = $('#wsRealm');
@@ -1711,9 +1728,19 @@ function renderInstall() {
   if (inst) { const pre = $('#installLog'); const txt = (inst.log || []).join('\n') || 'No output yet.'; if (pre.textContent !== txt) { pre.textContent = txt; pre.scrollTop = pre.scrollHeight; } }
   gate($('#installBtn'), !!(inst && !inst.done), 'Installer already running');
   if (portal) {
-    setHTML($('#wsList'), S.workspaces.length ? S.workspaces.map(w => `<div class="ws ${w.workspace === S.ws ? 'on' : ''}"><div class="si ${w.status === 'running' ? 'ok' : ''}">${w.status === 'running' ? ico('check', 14) : ico('box', 14)}</div><div class="spacer"><b>${esc(w.workspace)}</b><span>${esc(w.customer || '—')} · ${esc(w.realm ? realmByKey(w.realm)?.label || w.realm : 'realm from config')} · ${esc(w.status || 'unknown')} · port ${esc(w.port)}</span></div>${w.workspace === S.ws ? '<span class="pill ok">Selected</span>' : `<button class="btn sm" data-open="${esc(w.workspace)}" data-customer="${esc(w.customer || '')}">${w.status === 'running' ? 'Open' : 'Start & open'}</button>`}</div>`).join('')
+    const sub = $('#wsListSub'); if (sub) sub.textContent = S.health?.auth === 'verified-access' ? `Your inventory: every workspace you own${S.health?.user ? ` as ${S.health.user}` : ''}, one per POC account, with its deployment and expiry.` : 'Your inventory: workspaces this browser holds an access code for, one per POC account, with its deployment and expiry. Open others with their code below.';
+    setHTML($('#wsList'), S.workspaces.length ? S.workspaces.map(wsRow).join('')
       : '<div class="empty"><b>No workspaces in this browser yet</b>Create one above, or open an existing one with its access code below.</div>');
   }
+}
+function acctText(a) { return a ? (a.name || '') + (a.name && a.id ? ` (${a.id})` : (a.id || '')) : ''; }
+// One inventory row: the Infoblox account (from the API key), then the workspace, realm and its deployment's phase and expiry.
+function wsRow(w) {
+  const d = (w.deployments || [])[0], more = (w.deployments || []).length - 1;
+  const exp = !d ? '' : d.expiry === 'expired' ? '<span class="pill bad">Expired</span>' : d.expiry === 'due-soon' ? `<span class="pill warn">Expires in ${esc(Math.max(0, Math.round(d.hours_left)))} h</span>` : d.expires_at ? `<span class="faint">expires ${esc(d.expires_at.slice(0, 10))}</span>` : '';
+  const dep = d ? `${esc(d.deployment_id)} · ${esc(d.phase === 'ready' ? 'DEMO READY' : d.phase || 'unknown')}${d.service_location ? ' · ' + esc(d.service_location) : ''}${more > 0 ? ` · +${more} more` : ''} ${exp}` : 'No deployment yet';
+  const title = w.account_label || w.customer || 'Account not known yet: validate the API key';
+  return `<div class="ws ${w.workspace === S.ws ? 'on' : ''}"><div class="si ${w.status === 'running' ? 'ok' : ''}">${w.status === 'running' ? ico('check', 14) : ico('box', 14)}</div><div class="spacer"><b>${esc(title)}</b><span>${esc(w.workspace)}${w.account?.id && w.account?.name ? ' · account ' + esc(w.account.id) : ''} · ${esc(w.realm ? realmByKey(w.realm)?.label || w.realm : 'realm from config')} · ${esc(w.status || 'unknown')}</span><span>${dep}</span></div>${w.workspace === S.ws ? '<span class="pill ok">Selected</span>' : `<button class="btn sm" data-open="${esc(w.workspace)}">${w.status === 'running' ? 'Open' : 'Start & open'}</button>`}</div>`;
 }
 async function loadWorkspaces() {
   if (S.mode !== 'portal') return;
@@ -1721,7 +1748,7 @@ async function loadWorkspaces() {
 }
 async function startInstall(name, customer, realm) {
   name = (name || '').trim(); customer = (customer || '').trim(); realm = realm || '';
-  if (!name || !customer) { toast('Enter both the SE / workspace name and the customer / demo name.', 'warn'); return; }
+  if (!name) { toast('Enter the workspace name.', 'warn'); return; }
   const existing = S.workspaces.find(w => w.workspace === name.toLowerCase());
   if (!existing && !realm) { toast('Select the Infoblox realm (US, EU, Sydney or Stage) for the new workspace.', 'warn'); $('#wsRealm')?.focus(); return; }
   if (existing?.realm && realm && existing.realm !== realm) {
@@ -1733,6 +1760,26 @@ async function startInstall(name, customer, realm) {
     toast(`Installer started for <b>${esc(S.install.workspace)}</b>`);
     render(); schedule(500);
   } catch (e) { reportError(e, 'Installer: '); }
+}
+// Step 1: API key + realm only. The backend reads the key's account, picks (or creates) that account's workspace and
+// hands the key to it; a running workspace is reopened at once, otherwise the installer runs.
+async function connectAccount() {
+  const keyEl = $('#connKey'), key = (keyEl.value || '').trim(), realm = $('#wsRealm').value, name = ($('#wsName').value || '').trim().toLowerCase();
+  if (!key) { toast('Paste the Infoblox API key of the POC account.', 'warn'); keyEl.focus(); return; }
+  if (!realm) { toast('Select the Infoblox realm (US, EU, Sydney or Stage) the account lives in.', 'warn'); $('#wsRealm').focus(); return; }
+  await busy($('#installBtn'), 'Reading the account…', async () => {
+    try {
+      const r = await api('/api/workspaces/connect', { method: 'POST', body: { infoblox_api_key: key, realm, ...(name ? { workspace: name } : {}) } });
+      keyEl.value = '';
+      if (r.warning) toast(r.warning, 'warn');
+      const who = r.account ? `<b>${esc(acctText(r.account))}</b>` : `<b>${esc(r.workspace)}</b>`;
+      if (r.opened) { toast(`Connected to ${who}. Workspace <b>${esc(r.workspace)}</b> reopened with the new key.`); await loadWorkspaces(); await selectWorkspace(r.workspace, true); go('access'); return; }
+      S.install = r;
+      if (r.access_code) { codes.set(r.workspace, r.access_code); showAccessCode(r.workspace, r.access_code); delete S.install.access_code; }
+      toast(`Account ${who}: setting up workspace <b>${esc(r.workspace)}</b>`);
+      render(); schedule(500);
+    } catch (e) { reportError(e, e.status === 401 ? 'API key refused: ' : 'Connect: '); }
+  });
 }
 function showAccessCode(ws, code) {
   modal({ title: `Access code for ${ws}`, ok: 'I have saved it', icon: 'key',
@@ -1756,7 +1803,7 @@ async function pollInstall() {
     S.install = await api(`/api/workspaces/${encodeURIComponent(inst.workspace)}/install`);
     if (S.install.done) {
       if (S.install.error) toast(`Installer failed: ${esc(S.install.error)}`, 'bad');
-      else { toast(`Workspace <b>${esc(S.install.workspace)}</b> is installed and running`); await selectWorkspace(S.install.workspace, true); go('access'); }
+      else { toast(`Workspace <b>${esc(S.install.workspace)}</b> is installed and running${(S.install.steps || []).some(s => s.key === 'apikey' && s.status === 'ok') ? '. The API key is set: run the access checks.' : ''}`); await selectWorkspace(S.install.workspace, true); go('access'); }
       loadWorkspaces();
     }
   } catch { /* transient */ }
@@ -1856,7 +1903,8 @@ async function validate() {
     try {
       if (key) {
         const c = await wsApi('/credentials', { method: 'POST', body: { infoblox_api_key: key } }); $('#apiKey').value = '';
-        if (c?.warning) toast(c.warning, 'warn');   // unusual key shape (length / non-hex only, never the key)
+        if (c?.warning) toast(c.warning, 'warn');   // unusual key shape, or why the account could not be read (never the key)
+        if (c?.account) { toast(`Infoblox account: <b>${esc(acctText(c.account))}</b>. The workspace is labelled with it.`); loadWorkspaces(); }
       }
       const r = await wsApi('/readiness', { method: 'POST', body: {} });
       await refresh();
@@ -2690,9 +2738,9 @@ function schedule(ms) {
 function bindStatic() {
   document.addEventListener('click', e => {
     const g = e.target.closest('[data-goto]'); if (g) { e.preventDefault(); go(g.dataset.goto); return; }
-    const o = e.target.closest('[data-open]'); if (o) { const w = S.workspaces.find(x => x.workspace === o.dataset.open); if (w?.status === 'running') selectWorkspace(o.dataset.open); else startInstall(o.dataset.open, o.dataset.customer || w?.customer || o.dataset.open); }
+    const o = e.target.closest('[data-open]'); if (o) { const w = S.workspaces.find(x => x.workspace === o.dataset.open); if (w?.status === 'running') selectWorkspace(o.dataset.open); else startInstall(o.dataset.open, w?.customer || '', w?.realm || ''); }
   });
-  $('#installBtn').onclick = () => startInstall($('#wsName').value, $('#wsCustomer').value, $('#wsRealm').value);
+  $('#installBtn').onclick = connectAccount;
   $('#wsName').addEventListener('input', () => renderInstall(derive()));
   $('#wsRefresh').onclick = async () => { await loadWorkspaces(); render(); };
   $('#openBtn').onclick = () => openWithCode($('#openName').value, $('#openCode').value);

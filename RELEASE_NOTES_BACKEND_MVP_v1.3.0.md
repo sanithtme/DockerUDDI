@@ -178,6 +178,36 @@ New in 1.3.0:
 
 Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
 
+## Workspace labelled from the API key's account; per-SE workspace inventory (2026-12-16)
+
+- **No customer name to type.** When the API key is validated (`POST /api/credentials`), the workspace reads
+  `GET /api/atcfw/v1/account` on its own portal, with no redirects. It keeps only the account name and ID
+  (`demo_account.py`, `<workspace>/account.json` with mode 0600, and the registry field `account`), never the response
+  body.
+  - A 401 refuses the key.
+  - A 403, a network error or an unexpected body keeps the key, with a warning that the workspace stays unlabelled.
+  - The response shape is not confirmed against a published contract. The parser accepts the object at the top level
+    or under `result`/`results`, and the usual name and ID field names. **Validate live.**
+- **The label is optional** in the browser installer, `POST /api/workspaces/install` and `install-demo.sh`. The legacy
+  `/api/workspaces/open` no longer requires it. An existing workspace keeps its old label until its key is validated.
+- **Inventory.** `GET /api/workspaces` adds `account`, `account_label` and `deployments` to each row: the phase,
+  service location and expiry of every checkpoint that is not cleaned. No PSKs or resource IDs are included.
+  - Rows are filtered as before: the signed-in user's workspaces with Verified Access, otherwise the workspaces whose
+    access codes this browser holds.
+  - "Your workspaces" now shows one row per POC account.
+- **Step 1 is "API key and realm".** `POST /api/workspaces/connect` (Workspace Manager) takes only the key and the
+  realm.
+  - It reads the account, and the workspace name defaults to it (e.g. `acme-bank-4f2a9c`; the name field is optional).
+  - A workspace that is already running is reopened with the new key, using an access code the browser holds.
+  - Otherwise it is installed or restarted, and an extra installer step hands the key to the container after
+    `demo setup`.
+  - The key waits only in the Workspace Manager's memory (`_pending_keys`) and is dropped when the install ends,
+    whatever the result. It never appears in the job, log or registry.
+  - A 401 is reported against the selected realm. If the account cannot be read for any other reason, the SE must
+    enter a workspace name.
+- **Moving to ECS:** proposed in `docs/ECS_MIGRATION_DESIGN.md`, with ECS on EC2 recommended. EKS was considered and
+  not chosen. Nothing is implemented or created yet.
+
 ## Synthetic DHCP: strict DORA results, portal lease check, earlier IP space, API key check
 
 Validated by hand on the controller on 2026-12-14 before these changes: one synthetic client completed DORA

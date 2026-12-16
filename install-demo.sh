@@ -26,7 +26,8 @@ fi
 docker info >/dev/null 2>&1 || fail "Docker daemon is unavailable to this account. Reconnect after Docker group/service access is configured."
 
 read -r -p "SE name: " SE
-read -r -p "Customer/demo name: " CUSTOMER
+# Optional: the workspace is labelled with the Infoblox account once the API key is validated.
+read -r -p "Label (optional, Enter = Infoblox account name): " CUSTOMER
 printf '%s\n' '1. US      (https://csp.infoblox.com)' '2. EU      (https://csp.eu.infoblox.com)' \
               '3. Sydney  (https://csp.au.infoblox.com)' '4. Stage   (https://stage.csp.infoblox.com)'
 read -r -p "Portal realm [1-4]: " CHOICE
@@ -84,7 +85,7 @@ Infoblox NIOS-XaaS Demo Backend MVP
 
 Runtime ID : $RUNTIME
 SE         : $SAFE_SE
-Customer   : $CUSTOMER
+Label      : ${CUSTOMER:-(Infoblox account name, set when the API key is validated)}
 Realm      : $REALM (fixed for this runtime)
 Container  : $CONTAINER
 Workspace  : $WORKSPACE
