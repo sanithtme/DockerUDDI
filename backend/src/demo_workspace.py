@@ -4,6 +4,7 @@ from pathlib import Path
 import requests
 from demo_realm import REALMS, LABELS, ENV as REALM_ENV
 import web_guard
+import demo_ecs
 try:
     import fcntl
 except ImportError:  # pragma: no cover - the portal runs on Linux
@@ -107,7 +108,59 @@ def runtime_headers(r):
     h={web_guard.HEADER:'workspace-manager',web_guard.RUNTIME_HEADER:r['workspace']}
     tok=r.get('runtime_token') or (_registry_data().get(r['workspace']) or {}).get('runtime_token')
     if tok: h[web_guard.RUNTIME_TOKEN_HEADER]=tok
+    if demo_ecs.enabled(): h['Host']=f'127.0.0.1:{demo_ecs.PORT}'   # the task API keeps its loopback Host check; the token authenticates
     return h
+
+
+# --------------------------------------------------------------------------- runtime backend (docker | ecs)
+_ecs=None
+
+
+def ecs():
+    """The ECS runtime (INFOBLOX_DEMO_RUNTIME_BACKEND=ecs), created once; settings come from the portal environment."""
+    global _ecs
+    if _ecs is None: _ecs=demo_ecs.EcsRuntime()
+    return _ecs
+
+
+def backend():
+    return 'ecs' if demo_ecs.enabled() else 'docker'
+
+
+def task_env(r):
+    """Environment of an ECS workspace task (no secrets: the runtime token goes in a RunTask override)."""
+    env={'HOME':'/workspace','PYTHONUNBUFFERED':'1','INFOBLOX_DEMO_WORKSPACE':'/workspace',
+         'INFOBLOX_DEMO_REGISTRY_DB':'/registry/allocations.db','INFOBLOX_DEMO_OWNER':r['workspace'],
+         'INFOBLOX_DEMO_CUSTOMER':r.get('customer',''),'INFOBLOX_DEMO_RUNTIME_ID':r['workspace'],
+         'INFOBLOX_DEMO_DHCP_MAC_PREFIX':r['mac_prefix'],'INFOBLOX_DEMO_ALLOW_REMOTE_WEB':'1'}
+    if r.get('realm'): env[REALM_ENV]=r['realm']
+    return env
+
+
+def secret_env(r):
+    tok=r.get('runtime_token') or (_registry_data().get(r['workspace']) or {}).get('runtime_token')
+    return {'INFOBLOX_DEMO_RUNTIME_TOKEN':tok} if tok else {}
+
+
+def base_url(r):
+    """Where the workspace API answers: 127.0.0.1:<port> for a host-network container, the task IP for ECS."""
+    if demo_ecs.enabled(): return f"http://{ecs().address(r)}:{demo_ecs.PORT}"
+    return f"http://127.0.0.1:{r['port']}"
+
+
+def runtime_drift(r):
+    return ecs().drift(r,SHARED,task_env(r)) if demo_ecs.enabled() else container_drift(r)
+
+
+def launch(r):
+    """Start a new container or ECS task for r (nothing must be running for it)."""
+    if demo_ecs.enabled(): return ecs().run(r,SHARED,task_env(r),secret_env(r))
+    subprocess.run(docker_args(r),check=True,stdout=subprocess.DEVNULL)
+
+
+def remove(r):
+    if demo_ecs.enabled(): return ecs().stop(r,'Replaced by the Workspace Manager')
+    subprocess.run(['docker','rm','-f',r['container']],check=True,stdout=subprocess.DEVNULL)
 
 
 SECRET_FIELDS=('code_hash','code_salt','runtime_token')
@@ -323,7 +376,7 @@ def container_drift(r):
 def job_running(r):
     """True if the workspace backend reports a running job (never recreate a container mid-operation)."""
     try:
-        q=requests.get(f"http://127.0.0.1:{r['port']}/api/state",headers=runtime_headers(r),timeout=3)
+        q=requests.get(base_url(r)+"/api/state",headers=runtime_headers(r),timeout=3)
         if q.status_code==409: return True     # another runtime answers on this port: never treat it as idle
         return bool(((q.json() or {}).get('job') or {}).get('running'))
     except Exception:
@@ -362,21 +415,24 @@ def get_record(name):
 
 
 def container_status(r):
+    if demo_ecs.enabled(): return ecs().status(r)
     x=subprocess.run(['docker','inspect','-f','{{.State.Status}}',r['container']],text=True,capture_output=True)
     return (x.stdout.strip() if x.returncode==0 else 'not-created') or 'unknown'
 
 
 def wait_health(r, timeout=45):
-    url=f"http://127.0.0.1:{r['port']}/api/health"; end=time.time()+timeout; last=''
+    if demo_ecs.enabled(): ecs().wait_running(r)
+    url=base_url(r)+"/api/health"; end=time.time()+timeout; last=''
+    where=url.split('/api/')[0].removeprefix('http://')
     while time.time()<end:
         try:
             q=requests.get(url,headers=runtime_headers(r),timeout=2)
             if q.ok:
                 h=q.json(); got=h.get('runtime_id')
                 if got is not None and got!=r['workspace']:
-                    raise RuntimeError(f"Port {r['port']} is answered by runtime {got!r}, not {r['workspace']!r}; refusing to use it")
+                    raise RuntimeError(f"{where} is answered by runtime {got!r}, not {r['workspace']!r}; refusing to use it")
                 return h
-            if q.status_code==409: raise RuntimeError(f"Port {r['port']} is answered by another runtime: {(q.json() or {}).get('error')}")
+            if q.status_code==409: raise RuntimeError(f"{where} is answered by another runtime: {(q.json() or {}).get('error')}")
             last=f'HTTP {q.status_code}'
         except requests.RequestException as e: last=str(e)
         time.sleep(1)
@@ -385,6 +441,7 @@ def wait_health(r, timeout=45):
 
 def create(name,customer='', build_if_missing=True, realm=None):
     r=record(name,customer,resolve_realm(sanitize(name),realm,registered(name))); ensure_dirs(r); claim_port(r)
+    if demo_ecs.enabled(): return _create_ecs(r,customer)
     if build_if_missing: ensure_image()
     inspect=subprocess.run(['docker','inspect',r['container']],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     if inspect.returncode==0:
@@ -406,8 +463,24 @@ def create(name,customer='', build_if_missing=True, realm=None):
     save_registry(r); health=wait_health(r); r['health']=health; r['status']='running'; return r
 
 
+def _create_ecs(r, customer):
+    """ECS version of create(): reuse the running task, replace it when its definition drifted (never mid-job)."""
+    old=get_record(r['workspace']); r['customer']=customer or old.get('customer','')
+    if container_status(r)!='not-created':
+        drift=runtime_drift(r)
+        if drift and not job_running(old):
+            remove(r); launch(r)
+        elif drift:
+            r['customer']=old.get('customer') or customer
+    else:
+        launch(r)
+    save_registry(r); health=wait_health(r); r['health']=health; r['status']='running'; return r
+
+
 def stop(name):
-    r=get_record(name); subprocess.run(['docker','stop',r['container']],check=True,stdout=subprocess.DEVNULL); return r
+    r=get_record(name)
+    if demo_ecs.enabled(): ecs().stop(r); return r
+    subprocess.run(['docker','stop',r['container']],check=True,stdout=subprocess.DEVNULL); return r
 
 
 def start(name):
@@ -415,10 +488,14 @@ def start(name):
     move to the service account, a missing setting) is recreated instead, keeping its files, customer and realm;
     the reasons are returned in r['recreated']. A running job is never interrupted: then the old container is started."""
     r=get_record(name)
-    drift=container_drift(r) if container_status(r)!='not-created' else []
+    status=container_status(r)
+    drift=runtime_drift(r) if status!='not-created' else []
     if drift and not job_running(r):
         r=create(name,r.get('customer',''),build_if_missing=False,realm=r.get('realm'))
         r['recreated']=drift; return r
+    if demo_ecs.enabled():
+        if status=='not-created': launch(r)
+        wait_health(r); return r
     subprocess.run(['docker','start',r['container']],check=True,stdout=subprocess.DEVNULL); wait_health(r); return r
 
 

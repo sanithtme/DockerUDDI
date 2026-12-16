@@ -178,6 +178,17 @@ New in 1.3.0:
 
 Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
 
+## Workspaces on Amazon ECS (2026-12-16, code only)
+
+- **Switch:** `INFOBLOX_DEMO_RUNTIME_BACKEND=ecs` in the portal environment runs each workspace as an ECS-on-EC2 task with awsvpc networking (`backend/src/demo_ecs.py`). Docker stays the default; nothing changes without the setting.
+- **Per workspace:** its own task definition family (`infoblox-demo-workspace-<workspace>`) copied from the base definition, with host volumes for `/workspace` and `/registry`. A new revision is registered only on change. Tasks are matched by `startedBy` and the `Workspace` tag, never by name.
+- **Access:** the workspace API listens on the task IP, port 8787. The Workspace Manager calls it with the runtime token and `Host: 127.0.0.1:8787`. The token is a RunTask override, not stored in the task definition.
+- **Install steps (ECS):** cluster, directory, task definition, task, health, `config.yaml` (written by the task's own `demo setup`). A drifted task is replaced only when no job runs.
+- **Template:** `deploy/ecs/infoblox-demo-ecs.yaml` (ECR, cluster, base task definition, roles, task security group, logs, Workspace Manager policy). It does not touch the shared VPC, subnet, route table or VGW. Lint-checked with cfn-lint; not deployed.
+- **Switch-over steps:** `docs/ECS_MIGRATION_DESIGN.md`, "Switching a controller to ECS".
+- **Tests:** `tests/test_ecs_runtime.py` and `tests/test_ecs_workspaces.py`, against a fake ECS API.
+- **Not validated live:** placement, ENI limits per instance type, task-role permissions (Option A or B is undecided), DHCP and DNS from a task IP, and the agent settings. Host volumes restrict this to one container instance.
+
 ## SE view simplified; repeating traffic (2026-12-16, preview feedback)
 
 - **Step 2 "Access check" runs by itself.** It runs after step 1 hands the key over, and whenever step 2 opens without

@@ -24,6 +24,20 @@ INSTALL_STEPS=[
     ('health','Backend API healthy','GET /api/health inside the container'),
     ('setup','Demo workspace initialized','demo setup (creates config.yaml for the selected Infoblox realm)'),
 ]
+# Same flow when workspaces run as ECS tasks (INFOBLOX_DEMO_RUNTIME_BACKEND=ecs, demo_ecs.py): the image comes from ECR
+# through the base task definition, so there is no docker build here.
+ECS_INSTALL_STEPS=[
+    ('cluster','ECS cluster reachable','ecs:DescribeClusters (the controller registered as a container instance)'),
+    ('runtime','Isolated runtime directory ready','mkdir -m 700 <users-root>/<workspace>'),
+    ('taskdef','Workspace task definition current','ecs:RegisterTaskDefinition <base>-<workspace> (only when it changed)'),
+    ('container','Isolated ECS task started','ecs:RunTask awsvpc, no public IP, --cap-drop ALL + NET_RAW/NET_BIND_SERVICE, INFOBLOX_DEMO_REALM=<realm>'),
+    ('health','Backend API healthy','GET /api/health on the task IP, port 8787'),
+    ('setup','Demo workspace initialized','demo setup (run by the task before the API starts; config.yaml checked)'),
+]
+
+def install_steps():
+    return ECS_INSTALL_STEPS if dw.backend()=='ecs' else INSTALL_STEPS
+
 _installs={}
 # API keys given with "connect" for a workspace whose container is still being installed: held in memory only, handed to
 # the container (POST /api/credentials) after `demo setup`, and dropped when the install ends either way.
@@ -92,6 +106,10 @@ def _run_install(job):
     try:
         r=dw.record(name,customer,job.get('realm'))
         if not r.get('realm'): log('# legacy workspace without a recorded realm: the portal URL comes from its existing config.yaml')
+        if dw.backend()=='ecs':
+            _install_ecs(job,r,step,log)
+            if 'apikey' in steps: step('apikey',lambda: _hand_over(name))
+            r['status']='running'; job['record']=r; return
         def docker_ok():
             p=subprocess.run(['docker','info','--format','{{.ServerVersion}}'],text=True,capture_output=True)
             if p.returncode!=0: raise RuntimeError('Docker daemon is unavailable to the portal account')
@@ -133,21 +151,55 @@ def _run_install(job):
         step('health',lambda: f"Healthy · identity {dw.wait_health(r).get('se_identity','?')}")
         where=f"{LABELS[r['realm']]} portal {REALMS[r['realm']]}" if r.get('realm') else 'portal from existing config.yaml'
         step('setup',lambda: (sh(['docker','exec',r['container'],'demo','setup']) and f'Workspace and config.yaml ready · {where}'))
-        if 'apikey' in steps:
-            def hand_over():
-                key=_pending_keys.pop(name,None)
-                if not key: raise RuntimeError('The API key is no longer held; enter it again in step 2')
-                code,data=_proxy(name,'POST','/api/credentials',{'infoblox_api_key':key}); del key
-                if code>=400: raise RuntimeError(data.get('error') or f'HTTP {code}')
-                dw.set_account(name,data.get('account'))
-                return 'Accepted' + (f" · account {data['account'].get('name') or data['account'].get('id')}" if data.get('account') else '') + (f" · {data['warning']}" if data.get('warning') else '')
-            step('apikey',hand_over)
+        if 'apikey' in steps: step('apikey',lambda: _hand_over(name))
         r['status']='running'; job['record']=r
     except Exception as e:
         job.setdefault('error',str(e))
     finally:
         _pending_keys.pop(name,None)   # never outlives the install
         job['done']=True; job['finished']=time.time()
+
+def _hand_over(name):
+    key=_pending_keys.pop(name,None)
+    if not key: raise RuntimeError('The API key is no longer held; enter it again in step 2')
+    code,data=_proxy(name,'POST','/api/credentials',{'infoblox_api_key':key}); del key
+    if code>=400: raise RuntimeError(data.get('error') or f'HTTP {code}')
+    dw.set_account(name,data.get('account'))
+    return 'Accepted' + (f" · account {data['account'].get('name') or data['account'].get('id')}" if data.get('account') else '') + (f" · {data['warning']}" if data.get('warning') else '')
+
+
+def _install_ecs(job, r, step, log):
+    """ECS install: cluster, directory, task definition, task (reused, or replaced when its definition drifted and no
+    job runs), health on the task IP, then config.yaml written by the task's own `demo setup`."""
+    name=r['workspace']; rt=dw.ecs(); customer=r.get('customer','')
+    step('cluster',rt.check_cluster)
+    step('runtime',lambda: f"{dw.ensure_dirs(r)} · port {dw.claim_port(r)['port']}")
+    old=get_record(name)
+    if dw.container_status(r)!='not-created': r['customer']=customer or old.get('customer','')
+    def taskdef():
+        arn,changed=rt.ensure_definition(r,dw.SHARED,dw.task_env(r))
+        return ('Registered ' if changed else 'Current: ')+arn.rsplit('/',1)[-1]
+    step('taskdef',taskdef)
+    def task():
+        if dw.container_status(r)!='not-created':
+            drift=dw.runtime_drift(r)
+            if not drift: return f"Reusing the running task at {rt.address(r)}"
+            if dw.job_running(old):
+                r['customer']=old.get('customer') or customer
+                return f"Update pending ({'; '.join(drift)}): an operation is running, so the task was not replaced"
+            dw.remove(r); log(f"# replacing the task: {'; '.join(drift)}")
+        arn=dw.launch(r); log(f'# started {arn}')
+        return f"Task running at {rt.wait_running(r)}:{dw.demo_ecs.PORT}"
+    step('container',task)
+    dw.save_registry(r)
+    step('health',lambda: f"Healthy · identity {dw.wait_health(r).get('se_identity','?')}")
+    where=f"{LABELS[r['realm']]} portal {REALMS[r['realm']]}" if r.get('realm') else 'portal from existing config.yaml'
+    def setup():
+        code,state=_proxy(name,'GET','/api/state')
+        if code>=400 or not state.get('config_exists'): raise RuntimeError('config.yaml was not created by the task; see the task log (/infoblox-demo/workspaces)')
+        return f'Workspace and config.yaml ready · {where}'
+    step('setup',setup)
+
 
 class AccessDenied(Exception):
     pass
@@ -171,7 +223,7 @@ def start_install(name, customer, realm=None, code=None, who=None, api_key=None)
         cur=_installs.get(name)
         if cur and not cur.get('done'): return cur
         job={'workspace':name,'customer':customer,'realm':realm,'started':time.time(),'done':False,'error':None,'record':None,'log':[],
-             'steps':[{'key':k,'label':l,'command':c,'status':'pending','detail':'','elapsed':None} for k,l,c in INSTALL_STEPS+([APIKEY_STEP] if api_key else [])]}
+             'steps':[{'key':k,'label':l,'command':c,'status':'pending','detail':'','elapsed':None} for k,l,c in install_steps()+([APIKEY_STEP] if api_key else [])]}
         _installs[name]=job
         if api_key: _pending_keys[name]=api_key
         if not existing:
@@ -235,11 +287,12 @@ PROXY_POST={'/readiness','/credentials','/config','/job/stop','/schedule','/sche
 RUN_RE=re.compile(r'^/run/[a-z]+$')
 
 def _target(name):
-    r=get_record(name); return r, f"http://127.0.0.1:{r['port']}"
+    r=get_record(name); return r, dw.base_url(r)
 
 def _proxy(name, method, path, body=None, timeout=30, admin=False):
-    r,base=_target(name)
+    r=get_record(name)
     if container_status(r)!='running': raise RuntimeError(f"Workspace {name} is not running")
+    base=dw.base_url(r)
     # Headers are built here, never copied from the browser: only the portal can mark a request as administrator.
     headers={**dw.runtime_headers(r),**({web_guard.ADMIN_HEADER:'1'} if admin else {})}
     q=requests.request(method,base+path,json=body,headers=headers,timeout=timeout)
@@ -270,7 +323,7 @@ class H(BaseHTTPRequestHandler):
         p=urlparse(self.path).path
         if self._refused('GET'): return
         if p=='/api/health': return self._json({'ok':True,'product':PRODUCT,'mode':'workspace-manager','bind':'verified-access' if AUTH else 'localhost','auth':'verified-access' if AUTH else 'access-code','user':(self.who or {}).get('email'),
-                                                 'admin':self.admin,'admin_login':'sso' if AUTH else ('code' if dw.has_admin_code() else None),'realms':REALM_CHOICES,'install_steps':[{'key':k,'label':l,'command':c} for k,l,c in INSTALL_STEPS]})
+                                                 'admin':self.admin,'admin_login':'sso' if AUTH else ('code' if dw.has_admin_code() else None),'realms':REALM_CHOICES,'install_steps':[{'key':k,'label':l,'command':c} for k,l,c in install_steps()],'runtime_backend':dw.backend()})
         if p=='/api/workspaces':
             # Only the signed-in user's workspaces (SSO), or those whose access codes this browser holds: SEs do not see each other's demos.
             codes=_codes(self.headers)

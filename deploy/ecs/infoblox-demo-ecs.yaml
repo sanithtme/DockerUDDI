@@ -1,0 +1,166 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Infoblox NIOS-XaaS Demo Center on Amazon ECS (ECS on EC2, awsvpc). Creates the image repository, cluster, base
+  workspace task definition, roles, task security group, log group and the policy the Workspace Manager needs.
+  It does NOT change the shared demo VPC, subnet, route table or VGW, and does not register the controller: see
+  docs/ECS_MIGRATION_DESIGN.md ("Switching a controller to ECS"). Review with an administrator before creating.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: The shared demo VPC (Infoblox-Sales-Demo).
+  ControllerSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Security group of the controller EC2. The Workspace Manager on it calls each task on TCP 8787.
+  ImageUri:
+    Type: String
+    Description: Workspace image in this account's ECR, preferably pinned by digest (repository@sha256:...). Push it after the stack creates the repository.
+  WorkspaceUser:
+    Type: String
+    Default: '1001:1001'
+    AllowedPattern: '^[0-9]+:[0-9]+$'
+    Description: Numeric uid:gid that owns the workspace directories on the controller (the portal service account).
+  ServiceNetworkPool:
+    Type: String
+    Default: 10.20.0.0/16
+    Description: NIOS-XaaS service networks. DHCP replies come from here to the task's UDP 67.
+  WorkspaceTaskPolicyArns:
+    Type: CommaDelimitedList
+    Default: ''
+    Description: >
+      Managed policies for the workspace task role (what a workspace may do in AWS). Option A: the controller's
+      current deployment policy (docs/iam/controller-role-policy.example.json). Option B (recommended): a policy
+      scoped to resources tagged with the workspace. Empty = no AWS permissions.
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+
+Conditions:
+  HasTaskPolicies: !Not [!Equals [!Join ['', !Ref WorkspaceTaskPolicyArns], '']]
+
+Resources:
+  Repository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: infoblox-nios-xaas-demo
+      ImageScanningConfiguration: {ScanOnPush: true}
+      ImageTagMutability: IMMUTABLE
+      Tags: [{Key: ManagedBy, Value: infoblox-demo-workspace-manager}]
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: infoblox-demo
+      ClusterSettings: [{Name: containerInsights, Value: disabled}]
+      Tags: [{Key: ManagedBy, Value: infoblox-demo-workspace-manager}]
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /infoblox-demo/workspaces
+      RetentionInDays: !Ref LogRetentionDays
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: sts:AssumeRole}]
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy]
+
+  WorkspaceTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: AWS permissions of each workspace task (replaces the shared controller instance role).
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition: {ArnLike: {'aws:SourceArn': !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*'}}
+      ManagedPolicyArns: !If [HasTaskPolicies, !Ref WorkspaceTaskPolicyArns, !Ref 'AWS::NoValue']
+
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Infoblox demo workspace tasks
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 8787, ToPort: 8787, SourceSecurityGroupId: !Ref ControllerSecurityGroupId, Description: Workspace Manager to the workspace API}
+        - {IpProtocol: udp, FromPort: 67, ToPort: 67, CidrIp: !Ref ServiceNetworkPool, Description: DHCP replies from NIOS-XaaS to the relay (giaddr)}
+      SecurityGroupEgress:
+        - {IpProtocol: '-1', CidrIp: 0.0.0.0/0, Description: Infoblox Portal APIs over HTTPS and demo traffic to the service networks}
+      Tags: [{Key: ManagedBy, Value: infoblox-demo-workspace-manager}]
+
+  WorkspaceTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: infoblox-demo-workspace
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [EC2]
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt WorkspaceTaskRole.Arn
+      ContainerDefinitions:
+        - Name: workspace
+          Image: !Ref ImageUri
+          Essential: true
+          User: !Ref WorkspaceUser
+          MemoryReservation: 512
+          LinuxParameters:
+            # Same model as the Docker runtime: the Python process has no capabilities; only the image's
+            # file-capability helpers (dras, ibdemo-dnssend) can use these two. Never privileged.
+            Capabilities: {Drop: [ALL], Add: [NET_RAW, NET_BIND_SERVICE]}
+            InitProcessEnabled: true
+          Environment:
+            - {Name: HOME, Value: /workspace}
+            - {Name: PYTHONUNBUFFERED, Value: '1'}
+            - {Name: INFOBLOX_DEMO_WORKSPACE, Value: /workspace}
+            - {Name: INFOBLOX_DEMO_REGISTRY_DB, Value: /registry/allocations.db}
+            - {Name: INFOBLOX_DEMO_ALLOW_REMOTE_WEB, Value: '1'}
+          PortMappings: [{ContainerPort: 8787, Protocol: tcp}]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: {awslogs-group: !Ref LogGroup, awslogs-region: !Ref 'AWS::Region', awslogs-stream-prefix: workspace}
+
+  WorkspaceManagerPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Attach to the controller instance role. Lets the Workspace Manager run and stop workspace tasks only.
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: Cluster
+            Effect: Allow
+            Action: [ecs:DescribeClusters, ecs:ListTasks, ecs:DescribeTasks, ecs:StopTask, ecs:RunTask, ecs:TagResource]
+            Resource: '*'
+            Condition: {ArnEquals: {'ecs:cluster': !GetAtt Cluster.Arn}}
+          - Sid: DescribeClusterItself
+            Effect: Allow
+            Action: [ecs:DescribeClusters]
+            Resource: !GetAtt Cluster.Arn
+          - Sid: TaskDefinitions
+            Effect: Allow
+            Action: [ecs:DescribeTaskDefinition, ecs:RegisterTaskDefinition, ecs:TagResource]
+            Resource: '*'
+          - Sid: PassOnlyTheseRoles
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: [!GetAtt ExecutionRole.Arn, !GetAtt WorkspaceTaskRole.Arn]
+            Condition: {StringEquals: {'iam:PassedToService': ecs-tasks.amazonaws.com}}
+
+Outputs:
+  PortalEnv:
+    Description: Lines for /etc/infoblox-demo/portal.env (add your subnet ID).
+    Value: !Sub |
+      INFOBLOX_DEMO_RUNTIME_BACKEND=ecs
+      INFOBLOX_DEMO_ECS_CLUSTER=${Cluster}
+      INFOBLOX_DEMO_ECS_TASK_DEFINITION=infoblox-demo-workspace
+      INFOBLOX_DEMO_ECS_SECURITY_GROUPS=${TaskSecurityGroup}
+      INFOBLOX_DEMO_ECS_SUBNETS=<shared client subnet ID>
+  RepositoryUri:
+    Value: !GetAtt Repository.RepositoryUri
+  WorkspaceManagerPolicyArn:
+    Value: !Ref WorkspaceManagerPolicy
+  ClusterName:
+    Value: !Ref Cluster

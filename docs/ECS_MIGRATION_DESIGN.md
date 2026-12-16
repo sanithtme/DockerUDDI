@@ -1,7 +1,9 @@
 # Moving the workspaces from Docker on EC2 to Amazon ECS: design proposal
 
-Status: **proposal, nothing implemented or created in AWS.** It needs two decisions (below) and approval before any
-ECS cluster, ECR repository, IAM role, EFS file system or security group is created in the account.
+Status (2026-12-16): **code implemented and tested offline; nothing created in AWS.** ECS on EC2 (awsvpc) was chosen
+(decision 1). The task role permissions (decision 2) are still open and are a template parameter. The Docker backend
+stays the default. Creating the stack, changing IAM, or registering the controller with ECS needs approval. See
+"Switching a controller to ECS" below.
 
 ## Today
 
@@ -69,22 +71,79 @@ touch every demo VPN.
 - Creating requires that tag (`aws:RequestTag`).
 - Shared VPC, subnet, route table and VGW actions stay read-only.
 
-## Code changes (after the decisions)
+## What is implemented
 
-1. **Launcher abstraction.** In `demo_workspace`, add a `backend` setting (`docker` | `ecs`). The ECS backend:
-   - implements `start`, `status`, `stop` and `address` with boto3 `ecs` calls;
-   - finds tasks by the tags `Workspace` and `Runtime`, never by name alone.
+Selected with `INFOBLOX_DEMO_RUNTIME_BACKEND=ecs` in `/etc/infoblox-demo/portal.env`. Without it, nothing changes.
 
-   `workspace_web` proxies to `address(r)` instead of `127.0.0.1:port`.
-2. **Installer steps** in `workspace_web._run_install` become "task definition present, task running, health, `demo
-   setup`". `demo setup` then runs from the task's entrypoint, or through `ecs:ExecuteCommand`.
-3. **DHCP.** The relay comes from the task's own IP. `unified_demo.dhcp_scope` already derives the scope from the
-   relay. The `/registry` DHCP lock becomes optional.
-4. **Allocator registry** (SQLite on `/registry`): move it to EFS, or to DynamoDB conditional writes if there will be
-   more than one container instance.
-5. **Expiry report.** Run the scan as a scheduled ECS task (EventBridge Scheduler) over EFS, instead of the systemd
-   timer.
-6. **Tests.** Add a fake ECS client (RunTask, DescribeTasks, StopTask) and keep the Docker backend tests.
+- **`backend/src/demo_ecs.py`.** Each workspace is one ECS task:
+  - its own task definition family `infoblox-demo-workspace-<workspace>`, copied from the base definition in the
+    template, with the workspace directory at `/workspace` and the shared registry at `/registry` (host volumes);
+  - a new revision is registered only when the settings changed;
+  - found by `startedBy` (a hash of the name) plus the tag `Workspace=<name>`, never by name alone;
+  - awsvpc networking with no public IP. The workspace API listens on the task IP, port 8787;
+  - the runtime token goes in a RunTask override, not in the task definition.
+- **`demo_workspace`.**
+  - `create`, `start`, `stop` and `container_status` dispatch to ECS.
+  - `base_url(r)` returns the task IP instead of `127.0.0.1:<port>`.
+  - Portal calls send `Host: 127.0.0.1:8787`, so the container keeps its loopback Host check; the runtime token
+    authenticates.
+  - A task whose definition drifted is replaced only when no job runs, as with Docker.
+- **`workspace_web`.**
+  - The install steps are cluster, directory, task definition, task, health, and `config.yaml`. The task runs
+    `demo setup` itself before starting the API.
+  - There is no `docker build`: the image comes from ECR through the base task definition.
+  - The proxy calls the task IP.
+- **`deploy/ecs/infoblox-demo-ecs.yaml`.** CloudFormation template for the ECR repository, cluster, base task
+  definition, roles, task security group, log group and the Workspace Manager policy. It does not touch the shared
+  VPC, subnet, route table or VGW.
+- **Tests.**
+  - `tests/fake_ecs.py` fakes the ECS API.
+  - `tests/test_ecs_runtime.py` covers task definitions, matching, drift, placement failures and stopped tasks.
+  - `tests/test_ecs_workspaces.py` covers create/start/stop, the install job and the proxy with no Docker call.
+
+Not implemented: the expiry report as a scheduled ECS task (it stays a systemd timer on the controller), EFS or
+DynamoDB for the registry, and `ecs:ExecuteCommand`.
+
+## Switching a controller to ECS
+
+Each step marked **(approval)** changes the AWS account or the controller; do it only after approval.
+
+1. **Check how many tasks fit (read-only).** With awsvpc every task uses one network interface (ENI). The controller's
+   own ENI counts too. A t3.medium, for example, has 3 ENIs, which leaves 2 workspaces. ENI trunking raises this, but
+   only on supported instance types. Check the instance type and the AWS limits for it before going further.
+2. **Create the stack (approval).** Use `deploy/ecs/infoblox-demo-ecs.yaml` with the VPC, the controller security
+   group, `WorkspaceUser` = the uid:gid of the portal account (`id -u infoblox-demo`), and the task role policies
+   (decision 2).
+3. **Push the image (approval).** Log in to ECR, then build, tag and push the image to the `RepositoryUri` output.
+   Pin it by digest in `ImageUri`, then update the stack.
+4. **Attach `WorkspaceManagerPolicyArn` to the controller instance role (approval, IAM change).**
+5. **Register the controller as a container instance (approval).** Install the agent (`sudo dnf install -y ecs-init`).
+   Write `/etc/ecs/ecs.config`:
+
+   ```text
+   ECS_CLUSTER=infoblox-demo
+   ECS_ENABLE_TASK_IAM_ROLE=true
+   ECS_AWSVPC_BLOCK_IMDS=true
+   ```
+
+   Then run `sudo systemctl enable --now ecs`. Docker keeps running; ECS uses the same daemon.
+6. **Configure the portal.** Add the `PortalEnv` output lines to `/etc/infoblox-demo/portal.env`, with the shared
+   client subnet ID, and restart the Workspace Manager.
+7. **Move a workspace (no cloud resources deleted).** Stop its container (`docker stop infoblox-demo-<name>`), then
+   run `demo-workspace start <name>`. The task uses the same workspace directory, so its config, deployment record
+   and PSKs are kept. Going back means stopping the task and starting the container.
+
+### What changes for a workspace on ECS
+
+- **AWS identity:** the task role, not the controller instance role. Tasks cannot reach IMDS.
+- **DHCP relay (giaddr):** the task's own IP. Workspaces no longer share UDP 67 on the host.
+  `unified_demo.dhcp_scope` derives the scope from the relay as before.
+- **DNS spoof mode:** depends on the source/destination check of the task ENI. `edns` (the default) is unaffected.
+- **Constraint:** host volumes tie every task to the controller. Run one container instance only, until the registry
+  and workspaces move to EFS or DynamoDB.
+
+Not validated live: task placement, ENI limits, task role permissions, DHCP and DNS from a task IP, and the agent
+settings on this controller.
 
 ## AWS resources to create (each one needs your approval)
 
