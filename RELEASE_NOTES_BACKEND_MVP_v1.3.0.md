@@ -178,6 +178,14 @@ New in 1.3.0:
 
 Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
 
+## 30-day lifetime with one 20-day extension (2026-12-16, preview feedback)
+
+- **Lifetime:** new deployments record `expires_at` = creation + `platform.lifetime_days`, now 30 days (was 10). Existing deployments keep the expiry they recorded. The host expiry report uses 30 for records without one.
+- **Extend:** step 4 offers "Extend by 20 days" once per deployment (`platform.extension_days`, default 20; 0 switches it off). The extension counts from the current expiry, or from now if that has passed. `POST /api/expiry/extend` writes it under the engine's deployment lock and refuses while a job runs. It records `extended_at`, `extended_by_days` and `expires_at_before_extension`. The engine keeps a recorded expiry when it resumes.
+- **Cleanup** is still manual: a longer lifetime means the VPNs and the NIOS-XaaS service run, and bill, longer.
+- **Status cards:** values wrap at spaces instead of mid-word.
+- **Tests:** `tests/test_lifetime.py`.
+
 ## Access and services in one step; one device-identity mode for SEs (2026-12-16, preview feedback)
 
 - **Five steps:** the access check and the Services form are one step ("Access & services"). The form opens once the deployment checks pass. Later steps are renumbered (Provision 3, Status 4, Traffic 5).

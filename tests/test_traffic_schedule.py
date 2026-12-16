@@ -64,10 +64,10 @@ class Schedule(unittest.TestCase):
     def test_stops_with_the_deployment_and_at_expiry(self):
         self.app.set_schedule("dhcp", {"count": 5}, 60, 72, now=T0)
         until = self.app.schedule_view(T0)["until"]
-        self.assertEqual(until, T0 + 72 * 3600)                                     # expiry (9 days away) is later
+        self.assertEqual(until, T0 + 72 * 3600)                                     # expiry (29 days away) is later
         self.state = dict(READY, deployment_id="demo-2")
         self.assertEqual(self.tick(T0), "ended")
-        self.state = dict(READY, created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(T0 - 10 * 86400 + 600)))
+        self.state = dict(READY, created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(T0 - 30 * 86400 + 600)))
         v = self.app.set_schedule("dhcp", {"count": 5}, 60, 72, now=T0)
         self.assertAlmostEqual(v["until"], T0 + 600, delta=1)                      # capped at the deployment's expiry
 

@@ -1,10 +1,11 @@
-# Ten-day expiry and cleanup: what exists and what is still required
+# Deployment expiry and cleanup: what exists and what is still required
 
 For the controller administrator and whoever approves enabling automatic cleanup.
 
 ## What runs today
 
-- **Recorded lifetime.** Every real deployment records `created_at` and `expires_at` (creation + `platform.lifetime_days`, default 10, administrator-managed). Older records fall back to `created_at` + 10 days.
+- **Recorded lifetime.** Every real deployment records `created_at` and `expires_at` (creation + `platform.lifetime_days`, default 30 since 2026-12-16, was 10; administrator-managed). Older records keep the `expires_at` they recorded; records without one fall back to `created_at` + 30 days.
+- **One extension.** The SE can extend an active deployment once from step 4, by `platform.extension_days` (default 20; 0 switches it off). The new expiry is counted from the current expiry, or from now if that has passed. It is written under the engine's deployment lock, never while a job runs, and recorded as `extended_at`, `extended_by_days` and `expires_at_before_extension`.
 - **Host expiry report.** `backend/src/demo_expiry.py` runs hourly from a systemd timer (`deploy/systemd/`), independent of SE browsers, shells and containers. It scans every runtime under the configured roots and writes `<shared>/expiry-report.json`, classifying each deployment that still owns cloud resources as `active`, `due-soon` (48 hours), `expired`, `unknown-expiry` or `unreadable`.
 - **Visible to SEs.** The Demo Center shows the expiry date and the host scan result in step 5, and an "expired: cleanup due" warning.
 - **Reservations stay held** until cleanup is verified, so an expired but undeleted deployment never has its networks reused.

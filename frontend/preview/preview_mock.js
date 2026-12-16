@@ -219,7 +219,7 @@
       // Mirrors the backend's status confirmation: a verified live check of a ready deployment.
       ready_verified: !!(M.authed && M.dep && M.dep.phase === 'ready'), status_source: M.readiness ? 'live' : 'checkpoint',
       verified_at: M.readiness ? Date.now() / 1000 - 120 : null, live: null,
-      expiry: M.dep ? { status: 'active', expires_at: new Date(Date.now() + 9.5 * 86400000).toISOString().replace(/\.\d+Z$/, 'Z'), hours_left: 228, host_report: { status: 'active', generated_at: new Date().toISOString() } } : null, mapping: M.dep && M.dep.phase === 'ready' ? M.mapping : null, cleanup_enabled: false, pending_plan: M.authed ? M.plan : null, cleanup_pending: M.authed ? M.cleanup : null };
+      expiry: M.dep ? { status: 'active', expires_at: new Date(Date.now() + (M.extended ? 49.5 : 29.5) * 86400000).toISOString().replace(/\.\d+Z$/, 'Z'), hours_left: (M.extended ? 49.5 : 29.5) * 24, host_report: { status: 'active', generated_at: new Date().toISOString() }, extendable: !M.extended, extension_days: 20, extended_at: M.extended || null } : null, mapping: M.dep && M.dep.phase === 'ready' ? M.mapping : null, cleanup_enabled: false, pending_plan: M.authed ? M.plan : null, cleanup_pending: M.authed ? M.cleanup : null };
   }
   const configView = () => ({ exists: M.configExists, values: { ...values }, fields, locked: !!M.dep, realms: REALMS, portal: PORTAL, realm_pinned: 'eu', locations: [], location_validated: false, admin_edit: !!M.admin,
     locked_reason: M.dep ? `Deployment ${M.dep.deployment_id} is active. Footprint parameters are locked until it is cleaned up.` : '' });
@@ -333,6 +333,7 @@
       return { schedule: M.schedule };
     }
     if (path === '/api/schedule/stop') { M.schedule = null; return { schedule: null }; }
+    if (path === '/api/expiry/extend') { M.extended = new Date().toISOString().replace(/\.\d+Z$/, 'Z'); return { expiry: state().expiry }; }
     if (path === '/api/readiness') { await new Promise(r => setTimeout(r, 1400)); M.readiness = readiness(); return M.readiness; }
     if (path === '/api/job/stop') { if (M.job && M.job.running) { M.job.running = false; M.job.returncode = 130; M.job.ended = now(); M.job.lines.push('Deployment interrupted. Checkpointed resources were not deleted.'); } return { stopped: true }; }
     const r = path.match(/^\/api\/run\/([a-z]+)$/);

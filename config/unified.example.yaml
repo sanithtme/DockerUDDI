@@ -12,6 +12,10 @@ platform:
   # shared controller, no EC2 per deployment) or dedicated_client (also launch one EC2 per deployment in the shared
   # subnet, for manual dig only). Administrator-managed; a recorded deployment keeps the mode it was created with.
   traffic_execution: controller_container
+  # Deployment lifetime in days from creation, and one extension an SE can add from step 4 (0 = none).
+  # Administrator-managed. Reported by the host expiry scan; cleanup stays manual.
+  lifetime_days: 30
+  extension_days: 20
   client_instance_type: t3.micro                       # dedicated_client only
   client_instance_profile_name: Infoblox-Demo-Client-Profile   # dedicated_client only
 

@@ -1000,6 +1000,13 @@ function renderStatus(x) {
     // Checks the engine ran before READY: saved in the checkpoint, not re-run by the live check.
     ...Object.entries(d.service_checks || {}).map(([k, c]) => [`Saved check · ${k}`, `${c.ok ? '✓' : '✗'} ${c.detail || ''}${c.observed_at ? ` (${c.observed_at})` : ''}`]),
   ].map(([k, v]) => fact(k, v)).join('') : '<div class="empty" style="grid-column:1/-1">No resources recorded.</div>');
+  // Lifetime: shown to everyone; one extension per deployment (platform.extension_days, default 20).
+  const e = x.s.expiry, until = t => t ? t.replace('T', ' ').replace('Z', ' UTC') : '';
+  setHTML($('#expiryBox'), !d || !e?.expires_at ? '' : e.extendable
+    ? banner('', 'clock', `Lifetime: until ${esc(until(e.expires_at))}`, `Need it longer for this POC? You can extend it once by ${esc(e.extension_days)} days.`, `<button class="btn sm" id="extendBtn">Extend by ${esc(e.extension_days)} days</button>`)
+    : e.extended_at ? banner('', 'clock', `Lifetime: until ${esc(until(e.expires_at))}`, `Extended on ${esc(until(e.extended_at))}. A deployment can be extended once; ask the administrator if you need more time.`) : '');
+  const eb = $('#extendBtn');
+  if (eb) { gate(eb, x.running, 'An operation is running'); eb.onclick = () => busy(eb, 'Extending…', async () => { try { const r = await wsApi('/expiry/extend', { method: 'POST', body: {} }); toast(`Extended: the deployment now runs until ${esc(until(r.expiry?.expires_at))}`); await refresh(); } catch (err) { reportError(err); } }); }
   const cleanupOn = !!x.s.cleanup_enabled;
   setHTML($('#cleanupText'), cleanupOn
     ? 'Deletes and verifies this deployment\'s AWS VPN connections, customer gateways, demo client (if any) and security groups; the shared VPC/VGW stays. The NIOS-XaaS service in the Infoblox Portal is <b>not</b> deleted automatically, and cleanup finishes once it is verified gone. A cleaned deployment cannot be resumed.'
@@ -1013,7 +1020,7 @@ function expiryText(e) {
   if (!e?.expires_at) return 'Not recorded (older deployment)';
   const h = e.hours_left, when = `${e.expires_at.replace('T', ' ').replace('Z', ' UTC')}`;
   const left = h <= 0 ? 'expired: cleanup due' : h < 48 ? `${Math.round(h)} h left` : `${Math.round(h / 24)} days left`;
-  return `${when} · ${left}${e.host_report ? ` · host scan: ${e.host_report.status}` : ''}`;
+  return `${when} · ${left}${e.host_report && isAdmin() ? ` · host scan: ${e.host_report.status}` : ''}${e.extended_at ? ' · extended' : ''}`;
 }
 function statusSource(x) {
   const s = x.s, mins = s.verified_at ? Math.max(0, Math.round((Date.now() / 1000 - s.verified_at) / 60)) : null;

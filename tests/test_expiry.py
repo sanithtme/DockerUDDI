@@ -1,4 +1,4 @@
-"""10-day lifetime: recorded expiry, the host expiry report and the Demo Center's view (no AWS or CSP calls; deletes nothing)."""
+"""Deployment lifetime (30 days by default): recorded expiry, the host expiry report and the Demo Center's view (no AWS or CSP calls; deletes nothing)."""
 from __future__ import annotations
 
 import calendar
@@ -34,13 +34,13 @@ class Report(unittest.TestCase):
         now = time.time()
         self.put("alice", "demo-a", phase="ready", expires_at=iso(now - 60))
         self.put("alice", "demo-b", phase="bgp-attention", expires_at=iso(now + 3600))
-        self.put("bob", "demo-c", phase="ready", created_at=iso(now - 3 * 86400))           # older record: created_at + 10 days
+        self.put("bob", "demo-c", phase="ready", created_at=iso(now - 3 * 86400))           # older record: created_at + 30 days
         self.put("bob", "demo-d", phase="planned")
         self.put("bob", "demo-e", phase="cleaned", expires_at=iso(now - 86400))             # nothing left to report
         rows = {r["deployment_id"]: r for r in demo_expiry.scan([str(self.root)], now)}
         self.assertEqual({k: v["status"] for k, v in rows.items()},
                          {"demo-a": "expired", "demo-b": "due-soon", "demo-c": "active", "demo-d": "unknown-expiry"})
-        self.assertAlmostEqual(rows["demo-c"]["hours_left"], 7 * 24, delta=0.2)
+        self.assertAlmostEqual(rows["demo-c"]["hours_left"], 27 * 24, delta=0.2)
 
     def test_report_is_written_to_the_shared_directory_and_nothing_is_deleted(self):
         self.put("alice", "demo-a", phase="ready", expires_at=iso(time.time() - 60))
@@ -72,11 +72,11 @@ class Recorded(unittest.TestCase):
 
     def test_expiry_is_creation_plus_lifetime_and_kept_once_set(self):
         created = "2026-12-01T10:00:00Z"
-        self.assertEqual(self.t._expires_at({"created_at": created}, {"platform": {}}), "2026-12-11T10:00:00Z")
+        self.assertEqual(self.t._expires_at({"created_at": created}, {"platform": {}}), "2026-12-31T10:00:00Z")
         self.assertEqual(self.t._expires_at({"created_at": created}, {"platform": {"lifetime_days": 3}}), "2026-12-04T10:00:00Z")
         self.assertEqual(self.t._expires_at({"created_at": created, "expires_at": "2027-01-01T00:00:00Z"}, {"platform": {}}), "2027-01-01T00:00:00Z")
         new = calendar.timegm(time.strptime(self.t._expires_at(None, {"platform": {}}), ISO))
-        self.assertAlmostEqual(new - time.time(), 10 * 86400, delta=120)
+        self.assertAlmostEqual(new - time.time(), 30 * 86400, delta=120)
 
 
 class WebView(unittest.TestCase):

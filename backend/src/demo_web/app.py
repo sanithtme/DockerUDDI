@@ -272,7 +272,7 @@ def _expiry_view(st):
     """Expiry of the local deployment, plus what the host's expiry scanner last reported (/registry)."""
     if not st: return None
     import demo_expiry
-    status,exp=demo_expiry.classify(st,time.time(),int(((_config() or {}).get("platform") or {}).get("lifetime_days") or 10))
+    status,exp=demo_expiry.classify(st,time.time(),_lifetime_days())
     host=None
     try:
         rep=json.loads(Path("/registry/expiry-report.json").read_text())
@@ -280,7 +280,46 @@ def _expiry_view(st):
         if host: host={"status":host.get("status"),"generated_at":rep.get("generated_at")}
     except (OSError,ValueError): pass
     return {"status":status,"expires_at":time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(exp)) if exp else None,
-            "hours_left":round((exp-time.time())/3600,1) if exp else None,"host_report":host}
+            "hours_left":round((exp-time.time())/3600,1) if exp else None,"host_report":host,
+            "extended_at":st.get("extended_at"),"extension_days":_extension_days(),
+            "extendable":bool(exp) and _extension_days()>0 and not st.get("extended_at") and st.get("phase") not in INACTIVE_PHASES}
+
+def _platform():
+    return (_config() or {}).get("platform") or {}
+
+def _lifetime_days():
+    import demo_expiry
+    return int(_platform().get("lifetime_days") or demo_expiry.DEFAULT_LIFETIME_DAYS)
+
+def _extension_days():
+    import demo_expiry
+    v=_platform().get("extension_days")
+    return demo_expiry.EXTENSION_DAYS if v is None else int(v)   # 0 = no extension
+
+def extend_expiry(now=None):
+    """Extend the active deployment's lifetime once by platform.extension_days (default 20), from its current expiry
+    (or from now if it already passed). Refused while a job runs, and under the engine's deployment lock, so a deploy
+    or resume never overwrites it; the engine keeps a recorded expires_at. Returns the new expiry view."""
+    import demo_expiry, fcntl
+    now=time.time() if now is None else now
+    st=_active_state()
+    if not st: raise ValueError("No active deployment to extend")
+    if _extension_days()<=0: raise ValueError("Extending deployments is switched off by the administrator")
+    if st.get("extended_at"): raise ValueError(f"This deployment was already extended on {st['extended_at']}; it can be extended once")
+    if _current and _current.get("proc") and _current["proc"].poll() is None: raise RuntimeError("Another operation is running; extend once it ends")
+    depid=st["deployment_id"]; d=WORKSPACE/"deployment"/"deployment-state"; path=d/f"{depid}.json"
+    with (d/f"{depid}.lock").open("a+") as lk:
+        try: fcntl.flock(lk.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError: raise RuntimeError("The deployment is locked by another operation; try again shortly")
+        cur=json.loads(path.read_text())
+        if cur.get("extended_at"): raise ValueError("This deployment was already extended; it can be extended once")
+        exp=demo_expiry.expiry_of(cur,_lifetime_days())
+        if not exp: raise ValueError("This deployment has no recorded creation or expiry time")
+        days=_extension_days(); iso=lambda t: time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(t))
+        cur.update(expires_at=iso(max(exp,now)+days*86400),extended_at=iso(now),extended_by_days=days,
+                   expires_at_before_extension=iso(exp))
+        tmp=path.with_name(path.name+".tmp"); tmp.write_text(json.dumps(cur,indent=2)); os.chmod(tmp,0o600); os.replace(tmp,path)
+    return _expiry_view(_active_state())
 
 def _status_view(local, authed):
     """What the GUI may show about the local deployment, and whether READY is confirmed.
@@ -398,7 +437,8 @@ CONFIG_FIELDS={
     "infoblox.provision_timeout_seconds":{"type":"int","min":300,"max":3600},
     "infoblox.poll_interval_seconds":{"type":"int","min":5,"max":120},
     "platform.aws_region":{"admin":True,"type":"region","locked":True},
-    "platform.lifetime_days":{"admin":True,"type":"int","min":1,"max":30,"optional":True},
+    "platform.lifetime_days":{"admin":True,"type":"int","min":1,"max":60,"optional":True},
+    "platform.extension_days":{"admin":True,"type":"int","min":0,"max":60,"optional":True},
     "platform.traffic_execution":{"admin":True,"type":"choice","choices":["controller_container","dedicated_client"],"optional":True},
     "platform.client_instance_type":{"admin":True,"type":"str","locked":True,"pattern":r"^[a-z0-9]+\.[a-z0-9]+$"},
     "platform.shared_vpc.cidr":{"admin":True,"type":"cidr","locked":True},
@@ -718,7 +758,7 @@ def set_schedule(action, body, every_minutes, hours, now=None):
     if not st or st.get("phase")!="ready": raise ValueError("A schedule needs a DEMO READY deployment")
     now=now or time.time(); until=now+hrs*3600
     import demo_expiry
-    exp=demo_expiry.expiry_of(st,int(((_config() or {}).get("platform") or {}).get("lifetime_days") or 10))
+    exp=demo_expiry.expiry_of(st,_lifetime_days())
     if exp: until=min(until,exp)
     with _sched_lock:
         _schedule={"action":action,"body":body,"every_minutes":every,"hours":hrs,"created_at":now,"until":until,
@@ -958,6 +998,10 @@ class H(BaseHTTPRequestHandler):
                 try: return self._json({"schedule":set_schedule(str(b.get("action") or ""),b.get("body"),b.get("every_minutes"),b.get("hours"))})
                 except ValueError as e: return self._json({"error":str(e)},400)
             if path=="/api/schedule/stop": stop_schedule(); return self._json({"schedule":None})
+            if path=="/api/expiry/extend":
+                try: return self._json({"expiry":extend_expiry()})
+                except ValueError as e: return self._json({"error":str(e)},400)
+                except RuntimeError as e: return self._json({"error":str(e)},409)
             if path=="/api/config":
                 try: return self._json(save_config((self._body() or {}).get("values")))
                 except ValueError as e: return self._json({"error":str(e)},400)

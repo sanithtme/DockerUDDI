@@ -287,7 +287,7 @@ input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(
 .facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
 .fact{padding:11px 13px;border-radius:var(--radius-sm);background:var(--surface-2);border:1px solid var(--line);min-width:0}
 .fact b{display:block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--text-3);margin-bottom:3px}
-.fact span{display:block;font-family:var(--mono);font-size:12.5px;color:var(--ib-ink);word-break:break-all}
+.fact span{display:block;font-family:var(--mono);font-size:12.5px;color:var(--ib-ink);overflow-wrap:anywhere}   /* wrap at spaces; break only long IDs */
 
 .tunnel{border:1px solid var(--line);border-radius:var(--radius);padding:16px;background:#fff}
 .tunnel.up{border-color:var(--ok-line)} .tunnel.down{border-color:var(--warn-line)}
@@ -688,6 +688,7 @@ body:not(.is-admin) .admin-only{display:none !important}
       <div class="grid g2" id="mapping"></div>
       <div class="section-title"><h2 id="statusFactsTitle">Summary</h2><span class="line"></span></div>
       <div class="facts" id="statusFacts"></div>
+      <div id="expiryBox" style="margin-top:12px"></div>
       <div class="admin-only"><div class="section-title"><h2>Danger zone</h2><span class="line"></span></div>
       <div class="card" style="border-color:var(--bad-line)">
         <div class="row">
@@ -1107,7 +1108,7 @@ body:not(.is-admin) .admin-only{display:none !important}
       // Mirrors the backend's status confirmation: a verified live check of a ready deployment.
       ready_verified: !!(M.authed && M.dep && M.dep.phase === 'ready'), status_source: M.readiness ? 'live' : 'checkpoint',
       verified_at: M.readiness ? Date.now() / 1000 - 120 : null, live: null,
-      expiry: M.dep ? { status: 'active', expires_at: new Date(Date.now() + 9.5 * 86400000).toISOString().replace(/\.\d+Z$/, 'Z'), hours_left: 228, host_report: { status: 'active', generated_at: new Date().toISOString() } } : null, mapping: M.dep && M.dep.phase === 'ready' ? M.mapping : null, cleanup_enabled: false, pending_plan: M.authed ? M.plan : null, cleanup_pending: M.authed ? M.cleanup : null };
+      expiry: M.dep ? { status: 'active', expires_at: new Date(Date.now() + (M.extended ? 49.5 : 29.5) * 86400000).toISOString().replace(/\.\d+Z$/, 'Z'), hours_left: (M.extended ? 49.5 : 29.5) * 24, host_report: { status: 'active', generated_at: new Date().toISOString() }, extendable: !M.extended, extension_days: 20, extended_at: M.extended || null } : null, mapping: M.dep && M.dep.phase === 'ready' ? M.mapping : null, cleanup_enabled: false, pending_plan: M.authed ? M.plan : null, cleanup_pending: M.authed ? M.cleanup : null };
   }
   const configView = () => ({ exists: M.configExists, values: { ...values }, fields, locked: !!M.dep, realms: REALMS, portal: PORTAL, realm_pinned: 'eu', locations: [], location_validated: false, admin_edit: !!M.admin,
     locked_reason: M.dep ? `Deployment ${M.dep.deployment_id} is active. Footprint parameters are locked until it is cleaned up.` : '' });
@@ -1221,6 +1222,7 @@ body:not(.is-admin) .admin-only{display:none !important}
       return { schedule: M.schedule };
     }
     if (path === '/api/schedule/stop') { M.schedule = null; return { schedule: null }; }
+    if (path === '/api/expiry/extend') { M.extended = new Date().toISOString().replace(/\.\d+Z$/, 'Z'); return { expiry: state().expiry }; }
     if (path === '/api/readiness') { await new Promise(r => setTimeout(r, 1400)); M.readiness = readiness(); return M.readiness; }
     if (path === '/api/job/stop') { if (M.job && M.job.running) { M.job.running = false; M.job.returncode = 130; M.job.ended = now(); M.job.lines.push('Deployment interrupted. Checkpointed resources were not deleted.'); } return { stopped: true }; }
     const r = path.match(/^\/api\/run\/([a-z]+)$/);
@@ -2287,6 +2289,13 @@ function renderStatus(x) {
     // Checks the engine ran before READY: saved in the checkpoint, not re-run by the live check.
     ...Object.entries(d.service_checks || {}).map(([k, c]) => [`Saved check · ${k}`, `${c.ok ? '✓' : '✗'} ${c.detail || ''}${c.observed_at ? ` (${c.observed_at})` : ''}`]),
   ].map(([k, v]) => fact(k, v)).join('') : '<div class="empty" style="grid-column:1/-1">No resources recorded.</div>');
+  // Lifetime: shown to everyone; one extension per deployment (platform.extension_days, default 20).
+  const e = x.s.expiry, until = t => t ? t.replace('T', ' ').replace('Z', ' UTC') : '';
+  setHTML($('#expiryBox'), !d || !e?.expires_at ? '' : e.extendable
+    ? banner('', 'clock', `Lifetime: until ${esc(until(e.expires_at))}`, `Need it longer for this POC? You can extend it once by ${esc(e.extension_days)} days.`, `<button class="btn sm" id="extendBtn">Extend by ${esc(e.extension_days)} days</button>`)
+    : e.extended_at ? banner('', 'clock', `Lifetime: until ${esc(until(e.expires_at))}`, `Extended on ${esc(until(e.extended_at))}. A deployment can be extended once; ask the administrator if you need more time.`) : '');
+  const eb = $('#extendBtn');
+  if (eb) { gate(eb, x.running, 'An operation is running'); eb.onclick = () => busy(eb, 'Extending…', async () => { try { const r = await wsApi('/expiry/extend', { method: 'POST', body: {} }); toast(`Extended: the deployment now runs until ${esc(until(r.expiry?.expires_at))}`); await refresh(); } catch (err) { reportError(err); } }); }
   const cleanupOn = !!x.s.cleanup_enabled;
   setHTML($('#cleanupText'), cleanupOn
     ? 'Deletes and verifies this deployment\'s AWS VPN connections, customer gateways, demo client (if any) and security groups; the shared VPC/VGW stays. The NIOS-XaaS service in the Infoblox Portal is <b>not</b> deleted automatically, and cleanup finishes once it is verified gone. A cleaned deployment cannot be resumed.'
@@ -2300,7 +2309,7 @@ function expiryText(e) {
   if (!e?.expires_at) return 'Not recorded (older deployment)';
   const h = e.hours_left, when = `${e.expires_at.replace('T', ' ').replace('Z', ' UTC')}`;
   const left = h <= 0 ? 'expired: cleanup due' : h < 48 ? `${Math.round(h)} h left` : `${Math.round(h / 24)} days left`;
-  return `${when} · ${left}${e.host_report ? ` · host scan: ${e.host_report.status}` : ''}`;
+  return `${when} · ${left}${e.host_report && isAdmin() ? ` · host scan: ${e.host_report.status}` : ''}${e.extended_at ? ' · extended' : ''}`;
 }
 function statusSource(x) {
   const s = x.s, mins = s.verified_at ? Math.max(0, Math.round((Date.now() / 1000 - s.verified_at) / 60)) : null;

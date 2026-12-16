@@ -148,7 +148,7 @@ class Inventory(Base):
     def test_inventory_shows_account_phase_and_expiry_without_secrets(self):
         r = self.make("alice"); now = time.time()
         demo_account.save(r["path"], {"name": "ACME Bank", "id": "1001"})
-        checkpoint(r["path"], "demo-1", "ready", iso(now - 9.5 * 86400), service_location="AWS Europe (Frankfurt)")
+        checkpoint(r["path"], "demo-1", "ready", iso(now - 29.5 * 86400), service_location="AWS Europe (Frankfurt)")
         checkpoint(r["path"], "demo-0", "cleaned", iso(now - 20 * 86400))
         inv = self.dw.inventory(self.dw.registered("alice"), now)
         self.assertEqual(inv["account_label"], "ACME Bank")

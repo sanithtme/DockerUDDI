@@ -851,11 +851,11 @@ def _select_deployment(a):
     raise RuntimeError('No resumable deployment found. Use deploy --new (or deploy --dry-run --new) to intentionally create a new deployment.')
 
 def _expires_at(existing_state,c):
-    """UTC expiry: kept once recorded, else creation + platform.lifetime_days (default 10). Reported by the host's
+    """UTC expiry: kept once recorded, else creation + platform.lifetime_days (default 30). Reported by the host's
     expiry scanner; deletion stays manual while cleanup is disabled."""
     st=existing_state or {}
     if st.get('expires_at'): return st['expires_at']
-    days=int((c.get('platform') or {}).get('lifetime_days',10))
+    days=int((c.get('platform') or {}).get('lifetime_days',30))
     created=st.get('created_at')
     import calendar
     base=calendar.timegm(time.strptime(created,'%Y-%m-%dT%H:%M:%SZ')) if created else time.time()

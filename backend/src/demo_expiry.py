@@ -15,7 +15,7 @@ Environment:
   INFOBLOX_DEMO_EXPIRY_ROOTS  colon-separated users directories
                               (default: /var/lib/infoblox-nios-xaas-demo-mvp/users:/var/lib/infoblox-nios-xaas-demo/users)
   INFOBLOX_DEMO_SHARED_DIR    shared directory for the report (default /var/lib/infoblox-nios-xaas-demo-shared)
-  INFOBLOX_DEMO_LIFETIME_DAYS default lifetime for records without expires_at (default 10)
+  INFOBLOX_DEMO_LIFETIME_DAYS default lifetime for records without expires_at (default 30)
 """
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ from pathlib import Path
 
 DEFAULT_ROOTS = '/var/lib/infoblox-nios-xaas-demo-mvp/users:/var/lib/infoblox-nios-xaas-demo/users'
 DUE_SOON = 48 * 3600
+DEFAULT_LIFETIME_DAYS = 30     # platform.lifetime_days default (was 10 until 2026-12-16)
+EXTENSION_DAYS = 20            # platform.extension_days default: one extension per deployment
 DONE = {'cleaned'}
 
 
@@ -43,7 +45,7 @@ def _iso(t):
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t))
 
 
-def expiry_of(state, lifetime_days=10):
+def expiry_of(state, lifetime_days=DEFAULT_LIFETIME_DAYS):
     """Expiry time (epoch) of a checkpoint: expires_at, else created_at + lifetime; None if neither is known."""
     t = _ts(state.get('expires_at'))
     if t:
@@ -52,7 +54,7 @@ def expiry_of(state, lifetime_days=10):
     return c + lifetime_days * 86400 if c else None
 
 
-def classify(state, now, lifetime_days=10):
+def classify(state, now, lifetime_days=DEFAULT_LIFETIME_DAYS):
     exp = expiry_of(state, lifetime_days)
     if exp is None:
         return 'unknown-expiry', None
@@ -61,7 +63,7 @@ def classify(state, now, lifetime_days=10):
     return ('due-soon' if exp - now <= DUE_SOON else 'active'), exp
 
 
-def scan(roots, now=None, lifetime_days=10):
+def scan(roots, now=None, lifetime_days=DEFAULT_LIFETIME_DAYS):
     now = now or time.time(); out = []
     for root in roots:
         root = Path(root)
@@ -92,7 +94,7 @@ def main(argv=None):
     ap.add_argument('--no-write', action='store_true', help='do not write <shared>/expiry-report.json')
     a = ap.parse_args(argv)
     roots = [r for r in os.environ.get('INFOBLOX_DEMO_EXPIRY_ROOTS', DEFAULT_ROOTS).split(':') if r]
-    lifetime = int(os.environ.get('INFOBLOX_DEMO_LIFETIME_DAYS', '10'))
+    lifetime = int(os.environ.get('INFOBLOX_DEMO_LIFETIME_DAYS', str(DEFAULT_LIFETIME_DAYS)))
     now = time.time(); rows = scan(roots, now, lifetime)
     report = {'generated_at': _iso(now), 'lifetime_days': lifetime, 'cleanup': 'disabled (report only)', 'deployments': rows}
     if not a.no_write:
