@@ -247,9 +247,16 @@ class IpamManager:
                 want = int(self.z.lease_time_seconds or 0)
                 have = (subnet.get("dhcp_config") or {}).get("lease_time")
                 if want and have != want:
-                    res.notes.append(f"{label}: DHCP lease time {have or 'inherited'} -> {want}s")
-                    if not dry_run:
-                        self.client.patch(subnet["id"], self._lease_body(subnet))
+                    if dry_run:
+                        res.notes.append(f"{label}: DHCP lease time {have or 'inherited'} -> {want}s")
+                    else:
+                        # Best effort: a refused lease time is reported, it never blocks the DHCP network step.
+                        try:
+                            self.client.patch(subnet["id"], self._lease_body(subnet))
+                            res.notes.append(f"{label}: DHCP lease time {have or 'inherited'} -> {want}s")
+                        except DdiApiError as exc:
+                            res.notes.append(f"{label}: DHCP lease time not changed ({exc}); leases keep the "
+                                             "server's lease time")
             for rng in spec.ranges:
                 rl = f"{rng.start}-{rng.end}"
                 found = None if (space is None or subnet is None) else self._find_range(rng, space_id)
@@ -269,20 +276,15 @@ class IpamManager:
         return res
 
     def _lease_body(self, subnet: dict[str, Any] | None) -> dict[str, Any]:
-        """dhcp_config.lease_time (seconds) with an inheritance override, so the subnet keeps its own lease time
-        instead of the IP space's or server's default. Existing dhcp_config values are kept (merged), because
-        a PATCH replaces the nested object. Empty when ipam.lease_time_seconds is 0. Field names follow the
-        Universal DDI IPAM subnet schema; not yet confirmed against a live tenant."""
+        """Only dhcp_config.lease_time (seconds) and its inheritance override, so the subnet keeps its own lease
+        time instead of the IP space's or server's default. Nothing read back from the subnet is sent: observed
+        live 2026-12-18, echoing the subnet's dhcp_config was refused with HTTP 400 "The field
+        abandoned_reclaim_time cannot be set". Empty when ipam.lease_time_seconds is 0."""
         want = int(self.z.lease_time_seconds or 0)
         if not want:
             return {}
-        cfg = dict((subnet or {}).get("dhcp_config") or {})
-        cfg["lease_time"] = want
-        inh = dict((subnet or {}).get("inheritance_sources") or {})
-        dc = dict(inh.get("dhcp_config") or {})
-        dc["lease_time"] = {"action": "override"}
-        inh["dhcp_config"] = dc
-        return {"dhcp_config": cfg, "inheritance_sources": inh}
+        return {"dhcp_config": {"lease_time": want},
+                "inheritance_sources": {"dhcp_config": {"lease_time": {"action": "override"}}}}
 
     def _create_subnet(self, spec: SubnetSpec, space_id: str) -> dict[str, Any]:
         body = {"space": space_id, "address": spec.address, "cidr": spec.cidr, "name": spec.name,

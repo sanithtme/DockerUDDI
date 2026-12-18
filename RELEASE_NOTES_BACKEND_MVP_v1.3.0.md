@@ -201,7 +201,9 @@ Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
 - **Setting:** `telemetry_integration.dhcp.lease_hours`. It is administrator-managed and appears in the GUI under Advanced.
   - Range 1–168 hours; 0 keeps the server default.
   - It becomes `ipam.lease_time_seconds` in the generated telemetry config.
-- **Existing deployments:** the next mapping run updates their subnet. That is "Check mapping" in step 4, a DHCP run, or `demo map`. Other `dhcp_config` values on the subnet are kept.
+- **Existing deployments:** the next mapping run updates their subnet. That is "Check mapping" in step 4, a DHCP run, or `demo map`.
+  - The PATCH sends only `dhcp_config.lease_time` and its override. Echoing the subnet's read-back `dhcp_config` was refused live with HTTP 400 "The field abandoned_reclaim_time cannot be set".
+  - A refused lease time is reported as a note and never fails the DHCP network step.
   - Leases already handed out keep their old length until they are renewed.
 - **Not verified live:** the field names follow the Universal DDI IPAM subnet schema, but they have not been tested against a live tenant. Check the lease's end time in the Portal after the next DHCP run.
 - **Tests:** `tests/test_dhcp_lease_time.py`. `tests/test_ipam.py` now expects the lease fields in the subnet body.

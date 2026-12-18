@@ -57,6 +57,7 @@ class FakeDdi:
                         "hostname": "demo-2", "state": "used"}]
         self.nios_space_names = set()  # ip spaces reported as provider_type "nios"
         self.ignore_dhcp_host = False  # emulate UDDIST-3407: dhcp_host accepted but not recorded
+        self.refuse_lease_patch = False  # emulate a tenant that refuses the lease time change
         self.host_space = {}  # a DHCP host serves ONE ip space, fixed by its first subnet
         self.log, self.listeners = [], []
         self.lock = threading.Lock()
@@ -218,6 +219,14 @@ def start_fake_ddi(**kw):
                         if k in body: state.subnets[sid][k] = body[k]
                     return self._send(200, {"result": state.subnets[sid]})
                 if rid in state.subnets and method == "PATCH":
+                    if state.refuse_lease_patch:
+                        return self._err(400, "The field lease_time cannot be set.")
+                    extra = set((body.get("dhcp_config") or {})) - {"lease_time"}
+                    if extra:   # observed live 2026-12-18 for a subnet's read-back dhcp_config
+                        return self._err(400, f"The field {sorted(extra)[0]} cannot be set.")
+                    body = dict(body)
+                    if "dhcp_config" in body:
+                        body["dhcp_config"] = {**(state.subnets[rid].get("dhcp_config") or {}), **body["dhcp_config"]}
                     state.subnets[rid].update(body)
                     return self._send(200, {"result": state.subnets[rid]})
                 if rid in state.subnets and method == "DELETE":

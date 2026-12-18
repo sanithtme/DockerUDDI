@@ -19,14 +19,26 @@ class LeaseTime(IpamCase):
         self.assertEqual(sn["dhcp_config"]["lease_time"], 28800)
         self.assertEqual(sn["inheritance_sources"]["dhcp_config"]["lease_time"], {"action": "override"})
 
-    def test_existing_subnet_is_corrected_and_other_settings_kept(self):
+    def test_existing_subnet_is_corrected_sending_only_the_lease_time(self):
         IpamManager(self.cfg(lease_time_seconds=0), sleep=lambda s: None).apply()
         sn = self.subnet()
         self.assertNotIn("dhcp_config", sn)
-        sn["dhcp_config"] = {"lease_time": 3600, "allow_unknown": True}
+        # read-back fields such as abandoned_reclaim_time must never be echoed (HTTP 400 observed live)
+        sn["dhcp_config"] = {"lease_time": 3600, "abandoned_reclaim_time": 3600}
         res = IpamManager(self.cfg(), sleep=lambda s: None).apply()
-        self.assertEqual(self.subnet()["dhcp_config"], {"lease_time": 28800, "allow_unknown": True})
+        patches = [b for m, p, _q, b in self.state.log if m == "PATCH"]
+        self.assertEqual(patches[-1], {"dhcp_config": {"lease_time": 28800},
+                                       "inheritance_sources": {"dhcp_config": {"lease_time": {"action": "override"}}}})
+        self.assertEqual(self.subnet()["dhcp_config"]["lease_time"], 28800)
         self.assertTrue(any("lease time 3600 -> 28800s" in n for n in res.notes))
+
+    def test_a_refused_lease_time_never_blocks_the_dhcp_network(self):
+        IpamManager(self.cfg(lease_time_seconds=0), sleep=lambda s: None).apply()
+        self.subnet()["dhcp_config"] = {"lease_time": 3600}
+        self.state.refuse_lease_patch = True
+        res = IpamManager(self.cfg(), sleep=lambda s: None).apply()      # no exception
+        self.assertEqual(res.subnets_existing, ["172.31.32.0/20"])
+        self.assertTrue(any("DHCP lease time not changed" in n for n in res.notes))
 
     def test_no_patch_when_already_right_or_disabled(self):
         IpamManager(self.cfg(), sleep=lambda s: None).apply()
