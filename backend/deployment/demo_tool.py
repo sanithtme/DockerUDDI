@@ -216,7 +216,7 @@ class CSP:
         return out,False
     def owned_endpoint(self,strict=False):
         """Exactly the endpoint owned by this deployment (by name/tag), never 'the first one'."""
-        items,complete=self.list_all('/api/universalinfra/v1/endpoints/',strict=strict)
+        items,complete=self.list_all('/api/universalinfra/v1/endpoints',strict=strict)
         owned=[e for e in items if endpoint_owned_by(e,self.depid)]
         if len(owned)>1:
             raise RuntimeError(f'AMBIGUOUS CSP STATE: {len(owned)} endpoints claim deployment {self.depid}. No CSP modification was attempted.')
@@ -755,7 +755,7 @@ def doctor(a):
     c=cfgload(a.config);validate(c); checks=[]; add=lambda *x,**k: checks.append(_chk(*x,**k))
     svc=c.get('services') or {}
     try:
-        csp=CSP(c['infoblox'],'doctor'); csp.get('/api/universalinfra/v1/endpoints/')
+        csp=CSP(c['infoblox'],'doctor'); csp.get('/api/universalinfra/v1/endpoints')
         add('Infoblox API (NIOS-XaaS endpoints)','pass',f'authenticated at {describe(csp.base)["url"]}')
         if svc.get('threat_defense_enabled',True):
             try: csp.policy(svc.get('security_policy')); add('Threat Defense security policy','pass','policy found')

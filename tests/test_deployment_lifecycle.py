@@ -147,7 +147,7 @@ class Discovery(ToolCase):
 
     def test_owned_endpoint_selected_among_unrelated(self):
         f = FakeCSP(self.t, self.DEP, {
-            "/api/universalinfra/v1/endpoints/": {"results": [self.ep("demo-other-1"), self.ep(self.DEP), self.ep("demo-other-2")]},
+            "/api/universalinfra/v1/endpoints": {"results": [self.ep("demo-other-1"), self.ep(self.DEP), self.ep("demo-other-2")]},
             "/api/universalinfra/v1/accesslocations": {"results": [
                 {"id": "al-other", "name": "Infoblox-Sales-demo-other-1-SITE", "endpoint_id": "x"},
                 {"id": "al-mine", "name": "something", "endpoint_id": f"{self.DEP}-id"}]}})
@@ -157,7 +157,7 @@ class Discovery(ToolCase):
         self.assertEqual(ips, ["3.3.3.3", "4.4.4.4"])
 
     def test_unrelated_endpoint_is_never_adopted(self):
-        f = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints/": {"result": self.ep("demo-20261118-142548-3a3e38")},
+        f = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints": {"result": self.ep("demo-20261118-142548-3a3e38")},
                                        "/api/universalinfra/v1/accesslocations": {"results": []}})
         with self.assertRaises(self.t.Missing):
             f.csp.discover(allow_partial=True)
@@ -165,15 +165,15 @@ class Discovery(ToolCase):
         self.assertIsNone(ep)
         self.assertTrue(complete, "discovery accepts a single-object response as the whole list")
         self.assertFalse(f.csp.owned_endpoint(strict=True)[1], "cleanup never treats a single-object response as proof of absence")
-        f2 = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints/": {"results": [self.ep("demo-x")]},
+        f2 = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints": {"results": [self.ep("demo-x")]},
                                         "/api/universalinfra/v1/accesslocations": {"results": []}})
         self.assertEqual(f2.csp.owned_endpoint(), (None, True))
 
     def test_tag_ownership_and_ambiguity(self):
         tagged = {"id": "e1", "name": "renamed", "tags": {"deployment-id": self.DEP}}
-        f = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints/": {"results": [tagged]}})
+        f = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints": {"results": [tagged]}})
         self.assertEqual(f.csp.owned_endpoint()[0]["id"], "e1")
-        f2 = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints/": {"results": [tagged, self.ep(self.DEP)]}})
+        f2 = FakeCSP(self.t, self.DEP, {"/api/universalinfra/v1/endpoints": {"results": [tagged, self.ep(self.DEP)]}})
         with self.assertRaisesRegex(RuntimeError, "AMBIGUOUS"):
             f2.csp.owned_endpoint()
 
@@ -208,12 +208,12 @@ class Discovery(ToolCase):
     def test_site_name_attached_to_another_endpoint_is_not_adopted(self):
         site = f"Infoblox-Sales-{self.DEP}-SITE"
         f = FakeCSP(self.t, self.DEP, {
-            "/api/universalinfra/v1/endpoints/": {"results": [self.ep(self.DEP)]},
+            "/api/universalinfra/v1/endpoints": {"results": [self.ep(self.DEP)]},
             "/api/universalinfra/v1/accesslocations": {"results": [{"id": "al-foreign", "name": site, "endpoint_id": "someone-else"}]}})
         ep, al, _ = f.csp.discover(allow_partial=True)
         self.assertIsNone(al)
         f2 = FakeCSP(self.t, self.DEP, {
-            "/api/universalinfra/v1/endpoints/": {"results": [self.ep(self.DEP)]},
+            "/api/universalinfra/v1/endpoints": {"results": [self.ep(self.DEP)]},
             "/api/universalinfra/v1/accesslocations": {"results": [{"id": "al-new", "name": site}]}})
         self.assertEqual(f2.csp.discover()[1]["id"], "al-new")
 
@@ -225,7 +225,7 @@ class Discovery(ToolCase):
             return {"results": [mine if calls["n"] == 1 else self.ep(self.DEP)]}
         f = FakeCSP(self.t, self.DEP, {})
         locations = {"results": [{"id": "al", "endpoint_id": f"{self.DEP}-id"}]}
-        f.csp.get = lambda path: endpoints() if path.startswith("/api/universalinfra/v1/endpoints/") else locations
+        f.csp.get = lambda path: endpoints() if path.startswith("/api/universalinfra/v1/endpoints") else locations
         f.csp.cfg = {"service_location": "X", "poll_interval_seconds": 0, "provision_timeout_seconds": 5}
         svc = {"dns": "10.20.1.3", "neighbours": ["10.20.1.4", "10.20.1.5"]}
         ep, al, ips, created = f.csp.ensure("eu-north-1", {"tunnel_inside_cidrs": ["169.254.21.0/30", "169.254.22.0/30"]}, ["a", "b"], svc)
@@ -453,14 +453,14 @@ class CspSafety(ToolCase):
     def test_list_pages_until_a_short_page(self):
         with mock.patch.object(self.t.CSP, "PAGE", 2):
             c = self.csp(lambda off: {"results": self.eps(2, off) if off < 4 else self.eps(1, off)})
-            items, complete = c.list_all("/api/universalinfra/v1/endpoints/")
+            items, complete = c.list_all("/api/universalinfra/v1/endpoints")
         self.assertEqual((len(items), complete), (5, True))
         self.assertEqual([p.split("?")[1] for p in c.calls], ["_limit=2&_offset=0", "_limit=2&_offset=2", "_limit=2&_offset=4"])
 
     def test_ignored_offset_cannot_prove_completeness(self):
         with mock.patch.object(self.t.CSP, "PAGE", 2):
             c = self.csp(lambda off: {"results": self.eps(2)})           # same page every time
-            items, complete = c.list_all("/api/universalinfra/v1/endpoints/")
+            items, complete = c.list_all("/api/universalinfra/v1/endpoints")
             self.assertEqual((len(items), complete), (2, False))
             with self.assertRaisesRegex(RuntimeError, "absence cannot be proven"):
                 c.discover()
@@ -471,8 +471,8 @@ class CspSafety(ToolCase):
 
     def test_paging_rejected_falls_back_but_never_proves_absence_for_cleanup(self):
         c = self.csp({"results": self.eps(3)}, status400=True)
-        self.assertEqual(c.list_all("/api/universalinfra/v1/endpoints/")[1], True)
-        self.assertEqual(c.list_all("/api/universalinfra/v1/endpoints/", strict=True)[1], False)
+        self.assertEqual(c.list_all("/api/universalinfra/v1/endpoints")[1], True)
+        self.assertEqual(c.list_all("/api/universalinfra/v1/endpoints", strict=True)[1], False)
 
     def test_create_is_recorded_before_the_provisioning_wait(self):
         seen = []

@@ -6,7 +6,7 @@ For whoever validates a controller before SEs use it. Everything below was teste
 
 | # | Check | How | Expected |
 |---|---|---|---|
-| R1 | CSP list paging | `GET /api/universalinfra/v1/endpoints/?_limit=2&_offset=0`, then `_offset=2` | Different pages; a short last page. If the API rejects or ignores the parameters, discovery falls back with a warning and cleanup can never record "verified absent". |
+| R1 | CSP list paging | `GET /api/universalinfra/v1/endpoints?_limit=2&_offset=0`, then `_offset=2` | Different pages; a short last page. If the API rejects or ignores the parameters, discovery falls back with a warning and cleanup can never record "verified absent". |
 | R2 | Readiness in each realm you use | Demo Center step 2 | Every card PASS or UNVERIFIED; 401/403 described correctly; DNS and TLS cards PASS. |
 | R3 | AWS check cards | Step 2 on the controller | Shared VPC, subnet, route table and VGW PASS; EC2 dry runs PASS; quotas PASS or UNVERIFIED. |
 | R4 | Stage service-location name | Infoblox Portal (Stage) service location list | Matches `config/service_locations.yaml` exactly. Add EU and Sydney names. |

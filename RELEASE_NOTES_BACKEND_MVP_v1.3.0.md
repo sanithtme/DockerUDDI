@@ -182,6 +182,19 @@ Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
 
 - Full demo, DNS queries, Threat Defense and DHCP are outlined pill buttons, filled green when selected.
 
+## Endpoint list path without trailing slash (2026-12-18, observed live)
+
+- **Symptom:** step 2 showed "Infoblox authentication: HTTP 404: API not available at this portal", and deployment was blocked, with a valid admin service API key.
+- **Cause:** on `csp.infoblox.com`, `GET /api/universalinfra/v1/endpoints/` returned 404, while `/api/universalinfra/v1/endpoints` returned 200 with the same key. `/api/atcfw/v1/account` and `/api/ddi/v1/ipam/ip_space` also returned 200.
+- **Fix:** every endpoint list call now uses `/api/universalinfra/v1/endpoints`. This covers:
+  - the readiness probe;
+  - `doctor`;
+  - the deploy engine's ownership discovery;
+  - the step 2 reconciliation.
+
+  Reads by ID keep `/endpoints/<id>`, which has not been retested live.
+- **Tests:** `tests/test_csp_paths.py` guards against a trailing slash on list calls. Test fakes updated.
+
 ## More DNS zones and DHCP ranges in step 2 (2026-12-16)
 
 - **Step 2** has a card "DNS zones & DHCP ranges" that the SE can edit. It sits below Services.

@@ -285,7 +285,7 @@ class EndpointViaSite(ToolCase):
 
     def csp(self, als, ep):
         c = object.__new__(self.t.CSP); c.depid = DEP; c.cfg = {}
-        lists = {"/api/universalinfra/v1/endpoints/": [], "/api/universalinfra/v1/accesslocations": als}
+        lists = {"/api/universalinfra/v1/endpoints": [], "/api/universalinfra/v1/accesslocations": als}
         c.list_all = lambda path, strict=False: (lists[path], True)
         self.got = []
         def get(path):

@@ -235,7 +235,7 @@ def _reconcile_state(st, cfg, key):
         def owned(ep):
             tagsets=[ep.get("tags") or {}, (ep.get("universal_service") or {}).get("tags") or {}]
             return ep.get("name")==expected or any(str(t.get("deployment-id") or t.get("DeploymentId") or "")==depid for t in tagsets)
-        r=get("/api/universalinfra/v1/endpoints/")
+        r=get("/api/universalinfra/v1/endpoints")
         if r.ok:
             ambiguous=False
             csp_ok=any(owned(e) for e in items(r.json()) if isinstance(e,dict))
@@ -372,7 +372,7 @@ def run_readiness():
     add("Infoblox portal","deployment","pass",f"{pv['label']} · {base}"+(" (pinned by installer)" if pv["pinned"] else ""))
     for name,state,detail in _portal_transport(base): add(name,"deployment",state,detail,"Check the controller's DNS, proxy and outbound HTTPS access")
     scheme=(cfg.get("infoblox") or {}).get("auth_scheme","Token")
-    st,detail,code=_probe("GET",base,"/api/universalinfra/v1/endpoints/",key,scheme=scheme)
+    st,detail,code=_probe("GET",base,"/api/universalinfra/v1/endpoints",key,scheme=scheme)
     auth_ok=st=="pass" or code==403
     add("Infoblox authentication","deployment","pass" if auth_ok else st,"Authenticated" if auth_ok else detail,"Verify the API key belongs to this realm's tenant")
     if auth_ok:

@@ -39,7 +39,7 @@ class Reconcile(unittest.TestCase):
         self.env.stop(); sys.modules.pop("demo_web.app", None); self.tmp.cleanup()
 
     def run_rec(self, st, endpoints=(), sites=(), by_id=None, cgws=None):
-        routes = {"/api/universalinfra/v1/endpoints/": Resp({"results": list(endpoints)}),
+        routes = {"/api/universalinfra/v1/endpoints": Resp({"results": list(endpoints)}),
                   "/api/universalinfra/v1/accesslocations": Resp({"results": list(sites)})}
         self.got = []
         def get(url, **kw):
