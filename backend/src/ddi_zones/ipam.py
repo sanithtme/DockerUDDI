@@ -244,6 +244,12 @@ class IpamManager:
                     res.notes.append(f"{label}: assigning {self.dhcp_host}")
                     if not dry_run:
                         self.client.patch(subnet["id"], {"dhcp_host": self.dhcp_host})
+                want = int(self.z.lease_time_seconds or 0)
+                have = (subnet.get("dhcp_config") or {}).get("lease_time")
+                if want and have != want:
+                    res.notes.append(f"{label}: DHCP lease time {have or 'inherited'} -> {want}s")
+                    if not dry_run:
+                        self.client.patch(subnet["id"], self._lease_body(subnet))
             for rng in spec.ranges:
                 rl = f"{rng.start}-{rng.end}"
                 found = None if (space is None or subnet is None) else self._find_range(rng, space_id)
@@ -262,9 +268,25 @@ class IpamManager:
                              "before requesting leases")
         return res
 
+    def _lease_body(self, subnet: dict[str, Any] | None) -> dict[str, Any]:
+        """dhcp_config.lease_time (seconds) with an inheritance override, so the subnet keeps its own lease time
+        instead of the IP space's or server's default. Existing dhcp_config values are kept (merged), because
+        a PATCH replaces the nested object. Empty when ipam.lease_time_seconds is 0. Field names follow the
+        Universal DDI IPAM subnet schema; not yet confirmed against a live tenant."""
+        want = int(self.z.lease_time_seconds or 0)
+        if not want:
+            return {}
+        cfg = dict((subnet or {}).get("dhcp_config") or {})
+        cfg["lease_time"] = want
+        inh = dict((subnet or {}).get("inheritance_sources") or {})
+        dc = dict(inh.get("dhcp_config") or {})
+        dc["lease_time"] = {"action": "override"}
+        inh["dhcp_config"] = dc
+        return {"dhcp_config": cfg, "inheritance_sources": inh}
+
     def _create_subnet(self, spec: SubnetSpec, space_id: str) -> dict[str, Any]:
         body = {"space": space_id, "address": spec.address, "cidr": spec.cidr, "name": spec.name,
-                "dhcp_host": self.dhcp_host, "tags": self._tags()}
+                "dhcp_host": self.dhcp_host, "tags": self._tags(), **self._lease_body(None)}
         try:
             subnet = self.client.create("ipam/subnet", body)
         except DdiApiError as exc:

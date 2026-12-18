@@ -182,6 +182,30 @@ Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
 
 - Full demo, DNS queries, Threat Defense and DHCP are outlined pill buttons, filled green when selected.
 
+## Full demo fits the asset cap; Administrator link without reload (2026-12-18, observed live)
+
+- **Symptom:** `demo traffic` failed the Normal DNS step and skipped every Threat Defense scenario. The error was "727 distinct IP stream(s) selected, above safety.max_assets_per_run=500".
+- **Cause:** 500 Asset Insights devices had 727 addresses between them, and each address is one IP stream.
+- **Fix:** the full demo now trims the run to the cap (`generators.dns.fit_to_stream_limit`) instead of refusing.
+  - Every device's first address is kept, then extra addresses until the cap is reached.
+  - The step prints how many streams were left out.
+  - The cap itself is unchanged. The granular `demo dns run` still refuses; it has `--limit` and `--chunk-size` for that.
+- **Administrator link:** the Demo Center re-reads `/api/health` every 30 s. An administrator code issued after the page loaded now shows the **Administrator** link in the rail without a reload.
+- **Tests:** `tests/test_stream_limit.py`.
+
+## DHCP lease time 8 hours (2026-12-18)
+
+- **What changed:** the demo subnet now carries its own DHCP lease time, 8 hours by default (`dhcp_config.lease_time` = 28800 s).
+  - It is sent with an inheritance override, so the IP space or server default (often 1 hour) does not replace it.
+  - Synthetic DHCP clients never release their leases, so a lease now stays visible in the Infoblox Portal for 8 hours.
+- **Setting:** `telemetry_integration.dhcp.lease_hours`. It is administrator-managed and appears in the GUI under Advanced.
+  - Range 1–168 hours; 0 keeps the server default.
+  - It becomes `ipam.lease_time_seconds` in the generated telemetry config.
+- **Existing deployments:** the next mapping run updates their subnet. That is "Check mapping" in step 4, a DHCP run, or `demo map`. Other `dhcp_config` values on the subnet are kept.
+  - Leases already handed out keep their old length until they are renewed.
+- **Not verified live:** the field names follow the Universal DDI IPAM subnet schema, but they have not been tested against a live tenant. Check the lease's end time in the Portal after the next DHCP run.
+- **Tests:** `tests/test_dhcp_lease_time.py`. `tests/test_ipam.py` now expects the lease fields in the subnet body.
+
 ## `demo resume` and Resume in the GUI (2026-12-18)
 
 - **CLI:** `demo resume [--deployment-id ID]` continues the workspace's active deployment from its last checkpoint.

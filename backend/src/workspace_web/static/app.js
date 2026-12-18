@@ -161,6 +161,7 @@ const CFG_ADVANCED = [
   ['telemetry_integration.dhcp.cidr', 'DHCP scope override: prefix length', 'number', {}],
   ['telemetry_integration.dhcp.range_start', 'DHCP scope override: range start', 'text', {}],
   ['telemetry_integration.dhcp.range_end', 'DHCP scope override: range end', 'text', {}],
+  ['telemetry_integration.dhcp.lease_hours', 'DHCP lease time (hours)', 'number', { help: 'Lease time set on the demo subnet, so leases stay visible in the Infoblox Portal. Default 8; 1 to 168; 0 keeps the server default. Applied by the next mapping or DHCP run.' }],
   ['telemetry_integration.dhcp.relay_agent_ip', 'DHCP relay address (blank = this controller)', 'text', { help: 'DHCP cannot cross the VPN as a broadcast, so the controller relays it. Detected automatically.' }],
 ];
 const SCENARIOS = [
@@ -1557,6 +1558,12 @@ function trackJob() {
 let timer = null;
 async function refresh() {
   if (S.mode === 'portal' && S.install && !S.install.done) await pollInstall();
+  // Re-read /api/health every 30 s, so an administrator code issued after the page loaded shows the
+  // "Administrator" link without a reload (and a removed code hides it).
+  if (S.mode === 'portal' && Date.now() - (S.healthAt || 0) > 30000) {
+    S.healthAt = Date.now();
+    try { const h = await api('/api/health'); const changed = h.admin_login !== S.health?.admin_login || h.admin !== S.health?.admin; S.health = h; if (changed) renderRailFoot(); } catch { /* keep the last health */ }
+  }
   if (base()) {
     try { S.state = await wsApi('/state'); S.stateErr = null; }
     catch (e) { S.state = null; S.stateErr = e.message; }

@@ -81,7 +81,9 @@ class Apply(IpamCase):
         self.assertEqual(posts["ip_space"], {"name": "asset-insights-ddi-demo", "tags": tags})
         space_id = next(iter(self.state.spaces))
         self.assertEqual(posts["subnet"], {"space": space_id, "address": "172.31.32.0", "cidr": 20,
-                                           "name": "vpc-demo", "dhcp_host": HOST, "tags": tags})
+                                           "name": "vpc-demo", "dhcp_host": HOST, "tags": tags,
+                                           "dhcp_config": {"lease_time": 28800},   # 8 h default lease time
+                                           "inheritance_sources": {"dhcp_config": {"lease_time": {"action": "override"}}}})
         self.assertEqual(posts["range"], {"space": space_id, "start": "172.31.47.100", "end": "172.31.47.120",
                                           "name": "demo-range", "tags": tags})  # host comes from the subnet
         self.assertEqual(next(iter(self.state.ranges.values()))["dhcp_host"], HOST)

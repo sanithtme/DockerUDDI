@@ -214,6 +214,8 @@ def start_fake_ddi(**kw):
                                           "cidr": body["cidr"], "name": body.get("name", ""),
                                           "tags": body.get("tags"), "dhcp_host": "" if ignored else host,
                                           "provider_type": space["provider_type"]}
+                    for k in ("dhcp_config", "inheritance_sources"):
+                        if k in body: state.subnets[sid][k] = body[k]
                     return self._send(200, {"result": state.subnets[sid]})
                 if rid in state.subnets and method == "PATCH":
                     state.subnets[rid].update(body)

@@ -174,10 +174,25 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
                 "enabled": True, "ip_space": ip_space_name(state["deployment_id"]), "create_ip_space": True,
                 "legacy_ip_spaces": legacy_ip_space_names(state["deployment_id"]),
                 "wait_seconds": int(dhcp.get("wait_seconds", 60)),
+                # Lease time on the demo subnet (default 8 h; telemetry_integration.dhcp.lease_hours, 0 = server default).
+                "lease_time_seconds": lease_seconds(dhcp),
                 "subnets": [{"address": subnet, "cidr": int(scope["cidr"]), "name": dhcp.get("subnet_name", "demo-subnet"),
                              "ranges": ranges}],
             }
     return cfg
+
+
+def lease_seconds(dhcp: dict) -> int:
+    """DHCP lease time in seconds from telemetry_integration.dhcp.lease_hours: 8 by default, at least 1 hour,
+    at most 7 days; 0 leaves the server default."""
+    raw = dhcp.get("lease_hours", 8)
+    try:
+        hours = float(raw)
+    except (TypeError, ValueError):
+        print(f"DHCP lease_hours {raw!r} is not a number; using 8", file=sys.stderr); hours = 8.0
+    if hours == 0:
+        return 0
+    return int(min(max(hours, 1.0), 168.0) * 3600)
 
 
 def ip_space_name(deployment_id: str) -> str:

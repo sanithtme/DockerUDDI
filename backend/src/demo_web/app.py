@@ -467,6 +467,7 @@ CONFIG_FIELDS={
     "telemetry_integration.dhcp.cidr":{"admin":True,"type":"int","min":8,"max":30},
     "telemetry_integration.dhcp.range_start":{"admin":True,"type":"ip"},
     "telemetry_integration.dhcp.range_end":{"admin":True,"type":"ip"},
+    "telemetry_integration.dhcp.lease_hours":{"admin":True,"type":"int","min":0,"max":168,"optional":True},
     # The DHCP scope is derived from the relay (the controller) per deployment, in the deployment's own IP space
     # (named after the deployment ID); the values here apply only when the administrator sets a scope that contains it.
     "telemetry_integration.dhcp.relay_agent_ip":{"admin":True,"type":"ip","optional":True},

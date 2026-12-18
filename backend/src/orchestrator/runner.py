@@ -16,7 +16,7 @@ from demo_core.errors import ConfigError, DemoError, NotVerifiedError, SafetyErr
 from demo_core.models import Asset, utcnow_iso
 from generators.dhcp import (build_dhcp_provider, dora_totals, format_totals, run_dhcp_operation, send_problems,
                              synthetic_clients, verify_leases)
-from generators.dns import DNSTrafficGenerator
+from generators.dns import DNSTrafficGenerator, fit_to_stream_limit
 from generators.threat_defense import ThreatDefenseGenerator
 from generators.tide import TideClient, save_snapshot, snapshot_path
 from ddi_zones import IpamManager, ZoneManager
@@ -238,6 +238,12 @@ class DemoOrchestrator:
                 dns_gen = DNSTrafficGenerator(self.cfg)
                 settings = dns_settings(self.cfg, provider, duration=opts.duration,
                                         rate_per_asset=opts.rate, dry_run=opts.dry_run)
+                # Assets with several addresses can give more IP streams than safety.max_assets_per_run (observed:
+                # 500 assets -> 727 streams, which made DNS fail and every TD scenario skip). Fit the run to the cap.
+                stream_assets, left_out = fit_to_stream_limit(assets or [], self.cfg.safety.max_assets_per_run)
+                cap_note = (f"{left_out} extra address stream(s) left out to stay within "
+                            f"safety.max_assets_per_run={self.cfg.safety.max_assets_per_run} "
+                            "(each device's first address is kept)") if left_out else ""
 
                 def dns(r: StepResult) -> None:
                     if opts.skip_dns:
@@ -246,8 +252,10 @@ class DemoOrchestrator:
                     if not assets:
                         r.status, r.detail = "skipped", "no eligible assets"
                         return
-                    summary = dns_gen.run(assets, dns_gen.selector_for_profile("normal"), settings,
-                                          label="normal")
+                    summary = dns_gen.run(stream_assets, dns_gen.selector_for_profile("normal"), settings,
+                                          label="normal", extra_notes=[cap_note] if cap_note else None)
+                    if cap_note:
+                        self.emit(f"   ! {cap_note}")
                     record_run(ledger, summary)
                     r.data = summary.to_dict()
                     r.status = "ok" if summary.failed == 0 and summary.total else "warn"
@@ -294,7 +302,7 @@ class DemoOrchestrator:
                     ran, skipped = [], []
                     for name in wanted:
                         try:
-                            summary = td.run(name, assets, settings)
+                            summary = td.run(name, stream_assets, settings)
                         except (ConfigError, SafetyError) as exc:
                             if explicit:
                                 raise

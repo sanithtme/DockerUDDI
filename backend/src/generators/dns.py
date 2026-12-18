@@ -167,6 +167,33 @@ def expand_ip_streams(assets: list[Asset]) -> list[Asset]:
     return list(by_ip.values())
 
 
+def fit_to_stream_limit(assets: list[Asset], limit: int) -> tuple[list[Asset], int]:
+    """Keep the full demo within safety.max_assets_per_run instead of refusing it.
+
+    Returns (assets, left_out). When the distinct IP streams fit, the assets are returned unchanged. Otherwise one
+    single-IP copy per stream is returned, at most ``limit``: every asset's first address comes first, then extra
+    addresses, so as many devices as possible appear in the reports. The safety cap itself is never raised. The
+    granular `dns run` still refuses (it has --limit and --chunk-size)."""
+    streams = expand_ip_streams(assets)
+    if limit <= 0 or len(streams) <= limit:
+        return assets, 0
+    first: list[Asset] = []
+    extra: list[Asset] = []
+    seen: set[str] = set()
+    for a in assets:
+        if not a.dns_eligible:
+            continue
+        for i, addr in enumerate(x for x in (a.ips or [a.ip or ""]) if x):
+            if addr in seen:
+                continue
+            seen.add(addr)
+            v4 = ":" not in addr
+            (first if i == 0 else extra).append(replace(a, ip=addr, ips=[addr], ipv4=addr if v4 else None,
+                                                        ipv6=None if v4 else addr))
+    picked = (first + extra)[:limit]
+    return picked, len(streams) - len(picked)
+
+
 def edns_options_for(asset: Asset, s: "DNSRunSettings") -> list[dnswire.EdnsOption]:
     """Client-attribution options for one asset: source IP (and MAC when known)."""
     opts: list[dnswire.EdnsOption] = [(s.edns_ip_option, ipaddress.ip_address(asset.ip or "").packed)]

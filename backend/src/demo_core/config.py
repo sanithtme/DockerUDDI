@@ -290,6 +290,9 @@ class IpamConfig:
     dhcp_host: str | None = None  # optional override; otherwise auto-resolved from dhcp.server
     managed_tag: str = "asset-insights-ddi-demo"
     wait_seconds: float = 60.0  # DHCP config takes about a minute to reach the host
+    # DHCP lease time set on each demo subnet (dhcp_config.lease_time, seconds). 8 hours so leases stay visible in the
+    # Infoblox Portal during a working day; 0 = leave the server/IP space default (often 1 hour).
+    lease_time_seconds: int = 28800
     verify_tls: bool = True
     timeout: float = 30.0
     max_attempts: int = 4

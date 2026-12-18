@@ -69,3 +69,5 @@ telemetry_integration:
     ip_space: unified-sales-demo
     # relay_agent_ip should be an address reachable through the Cloud VPN from NIOS-XaaS.
     # relay_agent_ip: 10.10.1.50
+    # Lease time set on the demo subnet (hours, 1-168; 0 = server default). Applied by the next mapping or DHCP run.
+    lease_hours: 8
