@@ -222,6 +222,7 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor")
     p = sub.add_parser("deploy"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--new", action="store_true"); p.add_argument("--deployment-id")
+    p = sub.add_parser("resume"); p.add_argument("--deployment-id")
     p = sub.add_parser("status"); p.add_argument("--deployment-id")
     p = sub.add_parser("cleanup"); p.add_argument("--deployment-id")
     p = sub.add_parser("migrate-realm"); p.add_argument("--deployment-id", required=True)
@@ -236,8 +237,12 @@ def main() -> int:
         raise RuntimeError(f"User config not found: {config}. Run demo init first.")
 
     if a.cmd == "doctor": return deploy_cmd(config, ["doctor"])
-    if a.cmd == "deploy":
-        rest = ["deploy"] + (["--dry-run"] if a.dry_run else []) + (["--new"] if a.new else []) + (["--deployment-id", a.deployment_id] if a.deployment_id else [])
+    if a.cmd in ("deploy", "resume"):
+        if a.cmd == "resume":   # the active deployment only: never a saved plan, never a new one
+            a.dry_run = False
+            rest = ["resume"] + (["--deployment-id", a.deployment_id] if a.deployment_id else [])
+        else:
+            rest = ["deploy"] + (["--dry-run"] if a.dry_run else []) + (["--new"] if a.new else []) + (["--deployment-id", a.deployment_id] if a.deployment_id else [])
         rc = deploy_cmd(config, rest)
         if rc == 0 and not a.dry_run:
             try:

@@ -182,6 +182,30 @@ Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
 
 - Full demo, DNS queries, Threat Defense and DHCP are outlined pill buttons, filled green when selected.
 
+## `demo resume` and Resume in the GUI (2026-12-18)
+
+- **CLI:** `demo resume [--deployment-id ID]` continues the workspace's active deployment from its last checkpoint.
+  - It never runs a saved plan and never starts a new deployment.
+  - It refuses a cleaned or unknown ID, and refuses when several deployments are active. In each case it makes no changes.
+  - After DEMO READY it maps the DNS zone and DHCP scope, as `demo deploy` does.
+- **GUI, step 3:** an existing deployment now shows **Resume deployment** even when checks fail that only matter for a new deployment:
+  - VPN connections on the shared VGW;
+  - free service networks and tunnel ranges;
+  - VPN and customer gateway quotas.
+
+  Any other failed check shows "Resume blocked" and names the check.
+- **Backend enforcement:** `POST /api/run/deploy {"resume": true}` enforces the same rule (`demo_web.RESUME_NOT_REQUIRED`). It requires an active deployment whose ownership is verified, and resumes exactly that deployment. The engine still re-checks VGW room before creating VPNs.
+- **GUI, step 4:** "Connectivity attention required" and "Last deploy run failed" have their own **Resume deployment** button, so an SE without controller access can resume from the browser.
+- **Tests:** `tests/test_resume_command.py`.
+
+## Resume after a BGP timeout no longer blocked by the shared-VGW check (2026-12-18, observed live)
+
+- **Symptom:** a deployment in `bgp-attention` showed "Deployment blocked: VPN connections on the shared VGW" in step 3, in place of **Resume deployment**.
+- **Cause:** the `doctor` card counted the deployment's own 2 VPNs as used and still asked for 2 more: 8 foreign + 2 own on a 10-slot VGW. The deploy-time guard already excluded the deployment's own VPNs.
+- **Fix:** `doctor` passes this workspace's active deployment (`own_active_deployment_id()`, None when there is none or the records are ambiguous). A resume needs no extra slots. A new deployment still needs 2.
+- **Bottom bar:** says "Step N needs attention" instead of "Step N complete" when the step is not done. For example, step 3 after a BGP timeout.
+- **Tests:** two new cases in `tests/test_traffic_execution.py`.
+
 ## Endpoint list path without trailing slash (2026-12-18, observed live)
 
 - **Symptom:** step 2 showed "Infoblox authentication: HTTP 404: API not available at this portal", and deployment was blocked, with a valid admin service API key.

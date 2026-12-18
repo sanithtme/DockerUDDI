@@ -410,6 +410,15 @@ def run_readiness():
     rec=_reconcile_state(_active_state(),cfg,key) if auth_ok else None
     return done(dep_ok,traffic_verified,rec)
 
+# Checks that only matter when a deployment has to create new VPNs or reserve new networks. An existing deployment
+# being resumed already holds them, so these never block Resume. The engine still re-checks the VGW room itself.
+RESUME_NOT_REQUIRED={"VPN connections on the shared VGW","Free service networks and tunnel ranges","VPN and customer gateway quotas"}
+
+def resume_blockers(gate):
+    """Failed deployment checks that also block resuming an existing deployment."""
+    return [c for c in (gate or {}).get("checks",[]) if c.get("scope")=="deployment" and c.get("state")=="fail"
+            and c.get("name") not in RESUME_NOT_REQUIRED]
+
 def start_job(action, args=None, *, label=None, kind=None):
     global _current
     args=args or []
@@ -1064,9 +1073,20 @@ class H(BaseHTTPRequestHandler):
                 if action=="deploy":
                     # Backend-authoritative gate: never trust a previous browser readiness result.
                     gate=run_readiness()
-                    if not gate.get("deployment_ready"):
-                        blockers=[c for c in gate.get("checks",[]) if c.get("scope")=="deployment" and c.get("state")=="fail"]
-                        return self._json({"error":"Deployment blocked by backend prerequisite check","blockers":blockers},412)
+                    resume=bool(body.get("resume")) and not body.get("new") and not body.get("dry_run")
+                    blockers=resume_blockers(gate) if resume else ([] if gate.get("deployment_ready") else
+                             [c for c in gate.get("checks",[]) if c.get("scope")=="deployment" and c.get("state")=="fail"])
+                    if blockers:
+                        return self._json({"error":"Resume blocked by backend prerequisite check" if resume else "Deployment blocked by backend prerequisite check","blockers":blockers},412)
+                    if resume:
+                        st=_active_state()
+                        if not st: return self._json({"error":"No active deployment to resume in this workspace"},409)
+                        rec=gate.get("reconciliation") or {}
+                        if rec.get("state")!="verified":
+                            return self._json({"error":"Resume blocked until existing deployment ownership/state is fully verified","reconciliation":rec},409)
+                        # `demo deploy --deployment-id <active>` resumes exactly that deployment (same as `demo resume`);
+                        # the job keeps action "deploy" so the GUI tracks its progress like any deploy run.
+                        return self._json(start_job("deploy",["--deployment-id",st["deployment_id"]],label=f"Resume deployment {st['deployment_id']}",kind="deploy"),202)
                     rec=gate.get("reconciliation") or {}
                     if body.get("new") and rec.get("state") in {"verified","partial"}:
                         return self._json({"error":"Existing deployment record requires resume/review; new deployment blocked","reconciliation":rec},409)

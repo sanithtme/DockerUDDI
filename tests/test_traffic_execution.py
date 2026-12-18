@@ -219,6 +219,23 @@ class VgwRoom(Harness):
         r = self.t._vgw_vpn_room(self.platform(vpns(9, "demo-a") + vpns(1, DEP)), "vgw-1", DEP)
         self.assertTrue(r["ok"]); self.assertEqual((r["used"], r["need"]), (9, 1))
 
+    def test_doctor_does_not_count_the_workspaces_own_vpns(self):
+        # Observed live 2026-12-18: 8 foreign + 2 own VPNs on a 10-slot VGW; doctor reported FAIL and step 3 hid Resume.
+        p = self.platform(vpns(8, "demo-a") + vpns(2, DEP))
+        with mock.patch.object(self.t, "active_states", return_value=[{"deployment_id": DEP, "phase": "bgp-attention"}]):
+            self.assertEqual(self.t.own_active_deployment_id(), DEP)
+            r = self.t._vgw_vpn_room(p, "vgw-1", self.t.own_active_deployment_id())
+        self.assertTrue(r["ok"]); self.assertEqual((r["used"], r["need"]), (8, 0))
+        src = Path(self.t.__file__).read_text(encoding="utf-8")
+        self.assertIn("_vgw_vpn_room(p,vgw,own_active_deployment_id())", src)
+
+    def test_own_deployment_id_none_when_absent_or_ambiguous(self):
+        with mock.patch.object(self.t, "active_states", return_value=[]):
+            self.assertIsNone(self.t.own_active_deployment_id())
+        two = [{"deployment_id": DEP}, {"deployment_id": "demo-20261201-000000-aaaaaa"}]
+        with mock.patch.object(self.t, "active_states", return_value=two):
+            self.assertIsNone(self.t.own_active_deployment_id())
+
     def test_raised_quota_is_read_from_service_quotas(self):
         r = self.t._vgw_vpn_room(self.platform(vpns(12), quota=20), "vgw-1")
         self.assertTrue(r["ok"]); self.assertIn("12/20", r["detail"]); self.assertIn("Service Quotas", r["detail"])

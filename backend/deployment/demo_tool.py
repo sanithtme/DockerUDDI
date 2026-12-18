@@ -634,6 +634,13 @@ def active_states():
     """Resumable deployments: everything except cleaned / aws-cleaned."""
     return [x for x in _all_states() if x.get('phase') not in INACTIVE_PHASES]
 
+def own_active_deployment_id():
+    """This workspace's active deployment ID, or None when there is none or the records are ambiguous. doctor uses it
+    so the shared-VGW room check does not count the deployment's own VPNs (a resume reuses them), as the deploy guard
+    already does. Observed live 2026-12-18: without it, a bgp-attention deployment showed 'Deployment blocked'."""
+    ids={x.get('deployment_id') for x in active_states() if x.get('deployment_id')}
+    return ids.pop() if len(ids)==1 else None
+
 def reserved_states():
     """Deployments whose networks must stay reserved: anything not fully cleaned (a CSP service may still exist)."""
     return [x for x in _all_states() if x.get('phase')!='cleaned']
@@ -778,7 +785,7 @@ def doctor(a):
             add('Shared VGW attached to the VPC','fail' if vgw.startswith('<') else 'pass',
                 'no managed VGW attached; the administrator must attach one' if vgw.startswith('<') else vgw)
             if not vgw.startswith('<'):
-                room=_vgw_vpn_room(p,vgw)
+                room=_vgw_vpn_room(p,vgw,own_active_deployment_id())
                 if room is None: add('VPN connections on the shared VGW','unverified','VPN connections not readable (ec2:DescribeVpnConnections)')
                 else: add('VPN connections on the shared VGW','pass' if room['ok'] else 'fail',room['detail'])
         pool=ipaddress.ip_network(c['platform']['service_network_pool']['cidr']); prefix=int(c['platform']['service_network_pool'].get('prefix',24))
@@ -1242,10 +1249,34 @@ def _cleanup_locked(c,st,depid):
     print('  PSKs and the deployment record are retained until then; its service network stays reserved.')
     raise SystemExit(EXIT_ATTENTION)
 
+def resume(a):
+    """Resume this workspace's active deployment, never a saved plan and never a new one. It continues from the last
+    checkpoint and reuses everything already created (same as 'deploy' on an active deployment)."""
+    active=active_states()
+    if a.deployment_id:
+        if not any(x.get('deployment_id')==a.deployment_id for x in active):
+            st=_load_state(a.deployment_id)
+            why=f"is {st.get('phase')}" if st else 'is not recorded in this workspace'
+            raise RuntimeError(f'Deployment {a.deployment_id} {why}; there is nothing to resume. No changes made.')
+        depid=a.deployment_id
+    elif not active:
+        raise RuntimeError('No deployment to resume in this workspace. Start one with: demo deploy --new '
+                           '(or deploy a saved plan with: demo deploy). No changes made.')
+    elif len(active)>1:
+        raise RuntimeError('Multiple active deployments exist in this workspace: '+', '.join(x['deployment_id'] for x in active)
+                           +'. Choose one with: demo resume --deployment-id <id>. No changes made.')
+    else:
+        depid=active[0]['deployment_id']
+    phase=(_load_state(depid) or {}).get('phase')
+    print(f'Resuming deployment {depid} from phase {phase}: existing resources are reused, nothing new is planned.',flush=True)
+    a.deployment_id=depid; a.new=False; a.dry_run=False
+    return deploy(a)
+
 def main():
     ap=argparse.ArgumentParser();ap.add_argument('--config',default='config.yaml');sp=ap.add_subparsers(dest='cmd',required=True)
     x=sp.add_parser('doctor');x.set_defaults(fn=doctor)
     x=sp.add_parser('deploy');x.add_argument('--dry-run',action='store_true');x.add_argument('--deployment-id');x.add_argument('--new',action='store_true',help='intentionally create a new deployment instead of resuming/reconciling');x.set_defaults(fn=deploy)
+    x=sp.add_parser('resume',help='resume the active deployment from its last checkpoint');x.add_argument('--deployment-id');x.set_defaults(fn=resume)
     x=sp.add_parser('status');x.add_argument('--deployment-id');x.set_defaults(fn=status)
     x=sp.add_parser('cleanup');x.add_argument('--deployment-id');x.set_defaults(fn=cleanup)
     x=sp.add_parser('migrate-realm',help='verify and record the realm of a legacy deployment record');x.add_argument('--deployment-id',required=True);x.set_defaults(fn=migrate_realm)

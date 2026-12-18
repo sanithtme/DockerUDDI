@@ -9,7 +9,7 @@ from demo_identity import identity, secure_workspace, secure_file
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE = Path(os.environ.get("INFOBLOX_DEMO_WORKSPACE", str(Path.home() / ".infoblox-demo"))).expanduser().resolve()
-DEPLOY_COMMANDS = {"readiness", "doctor", "deploy", "status", "cleanup", "migrate-realm", "configure-telemetry", "traffic", "telemetry"}
+DEPLOY_COMMANDS = {"readiness", "doctor", "deploy", "resume", "status", "cleanup", "migrate-realm", "configure-telemetry", "traffic", "telemetry"}
 WEB_PID = WORKSPACE / "web-server.pid"
 WEB_LOG = WORKSPACE / "logs" / "web-server.log"
 
@@ -136,7 +136,7 @@ def main() -> int:
     # "demo web foreground" as their command. The web server performs its own workspace checks.
     if argv and argv[0] == "web": return _web_cli(argv[1:])
     if not argv or argv == ["--help"] or argv == ["-h"]:
-        print(f"""usage: demo COMMAND [options]\n\nInfoblox NIOS-XaaS Demo Backend MVP\n\nRuntime workspace: {WORKSPACE}\n\nFirst use:\n  demo setup\n  demo workspace\n\nDeployment:\n  demo readiness\n  demo deploy --dry-run --new\n  demo deploy --new\n  demo deploy\n  demo status\n  demo cleanup          (disabled in this release)\n\nTraffic:\n  demo traffic\n\nBrowser UI (reach through SSM port forwarding):\n  demo web start | stop | status | restart\n"""); return 0
+        print(f"""usage: demo COMMAND [options]\n\nInfoblox NIOS-XaaS Demo Backend MVP\n\nRuntime workspace: {WORKSPACE}\n\nFirst use:\n  demo setup\n  demo workspace\n\nDeployment:\n  demo readiness\n  demo deploy --dry-run --new\n  demo deploy --new\n  demo deploy\n  demo resume          (continue the active deployment from its last checkpoint)\n  demo status\n  demo cleanup          (disabled in this release)\n\nTraffic:\n  demo traffic\n\nBrowser UI (reach through SSM port forwarding):\n  demo web start | stop | status | restart\n"""); return 0
     try: secure_workspace(create=False)
     except RuntimeError as e: print(f"ERROR: {e}", file=sys.stderr); return 2
     if not WORKSPACE.exists(): print("ERROR: User workspace does not exist. Run: demo setup", file=sys.stderr); return 2

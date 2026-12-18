@@ -1521,6 +1521,10 @@ function wsApi(path, opt) {
   return api(b + path, opt);
 }
 
+// Checks that only matter when new VPNs or networks are needed; an existing deployment being resumed already holds
+// them (mirrors demo_web.RESUME_NOT_REQUIRED, which the backend enforces).
+const RESUME_NOT_REQUIRED = new Set(['VPN connections on the shared VGW', 'Free service networks and tunnel ranges', 'VPN and customer gateway quotas']);
+const failedChecks = r => (r?.checks || []).filter(c => c.scope === 'deployment' && cstate(c) === 'fail').map(c => c.name);
 function derive() {
   const s = S.state || {}, r = s.readiness || null, d = s.deployment || null, j = s.job || null;
   const phase = d?.phase || null, running = !!j?.running;
@@ -1533,6 +1537,7 @@ function derive() {
     failed: !!(j && !j.running && j.action === 'deploy' && j.kind !== 'plan' && j.returncode != null && j.returncode !== 0 && j.returncode !== EXIT_ATTENTION),
     authed: !!s.credentials?.infoblox_api_key_configured,
     depReady: !!r?.deployment_ready, trafficReady: !!r?.traffic_ready,
+    resumeBlockers: failedChecks(r).filter(n => !RESUME_NOT_REQUIRED.has(n)),
     rec: s.reconciliation?.state, cfgExists: !!s.config_exists, connected: !!S.state,
   };
 }
@@ -1648,14 +1653,17 @@ function stepStates(x) {
 }
 // "Continue" bar at the bottom of steps 1, 2, 4 and 5: the next step opens only when this one has succeeded.
 function renderNext(x) {
-  const u = unlocked(x);
+  const u = unlocked(x), st = stepStates(x);
   $$('.nextbar').forEach(el => {
     const i = STEPS.findIndex(s => s.id === el.dataset.nextFor), nx = STEPS[i + 1];
     if (!nx) return;
     if (el.dataset.nextFor === 'access' && u.params) { setHTML(el, ''); el.hidden = true; return; }   // the Services form has its own Save and continue
     el.hidden = false;
+    // "Complete" only when this step really is; a step in attention (e.g. BGP timeout in step 3) may still open the next one.
+    const done = st[el.dataset.nextFor] === 'done';
     setHTML(el, u[nx.id]
-      ? `<div class="nb-text">${ico('check', 16)}<span><b>Step ${i + 1} complete.</b> Next: ${esc(nx.title)}.</span></div><button class="btn primary" data-goto="${nx.id}">Continue to step ${i + 2}: ${esc(nx.title)} →</button>`
+      ? (done ? `<div class="nb-text">${ico('check', 16)}<span><b>Step ${i + 1} complete.</b> Next: ${esc(nx.title)}.</span></div><button class="btn primary" data-goto="${nx.id}">Continue to step ${i + 2}: ${esc(nx.title)} →</button>`
+        : `<div class="nb-text">${ico('alert', 16)}<span><b>Step ${i + 1} needs attention.</b> You can still open ${esc(nx.title)}.</span></div><button class="btn" data-goto="${nx.id}">Open step ${i + 2}: ${esc(nx.title)} →</button>`)
       : `<div class="nb-text locked">${ico('lock', 16)}<span><b>Step ${i + 2}, ${esc(nx.title)}, is locked.</b> It opens when ${esc(LOCK_WHEN[nx.id])}.</span></div><button class="btn" disabled>Continue to step ${i + 2} →</button>`);
   });
 }
@@ -1897,7 +1905,7 @@ const CHECK_GROUPS = [
   { title: 'NIOS-XaaS, DNS, DHCP and Threat Defense', ico: 'cloud', names: ['NIOS-XaaS API access', 'Licences and entitlements', 'DNS API access', 'DHCP / IPAM API access', 'Threat Defense security policy'],
     ok: () => 'The key can create the service and manage its DNS zone, DHCP scope and security policy' },
   { title: 'AWS shared network and VPN room', ico: 'router', names: ['AWS identity', 'Shared VPC, subnet and route table', 'Shared VGW attached to the VPC', 'VPN connections on the shared VGW', 'Free service networks and tunnel ranges', 'EC2 permissions (dry run)', 'VPN and customer gateway quotas'],
-    ok: cs => { const v = cs.find(c => c.name === 'VPN connections on the shared VGW'), m = String(v?.detail || '').match(/(\d+)\/(\d+) VPN/); return `Shared network ready${m ? ` · VPN gateway ${m[1]} of ${m[2]} slots used, this deployment needs 2` : ''}`; } },
+    ok: cs => { const v = cs.find(c => c.name === 'VPN connections on the shared VGW'), m = String(v?.detail || '').match(/(\d+)\/(\d+) VPN/); const n = String(v?.detail || '').match(/needs (\d+) more/); return `Shared network ready${m ? ` · VPN gateway ${m[1]} of ${m[2]} slots used by other deployments, this deployment needs ${n ? n[1] : 2} more` : ''}`; } },
   { title: 'Demo traffic', ico: 'wave', names: ['Asset Insights API access', 'TIDE API access', 'Traffic helpers', 'Traffic path from this controller'],
     ok: () => 'Devices, threat intelligence and traffic senders available from this controller' },
 ];
@@ -2137,9 +2145,11 @@ function provDecision(x) {
   if (!x.connected) return banner('bad', 'alert', 'Workspace unreachable', esc(S.stateErr || 'Connecting…'));
   if (!x.authed) return banner('warn', 'key', 'API key required', 'Validate the Infoblox API key and API access first.', goto('access', 'Go to step 2', 'primary'));
   if (!x.r) return banner('warn', 'shield', 'API access not checked', 'Run validation so the backend can confirm deployment prerequisites.', goto('access', 'Validate now', 'primary'));
-  if (!x.depReady) {
-    const failed = (x.r.checks || []).filter(c => c.scope === 'deployment' && cstate(c) === 'fail').map(c => c.name);
-    return banner('bad', 'alert', 'Deployment blocked', `These prerequisites did not pass: <b>${esc(failed.join(', '))}</b>.`, goto('access', 'Review access checks'));
+  if (x.d && !x.ready && x.resumeBlockers.length) {
+    return banner('bad', 'alert', 'Resume blocked', `Deployment <b class="mono">${esc(x.d.deployment_id)}</b> is kept, but these prerequisites must pass before it can resume: <b>${esc(x.resumeBlockers.join(', '))}</b>.`, goto('access', 'Review access checks'));
+  }
+  if (!x.d && !x.depReady) {
+    return banner('bad', 'alert', 'Deployment blocked', `These prerequisites did not pass: <b>${esc(failedChecks(x.r).join(', '))}</b>.`, goto('access', 'Review access checks'));
   }
   if (x.rec === 'partial') return banner('bad', 'alert', 'Review required', 'Only part of the saved deployment could be verified. No deployment changes are allowed until the ownership/state issue is resolved.');
   if (x.running) return banner('run', 'sync', `Running: ${esc(x.j.label)}`, 'Follow progress here and in the live console. Closing the browser does not stop the job.', '<button class="btn sm" id="dStop">Interrupt</button>');
@@ -2241,7 +2251,7 @@ function renderProvision(x) {
   const bind = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
   bind('#dPlan', () => deploy({ new: true, dry_run: true }, $('#dPlan')));
   bind('#dNew', () => deploy({ new: true }, $('#dNew')));
-  bind('#dResume', () => deploy({}, $('#dResume')));
+  bind('#dResume', () => deploy({ resume: true }, $('#dResume')));
   bind('#dSaved', () => deploy({}, $('#dSaved')));
   bind('#dStop', stopJob);
 }
@@ -2252,6 +2262,11 @@ async function deploy(body, btn) {
 }
 
 /* ------------------------------------------------------------------ 5 status */
+// Resume button for step 4 (the same action as step 3), plus a link to the progress view.
+function resumeButtons(x) {
+  const off = x.running ? 'disabled title="Another operation is running"' : x.resumeBlockers.length ? `disabled title="${esc('Blocked: ' + x.resumeBlockers.join(', '))}"` : '';
+  return `<button class="btn sm primary" id="sResume" ${off}>Resume deployment</button><button class="btn sm" data-goto="provision">View progress</button>`;
+}
 function renderStatus(x) {
   const d = x.d, ban = $('#statusBanner');
   if (!base()) ban.innerHTML = banner('warn', 'box', 'No workspace selected', '', '<button class="btn sm" data-goto="install">Go to step 1</button>');
@@ -2272,9 +2287,11 @@ function renderStatus(x) {
   else if (x.s.expiry?.status === 'expired') ban.innerHTML = banner('warn', 'alert', 'Past its lifetime: cleanup due', `Deployment <b class="mono">${esc(d.deployment_id)}</b> expired ${esc(expiryText(x.s.expiry))}. Automatic cleanup is disabled in this release: ask the controller administrator for a reviewed cleanup. Its resources keep running and billing until then.`);
   else if (x.ready) ban.innerHTML = banner('ok', 'check', 'DEMO READY', `Deployment <b class="mono">${esc(d.deployment_id)}</b> · service IP <b class="mono">${esc(d.service_ip)}</b> · updated ${esc(d.last_updated_at || '—')}`);
   else if (x.unconfirmed) ban.innerHTML = unconfirmedBanner(x, '<button class="btn sm" data-goto="provision">Go to step 3</button>');
-  else if (x.attention) ban.innerHTML = banner('warn', 'alert', 'Connectivity attention required', `${esc(d.last_error || 'BGP readiness timeout')}. State is preserved; resume from step 3 after fixing connectivity.`, '<button class="btn sm" data-goto="provision">Go to step 3</button>');
-  else if (x.failed) ban.innerHTML = banner('bad', 'x', 'Last deploy run failed', `Exit code ${esc(x.j.returncode)} at “${esc(phaseTitle(nextPhase(x.phase)))}”. Resume from step 3.`, '<button class="btn sm" data-goto="provision">Go to step 3</button>');
+  else if (x.attention) ban.innerHTML = banner('warn', 'alert', 'Connectivity attention required', `${esc(d.last_error || 'BGP readiness timeout')}. State is preserved: once connectivity is fixed, resume. It reuses this deployment and creates nothing new.`, resumeButtons(x));
+  else if (x.failed) ban.innerHTML = banner('bad', 'x', 'Last deploy run failed', `Exit code ${esc(x.j.returncode)} at “${esc(phaseTitle(nextPhase(x.phase)))}”. Resuming continues from the last completed stage.`, resumeButtons(x));
   else ban.innerHTML = banner(x.deploying ? 'run' : 'warn', 'sync', x.deploying ? 'Provisioning in progress' : 'Deployment incomplete', `Current stage: <b>${esc(phaseTitle(x.phase))}</b>`, '<button class="btn sm" data-goto="provision">View progress</button>');
+  const sr = $('#sResume');
+  if (sr) sr.onclick = () => { deploy({ resume: true }, sr); go('provision'); };
 
   // Prefer the live AWS observation from the last reconciliation; otherwise the checkpoint's saved telemetry.
   const states = phaseStates(x), liveTel = x.s.live?.tunnels || [], tel = liveTel.length ? liveTel : (d?.vpn_telemetry || []);
