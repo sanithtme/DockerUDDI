@@ -51,7 +51,7 @@ telemetry_integration:
   zones:
     enabled: true
     zones:
-      - fqdn: demo.internal.
+      - fqdn: acmesystems.com.     # each deployment gets <short id>.acmesystems.com
         comment: unified demo zone
         records:
           - {name: host1, type: A, rdata: {address: 10.99.0.10}, ttl: 300}

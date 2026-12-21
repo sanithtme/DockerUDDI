@@ -29,13 +29,13 @@ DEP = "demo-20261210-143817-3b1f8e"
 class ZoneName(unittest.TestCase):
     def test_per_deployment_zone(self):
         z = ud.deployment_zones(ud.DEFAULT_ZONES, DEP)
-        self.assertEqual(z[0]["fqdn"], "3b1f8e.demo.internal.")
+        self.assertEqual(z[0]["fqdn"], "3b1f8e.acmesystems.com.")
         self.assertEqual([r["name"] for r in z[0]["records"]], ["host1", "host2"])
-        self.assertEqual(ud.DEFAULT_ZONES[0]["fqdn"], "demo.internal.")          # template untouched
+        self.assertEqual(ud.DEFAULT_ZONES[0]["fqdn"], "acmesystems.com.")          # template untouched
 
     def test_idempotent(self):
         once = ud.deployment_zones(ud.DEFAULT_ZONES, DEP)
-        self.assertEqual(ud.deployment_zones(once, DEP)[0]["fqdn"], "3b1f8e.demo.internal.")
+        self.assertEqual(ud.deployment_zones(once, DEP)[0]["fqdn"], "3b1f8e.acmesystems.com.")
 
 
 class Scope(unittest.TestCase):
@@ -69,8 +69,8 @@ class TelemetryConfig(unittest.TestCase):
             st = {"deployment_id": DEP, "service_ip": "10.20.8.3", "portal_url": "https://csp.infoblox.com"}
             with mock.patch.object(ud, "check_state", return_value="https://csp.infoblox.com"):
                 cfg = ud.build_telemetry_config(p, st)
-        self.assertEqual(cfg["zones"]["zones"][0]["fqdn"], "3b1f8e.demo.internal.")
-        self.assertIn("host1.3b1f8e.demo.internal", cfg["dns"]["normal_domains"])
+        self.assertEqual(cfg["zones"]["zones"][0]["fqdn"], "3b1f8e.acmesystems.com.")
+        self.assertIn("host1.3b1f8e.acmesystems.com", cfg["dns"]["normal_domains"])
         self.assertEqual(cfg["ipam"]["ip_space"], DEP)
         self.assertEqual(cfg["ipam"]["subnets"][0]["address"], "10.10.1.0")
         self.assertEqual(cfg["ipam"]["subnets"][0]["ranges"][0], {"start": "10.10.1.200", "end": "10.10.1.220", "name": "demo-range"})

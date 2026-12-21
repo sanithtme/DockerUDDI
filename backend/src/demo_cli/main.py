@@ -18,7 +18,7 @@ from demo_core.config import Config, load_config
 from demo_core.errors import ConfigError, DemoError
 from demo_core.models import Asset
 from generators.dhcp import (OPERATIONS, DRADHCPProvider, NativeDHCPProvider, build_dhcp_provider, default_mac_prefix,
-                             dora_totals, format_totals, run_dhcp_operation, send_problems, synthetic_clients,
+                             dora_totals, format_totals, run_dhcp_operation, scope_ranges, send_problems, synthetic_clients,
                              synthetic_mac, verify_leases)
 from generators.dns import DNSTrafficGenerator, RunSummary, edns_options_for, expand_ip_streams
 from generators.domains import StaticDomainSelector, parse_domain_entries
@@ -526,7 +526,8 @@ def cmd_dhcp_synthetic(cfg: Config, args: argparse.Namespace) -> int:
         _ensure_dhcp_network(cfg, args.dry_run)
 
     clients = synthetic_clients(args.count, start=args.start, mac_prefix=args.mac_prefix,
-                                hostname_prefix=args.hostname_prefix or cfg.dhcp.hostname_prefix)
+                                hostname_prefix=args.hostname_prefix or cfg.dhcp.hostname_prefix,
+                                ranges=scope_ranges(cfg))   # spread over every range of the scope
 
     state_dir = Path(args.state_dir)
     state_dir.mkdir(parents=True, exist_ok=True)

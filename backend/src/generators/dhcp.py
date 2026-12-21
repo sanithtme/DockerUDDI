@@ -350,6 +350,9 @@ class DRADHCPProvider(DHCPProvider):
         cmd = self._common(asset, self.cfg.binary)
         if self.cfg.send_hostname and asset.hostname and asset.hostname.isascii() and len(asset.hostname) <= 63:
             cmd += ["-O", f"12:{asset.hostname.encode().hex()}"]  # option 12, documented form
+        want = preferred_address(asset)
+        if want:   # option 50 in DISCOVER only (vendored dras patch); REQUEST carries the offered address as usual
+            cmd += ["-O", f"50:{ipaddress.IPv4Address(want).packed.hex()}"]
         cmd += ["-o", str(lease_file)] + self.cfg.extra_args
         if self.cfg.verbose:
             cmd.append("-v")
@@ -522,7 +525,8 @@ class NativeDHCPProvider(DHCPProvider):
     # -- operations
     def _discover(self, sock, relay: str, asset: Asset) -> tuple[W.Packet | None, int]:
         xid = W.new_xid()
-        pkt = W.build_packet(W.DISCOVER, asset.mac or "", xid, giaddr=relay, hostname=self._hostname(asset))
+        pkt = W.build_packet(W.DISCOVER, asset.mac or "", xid, giaddr=relay, hostname=self._hostname(asset),
+                             requested_ip=preferred_address(asset))
         return self._exchange(sock, pkt, xid, asset.mac or "", {W.OFFER}), xid
 
     def discover(self, asset: Asset) -> DHCPResult:
@@ -667,12 +671,57 @@ def synthetic_mac(prefix: str, index: int) -> str:
     return ":".join(f"{x:02x}" for x in head + tail)
 
 
-def synthetic_clients(count: int, start: int = 1, hostname_prefix: str = "demo-dhcp", mac_prefix: str | None = None) -> list[Asset]:
-    """Generated DHCP client identities, independent of Asset Insights (same rule for the CLI and the full demo)."""
+RANGE_INDEX_STEP = 1000   # clients for the k-th extra range use MAC/host numbers k*1000+1, k*1000+2, ...
+
+
+def synthetic_clients(count: int, start: int = 1, hostname_prefix: str = "demo-dhcp", mac_prefix: str | None = None,
+                      ranges: list[tuple[str, str]] | None = None) -> list[Asset]:
+    """Generated DHCP client identities, independent of Asset Insights (same rule for the CLI and the full demo).
+
+    With more than one range in the scope, clients are spread over them round-robin so every range gets leases:
+    the n-th client of range k asks for that range's n-th address (DHCP option 50 in DISCOVER, RFC 2131 4.3.1; the
+    server offers it if free, otherwise another one, and the address actually granted is recorded). Clients of the
+    first range keep numbers start, start+1, ... (their existing leases stay theirs); clients of the k-th extra range
+    use start+k*1000+n, so they are new clients without a lease elsewhere that the server would hand back instead."""
     prefix = mac_prefix or default_mac_prefix()
-    return [Asset(asset_id=f"{hostname_prefix}-{i:04d}", hostname=f"{hostname_prefix}-{i:04d}", mac=synthetic_mac(prefix, i),
-                  macs=[synthetic_mac(prefix, i)], device_type="synthetic-dhcp-client", source="synthetic", tags=["demo-synthetic"])
-            for i in range(start, start + count)]
+
+    def client(i: int, want: str | None = None) -> Asset:
+        return Asset(asset_id=f"{hostname_prefix}-{i:04d}", hostname=f"{hostname_prefix}-{i:04d}", mac=synthetic_mac(prefix, i),
+                     macs=[synthetic_mac(prefix, i)], device_type="synthetic-dhcp-client", source="synthetic",
+                     tags=["demo-synthetic"], ip=want, ipv4=want, ips=[want] if want else [])
+
+    usable = []
+    for lo, hi in ranges or []:
+        try:
+            a, b = ipaddress.IPv4Address(lo), ipaddress.IPv4Address(hi)
+        except ValueError:
+            continue
+        if a <= b:
+            usable.append((a, b))
+    if len(usable) < 2:
+        return [client(i) for i in range(start, start + count)]
+    out = []
+    for j in range(count):
+        k, n = j % len(usable), j // len(usable)
+        lo, hi = usable[k]
+        want = lo + n
+        out.append(client(start + k * RANGE_INDEX_STEP + n, str(want) if want <= hi else None))
+    return out
+
+
+def scope_ranges(cfg: Config) -> list[tuple[str, str]]:
+    """(start, end) of every range of the demo DHCP scope, in config order (default range first)."""
+    out = []
+    for sn in getattr(cfg.ipam, "subnets", None) or []:
+        for r in (sn.get("ranges") if isinstance(sn, dict) else None) or []:
+            if isinstance(r, dict) and r.get("start") and r.get("end"):
+                out.append((str(r["start"]), str(r["end"])))
+    return out
+
+
+def preferred_address(asset: Asset) -> str | None:
+    """The address a synthetic client asks for (option 50 in DISCOVER), or None."""
+    return asset.ipv4 if asset.source == "synthetic" and asset.ipv4 else None
 
 
 # --------------------------------------------------------------------------- checks before sending

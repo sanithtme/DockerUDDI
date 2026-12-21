@@ -23,7 +23,7 @@ For whoever validates a controller before SEs use it. Everything below was teste
 | D1 | `demo deploy --dry-run --new`, then deploy the plan, on Stage at the listed location | READY only after BGP, routes and DNS pass; `service_checks` saved with all three. |
 | D2 | UPDATE keeps ownership tags | After deploy, read the universal service back: `managed-by` and `deployment-id` tags present, name unchanged. |
 | D3 | Route check | The shared route table has an active route to the service IP via the VGW. |
-| D4 | DNS check | `service_dns_check` answer recorded; `dig @<service-ip> host1.demo.internal` from the controller works. |
+| D4 | DNS check | `service_dns_check` answer recorded; `dig @<service-ip> host1.<short id>.acmesystems.com` from the controller works. |
 | D5 | Interrupt during provisioning | Stop the job after CREATE; resume waits for the same endpoint; no second universal service. |
 | D6 | Two concurrent deployments (two runtimes, two realms) | Different service networks and tunnel CIDRs; both recorded in `allocations.db`. |
 | D7 | BGP attention | If BGP does not come up: exit 3, "Connectivity attention" with the reason, resumable. |
@@ -41,7 +41,7 @@ For whoever validates a controller before SEs use it. Everything below was teste
 | T3b | DHCP with zero Asset Insights assets | `demo traffic` shows "Assets discovered: 0", DNS/TD SKIPPED, the DHCP stage still runs and reports the totals. |
 | T3c | Earlier IP space | On a deployment whose DHCP host was assigned to `demo-demo-<id>` by an older release, `demo ipam apply --dry-run` shows that space as existing and the note "using this deployment's earlier IP space". |
 | T3d | Checks before sending | With UDP 67 held by another process, or the relay set to an address the host does not own, the run stops with that reason and sends nothing. |
-| T5 | DNS and DHCP mapping | After READY, `demo map` (automatic in the Demo Center) creates `<short id>.demo.internal` on this deployment's DNS host and both names answer authoritatively from the service IP; the IP space named after the deployment holds the controller's subnet with range .200-.220 on its DHCP host; step 5 shows both cards as Mapped; a second deployment gets its own zone and IP space. |
+| T5 | DNS and DHCP mapping | After READY, `demo map` (automatic in the Demo Center) creates `<short id>.acmesystems.com` on this deployment's DNS host and both names answer authoritatively from the service IP; the IP space named after the deployment holds the controller's subnet with range .200-.220 on its DHCP host; step 5 shows both cards as Mapped; a second deployment gets its own zone and IP space. |
 | T4 | Two runtimes sending DHCP | The second waits for the host-wide lock instead of failing on UDP 67. |
 
 ## Verified Access publication (only if published; see docs/PUBLIC_ACCESS_VERIFIED_ACCESS.md)

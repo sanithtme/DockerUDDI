@@ -769,13 +769,40 @@ def launch_traffic(action, body):
 # The SE picks how often a run repeats and for how long. The schedule lives in this container, so it keeps running
 # with the browser closed. It never outlives the deployment's expiry, runs only while the deployment is confirmed
 # READY and the API key is held (a restarted container waits for the key), and never overlaps another job.
+# Default: once a deployment is confirmed READY and the key is held, the full demo repeats every hour until the
+# deployment expires (telemetry_integration.schedule_every_minutes, 0 = no default). The default is applied once per
+# deployment: after the SE sets or stops a schedule, it is never re-created for that deployment.
 SCHEDULE_ACTIONS={"traffic":"Full demo","dns":"DNS queries","td":"Threat Defense","dhcp":"DHCP"}
 SCHEDULE_EVERY_MIN=(60,480,720,1440)      # every 1, 8, 12 or 24 hours
-SCHEDULE_HOURS=(24,72,168,240)            # 1, 3 or 7 days, or 10 = until the deployment expires (capped anyway)
+UNTIL_EXPIRY=0                            # hours=0: until the deployment expires (follows an extension)
+SCHEDULE_HOURS=(24,72,168,UNTIL_EXPIRY,240)   # 240 = the older "until expiry" value, treated as UNTIL_EXPIRY
+DEFAULT_SCHEDULE_EVERY=60
 _schedule=None
 _sched_lock=threading.RLock()
 
 def _schedule_file(): return WORKSPACE/"state"/"schedule.json"
+def _schedule_marker(): return WORKSPACE/"state"/"schedule-default.json"
+
+def _default_every():
+    """Minutes between default full-demo runs (config telemetry_integration.schedule_every_minutes), 0 = off."""
+    v=((_config() or {}).get("telemetry_integration") or {}).get("schedule_every_minutes",DEFAULT_SCHEDULE_EVERY)
+    try: v=int(v)
+    except (TypeError,ValueError): return DEFAULT_SCHEDULE_EVERY
+    return v if v==0 or v in SCHEDULE_EVERY_MIN else DEFAULT_SCHEDULE_EVERY
+
+def _default_handled(dep_id):
+    try: return json.loads(_schedule_marker().read_text()).get("deployment_id")==dep_id
+    except (OSError,ValueError,AttributeError): return False
+
+def _mark_default_handled(dep_id, how):
+    p=_schedule_marker(); p.parent.mkdir(parents=True,exist_ok=True); tmp=p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"deployment_id":dep_id,"how":how,"at":time.time()})+"\n"); os.chmod(tmp,0o600); os.replace(tmp,p)
+
+def _until(st, hrs, now):
+    import demo_expiry
+    exp=demo_expiry.expiry_of(st,_lifetime_days())
+    if hrs in (UNTIL_EXPIRY,240): return exp or now+240*3600
+    return min(now+hrs*3600,exp) if exp else now+hrs*3600
 
 def _save_schedule():
     p=_schedule_file()
@@ -797,11 +824,11 @@ def schedule_view(now=None):
     s=_schedule
     if not s: return None
     now=now or time.time()
-    v={k:s.get(k) for k in ("action","body","every_minutes","hours","created_at","until","next_at","runs","last","waiting","deployment_id")}
+    v={k:s.get(k) for k in ("action","body","every_minutes","hours","created_at","until","next_at","runs","last","waiting","deployment_id","auto")}
     v.update(label=SCHEDULE_ACTIONS[s["action"]],next_in=max(0,int(s["next_at"]-now)))
     return v
 
-def set_schedule(action, body, every_minutes, hours, now=None):
+def set_schedule(action, body, every_minutes, hours, now=None, auto=False):
     global _schedule
     if action not in SCHEDULE_ACTIONS: raise ValueError(f"action must be one of: {', '.join(SCHEDULE_ACTIONS)}")
     try: every=int(every_minutes); hrs=int(hours)
@@ -812,29 +839,41 @@ def set_schedule(action, body, every_minutes, hours, now=None):
     if action!="traffic": telemetry_plan(action,body)              # refuse a bad request now, not at the first run
     st=_active_state()
     if not st or st.get("phase")!="ready": raise ValueError("A schedule needs a DEMO READY deployment")
-    now=now or time.time(); until=now+hrs*3600
-    import demo_expiry
-    exp=demo_expiry.expiry_of(st,_lifetime_days())
-    if exp: until=min(until,exp)
+    now=now or time.time(); until=_until(st,hrs,now)
+    if until<=now: raise ValueError("The deployment has expired")
     with _sched_lock:
         _schedule={"action":action,"body":body,"every_minutes":every,"hours":hrs,"created_at":now,"until":until,
-                   "next_at":now,"runs":0,"last":None,"waiting":None,"deployment_id":st.get("deployment_id")}
-        _save_schedule()
+                   "next_at":now,"runs":0,"last":None,"waiting":None,"deployment_id":st.get("deployment_id"),"auto":bool(auto)}
+        _save_schedule(); _mark_default_handled(st.get("deployment_id"),"default" if auto else "set")
     return schedule_view(now)
 
 def stop_schedule():
     global _schedule
     with _sched_lock:
+        dep=(_schedule or {}).get("deployment_id") or (_active_state() or {}).get("deployment_id")
         _schedule=None; _save_schedule()
+        if dep: _mark_default_handled(dep,"stopped")   # a stopped default is not re-created for this deployment
+
+def _apply_default_schedule(now, gate):
+    """Create the default hourly full demo for a confirmed READY deployment that never had one. Returns True if created."""
+    every=_default_every()
+    st=_active_state()
+    if not every or not st or st.get("phase")!="ready" or _default_handled(st.get("deployment_id")): return False
+    if gate(): return False                      # not confirmed live, or no API key yet: try again on the next tick
+    try: set_schedule("traffic",{},every,UNTIL_EXPIRY,now=now,auto=True)
+    except ValueError: _mark_default_handled(st.get("deployment_id"),"refused"); return False
+    return True
 
 def schedule_tick(now=None, launch=None, gate=None):
     """Start the scheduled run when it is due. Returns what happened: none, ended, waiting, blocked, busy, invalid, started."""
     global _schedule
     with _sched_lock:
-        s=_schedule
-        if not s: return "none"
         now=now or time.time()
+        if not _schedule and not _apply_default_schedule(now,gate or traffic_gate): return "none"
+        s=_schedule
         st=_active_state()
+        if st and s.get("hours") in (UNTIL_EXPIRY,240) and st.get("deployment_id")==s.get("deployment_id"):
+            s["until"]=_until(st,s["hours"],now)   # follows an extension of the deployment
         if now>=s["until"] or not st or st.get("deployment_id")!=s.get("deployment_id"):
             _schedule=None; _save_schedule(); return "ended"
         if now<s["next_at"]: return "waiting"

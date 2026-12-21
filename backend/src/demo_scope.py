@@ -1,7 +1,7 @@
 """This deployment's DNS zones and DHCP scope: derivation and validation shared by the engine (unified_demo, which
 writes telemetry.config.yaml) and the Demo Center (demo_web, which validates step 2 before saving).
 
-- One default zone, '<short id>.demo.internal', plus up to MAX_EXTRA_ZONES extra zones the SE names. Every zone gets
+- One default zone, '<short id>.acmesystems.com' (was '<short id>.demo.internal' until 2026-12-21), plus up to MAX_EXTRA_ZONES extra zones the SE names. Every zone gets
   the deployment's short ID as its first label (corp.internal -> a1b2c3.corp.internal), so two deployments in one
   tenant never share a zone, and a POC tenant's own 'corp.internal' is never adopted or changed.
 - One DHCP scope (the subnet containing the relay, which the DHCP server needs), its default range, plus up to
@@ -17,7 +17,12 @@ MAX_EXTRA_ZONES = 4
 MAX_EXTRA_RANGES = 4
 MAX_RANGE_ADDRESSES = 254
 _LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
-DEFAULT_ZONE = "demo.internal"
+DEFAULT_ZONE = "acmesystems.com"
+LEGACY_DEFAULT_ZONE = "demo.internal"   # the default before 2026-12-21; a config still naming it gets DEFAULT_ZONE
+# Zone suffixes the zone manager accepts. DEFAULT_ZONE is a public-looking name, added deliberately: each deployment's
+# zone is '<short id>.acmesystems.com', served only by that deployment's own NIOS-XaaS DNS host, which only the demo
+# traffic queries. Nothing else resolves through it.
+ALLOWED_ZONE_SUFFIXES = [".internal.", ".test.", ".example.", ".invalid.", ".localhost.", ".home.arpa.", "." + DEFAULT_ZONE + "."]
 DEMO_RECORDS = [
     {"name": "host1", "type": "A", "rdata": {"address": "10.99.0.10"}, "ttl": 300},
     {"name": "host2", "type": "A", "rdata": {"address": "10.99.0.11"}, "ttl": 300},
@@ -149,9 +154,13 @@ def fit_ranges(scope: dict, relay: str, extra: list[dict]) -> tuple[list[dict], 
 
 
 def zone_entries(base_zones: list, extra_names: list[str]) -> list:
-    """The configured zones (default: demo.internal with two demo records) plus each extra zone with the same two
-    demo records. deployment_zones() then prefixes every zone with the deployment's short ID."""
+    """The configured zones (default: acmesystems.com with two demo records) plus each extra zone with the same two
+    demo records. deployment_zones() then prefixes every zone with the deployment's short ID. A configured zone still
+    named after the old default (demo.internal) gets the current default name."""
     zones = [dict(z) for z in base_zones]
+    for z in zones:
+        if str(z.get("fqdn", "")).rstrip(".").lower() == LEGACY_DEFAULT_ZONE:
+            z["fqdn"] = DEFAULT_ZONE + "."
     have = {str(z.get("fqdn", "")).rstrip(".").lower() for z in zones}
     for name in extra_names:
         if name not in have:

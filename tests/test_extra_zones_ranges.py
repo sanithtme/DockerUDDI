@@ -25,7 +25,7 @@ class ParseZones(unittest.TestCase):
         self.assertEqual(ds.parse_zone_names(None), [])
 
     def test_refused(self):
-        for bad in ("corp", "-x.internal", "a_b.internal", "demo.internal", "a.b, a.b", "a.b c.d e.f g.h i.j", "x." * 101 + "y"):
+        for bad in ("corp", "-x.internal", "a_b.internal", "acmesystems.com", "a.b, a.b", "a.b c.d e.f g.h i.j", "x." * 101 + "y"):
             with self.assertRaises(ValueError, msg=bad):
                 ds.parse_zone_names(bad)
         with self.assertRaises(ValueError):
@@ -74,8 +74,8 @@ class FitRanges(unittest.TestCase):
 class ZoneEntries(unittest.TestCase):
     def test_appends_with_demo_records(self):
         base = [{"fqdn": "demo.internal.", "records": []}]
-        zones = ds.zone_entries(base, ["corp.internal", "demo.internal"])
-        self.assertEqual([z["fqdn"] for z in zones], ["demo.internal.", "corp.internal."])
+        zones = ds.zone_entries(base, ["corp.internal", "acmesystems.com"])
+        self.assertEqual([z["fqdn"] for z in zones], ["acmesystems.com.", "corp.internal."])   # old default renamed
         self.assertEqual(zones[1]["records"], ds.DEMO_RECORDS)
         self.assertIsNot(zones[1]["records"], ds.DEMO_RECORDS)
         self.assertEqual(len(base), 1)                                   # input not mutated
@@ -99,15 +99,28 @@ class GeneratedConfig(unittest.TestCase):
     def test_extras_are_prefixed_and_added(self):
         cfg = self.build("corp.internal, lab.example", "10.10.1.150-10.10.1.160")
         self.assertEqual([z["fqdn"] for z in cfg["zones"]["zones"]],
-                         ["3b1f8e.demo.internal.", "3b1f8e.corp.internal.", "3b1f8e.lab.example."])
+                         ["3b1f8e.acmesystems.com.", "3b1f8e.corp.internal.", "3b1f8e.lab.example."])
         self.assertIn("host2.3b1f8e.corp.internal", cfg["dns"]["normal_domains"])
         self.assertEqual(cfg["ipam"]["subnets"][0]["ranges"],
                          [{"start": "10.10.1.200", "end": "10.10.1.220", "name": "demo-range"},
                           {"start": "10.10.1.150", "end": "10.10.1.160", "name": "demo-range-2"}])
 
+    def test_default_zone_passes_the_zone_manager_suffix_guard(self):
+        from ddi_zones import parse_zone_specs
+        from demo_core.config import config_from_dict
+        cfg = self.build("corp.internal", "")
+        assert ".acmesystems.com." in cfg["zones"]["allowed_suffixes"]
+        z = cfg["zones"]
+        raw = {"dns": {"server": "10.20.8.3"}, "zones": {"enabled": True, "allowed_suffixes": z["allowed_suffixes"], "zones": z["zones"]}}
+        specs = parse_zone_specs(config_from_dict(raw))
+        self.assertEqual([x.fqdn for x in specs], ["3b1f8e.acmesystems.com.", "3b1f8e.corp.internal."])
+        raw["zones"]["zones"] = [{"fqdn": "other.com.", "records": []}]           # other public names stay refused
+        with self.assertRaises(Exception):
+            parse_zone_specs(config_from_dict(raw))
+
     def test_bad_extras_are_left_out_not_fatal(self):
         cfg = self.build("bad", "10.10.1.120-10.10.1.125")
-        self.assertEqual([z["fqdn"] for z in cfg["zones"]["zones"]], ["3b1f8e.demo.internal."])
+        self.assertEqual([z["fqdn"] for z in cfg["zones"]["zones"]], ["3b1f8e.acmesystems.com."])
         self.assertEqual(len(cfg["ipam"]["subnets"][0]["ranges"]), 1)
 
 

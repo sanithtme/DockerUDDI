@@ -182,6 +182,48 @@ Tested offline only (fake APIs, mocked deploy); not yet run on the controller.
 
 - Full demo, DNS queries, Threat Defense and DHCP are outlined pill buttons, filled green when selected.
 
+## Hourly full demo by default; demo zone acmesystems.com (2026-12-21)
+
+- **Symptom:** no Threat Defense or DNS activity in the Infoblox Portal for 48 hours. Traffic ran only when the SE
+  pressed Run or set a repeating schedule by hand.
+- **Default schedule:**
+  - Once a deployment is confirmed READY and the API key is held, the workspace repeats the full demo (discovery, DNS,
+    Threat Defense, synthetic DHCP) every hour until the deployment expires. The first run starts on the next timer tick
+    (within about 20 s; it waits for a running job to end).
+  - The SE can change it in step 5: Stop schedule, then pick Repeat and For on any run. A stopped or replaced default
+    is not re-created for that deployment; a new deployment gets the default again.
+  - Administrators set `telemetry_integration.schedule_every_minutes` (60, 480, 720 or 1440; 0 = no default).
+  - "Until the deployment expires" now follows the real expiry (30 days, plus an extension), not a fixed 10 days.
+  - Choosing Repeat on any card while a schedule runs no longer greys out Start: it asks "Replace the current
+    schedule?" and replaces it. A workspace still has one schedule at a time.
+- **Limit (unchanged):** the API key is held only in the workspace process memory. After a container or task restart
+  (for example an image update), the schedule shows "Enter and validate the Infoblox API key first" and waits until
+  the SE enters the key again. Storing a key for unattended runs needs an approved credential design.
+- **Demo zone:** each deployment's zone is now `<short id>.acmesystems.com` (was `<short id>.demo.internal`), with the
+  records `host1` and `host2`.
+  - A workspace config that still names `demo.internal.` gets the new name.
+  - `.acmesystems.com.` is added deliberately to the zone manager's allowed suffixes; other public names stay refused.
+    The zone is served only by the deployment's own NIOS-XaaS DNS host, which only the demo traffic queries.
+  - The next `demo map` (automatic after READY, or from step 5) creates the new zone. The old `<short id>.demo.internal`
+    zone is left as it is: remove it in the Infoblox Portal when no longer needed.
+- **Tests:** `tests/test_traffic_schedule.py` (DefaultSchedule), `tests/test_extra_zones_ranges.py`, `tests/test_mapping.py`.
+  Offline only; not yet seen live.
+
+## Synthetic DHCP leases in every range (2026-12-18, observed live)
+
+- **Symptom:** the extra range `10.10.1.150-10.10.1.160` was created, but all 5 synthetic clients kept their leases in the default range `.200-.220`.
+- **Cause:** a client asks for "any address". The server filled the first range, and the same 5 MACs renewed the same leases on every run.
+- **Fix:** with more than one range, synthetic clients are spread over the ranges round-robin.
+  - The n-th client of a range asks for that range's n-th address: DHCP option 50 in DISCOVER, RFC 2131 4.3.1.
+  - The server stays in charge. If the address is taken, it offers another, and the address actually leased is recorded.
+  - Clients of the default range keep their numbers and leases. Clients of the k-th extra range are new clients numbered `k*1000+n` (for example `demo-dhcp-1001`), so the server has no older lease to hand back to them.
+  - Discovered assets never send option 50.
+- **dras:** the vendored `dras` is patched so an option 50 given with `-O` goes into the DISCOVER only (`discover_only`). Its REQUEST already carries the offered address, so option 50 is never sent twice.
+  - The patch compiles.
+  - It was not exercised against a DHCP server: on one host `dras` binds the server port itself.
+- **Rebuild needed:** the image has to be rebuilt for the `dras` patch. The built-in native client sends the same preference.
+- **Tests:** `tests/test_dhcp_ranges.py`. The fake DHCP server now honours a free requested address in DISCOVER.
+
 ## Full demo fits the asset cap; Administrator link without reload (2026-12-18, observed live)
 
 - **Symptom:** `demo traffic` failed the Normal DNS step and skipped every Threat Defense scenario. The error was "727 distinct IP stream(s) selected, above safety.max_assets_per_run=500".

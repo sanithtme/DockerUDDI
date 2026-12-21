@@ -14,7 +14,7 @@ from pathlib import Path
 import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from demo_realm import check_state
-from demo_scope import dhcp_scope, fit_ranges, local_ipv4, parse_ranges, parse_zone_names, zone_entries  # noqa: F401 (re-exported)
+from demo_scope import ALLOWED_ZONE_SUFFIXES, dhcp_scope, fit_ranges, local_ipv4, parse_ranges, parse_zone_names, zone_entries  # noqa: F401 (re-exported)
 
 ROOT = Path(__file__).resolve().parent
 WORKSPACE = Path(os.environ.get("INFOBLOX_DEMO_WORKSPACE", str(Path.home() / ".infoblox-demo"))).expanduser().resolve()
@@ -65,14 +65,14 @@ def select_state(deployment_id: str | None) -> dict:
     return states[0]
 
 
-DEFAULT_ZONES = [{"fqdn": "demo.internal.", "comment": "unified demo zone", "records": [
+DEFAULT_ZONES = [{"fqdn": "acmesystems.com.", "comment": "unified demo zone", "records": [
     {"name": "host1", "type": "A", "rdata": {"address": "10.99.0.10"}, "ttl": 300},
     {"name": "host2", "type": "A", "rdata": {"address": "10.99.0.11"}, "ttl": 300},
 ]}]
 
 
 def deployment_zones(zone_list: list, deployment_id: str) -> list:
-    """Each deployment gets its own zones, '<short id>.<configured zone>' (for example 3b1f8e.demo.internal),
+    """Each deployment gets its own zones, '<short id>.<configured zone>' (for example 3b1f8e.acmesystems.com),
     served only by its own DNS host, so two deployments in one tenant never share or re-assign a zone."""
     short = deployment_id.rsplit("-", 1)[-1].lower()
     out = []
@@ -129,7 +129,7 @@ def build_telemetry_config(config_path: Path, state: dict) -> dict:
         "zones": {
             "enabled": bool(zones.get("enabled", True)), "query_devices": int(zones.get("query_devices", 5)),
             "wait_seconds": int(zones.get("wait_seconds", 90)), "negative_names": zones.get("negative_names", ["does-not-exist"]),
-            "zones": zone_list,
+            "zones": zone_list, "allowed_suffixes": list(ALLOWED_ZONE_SUFFIXES),
         },
         "safety": {
             "allowed_dns_servers": [dns_ip], "allow_public_dns_server": False,

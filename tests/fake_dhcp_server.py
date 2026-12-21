@@ -65,6 +65,9 @@ class FakeDhcp:
             out = None
             if p.msg_type == W.DISCOVER:
                 ip = self.leases.get(p.mac) or self.offered.get(p.mac)
+                taken = set(self.leases.values()) | set(self.offered.values())
+                if not ip and p.requested_ip and p.requested_ip not in taken:   # RFC 2131 4.3.1: honour a free hint
+                    ip = p.requested_ip
                 if not ip:
                     ip = str(ipaddress.IPv4Address(self.next_ip))
                     self.next_ip += 1

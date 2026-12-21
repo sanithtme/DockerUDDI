@@ -1987,7 +1987,9 @@ DHCP_OPTION *addoption(int option_no, char *hexdata, DHCP_OPTION **list) {
 
     popt->option_no = option_no;
     popt->data_len = datalen;
-    popt->discover_only = 0;
+    /* Infoblox demo patch: an option 50 (requested address) given with -O is a preference for the DISCOVER only.
+       The REQUEST always carries dras's own option 50 (the offered address), so it is never sent twice. */
+    popt->discover_only = (option_no == 50);
 
     if (is_string) {
         memcpy(popt->data, hexdata, datalen);

@@ -1445,7 +1445,7 @@ const CFG_GROUPS = [
     ['services.security_policy', 'Security policy', 'text', { help: 'Threat Defense policy name. It must already exist in the tenant.' }],
   ] },
   { title: 'DNS zones & DHCP ranges', ico: 'globe', sub: 'Optional: more zones and ranges next to the default ones', fields: [
-    ['telemetry_integration.zones.extra', 'Extra DNS zones (optional)', 'text', { help: () => `Up to 4, comma-separated, for example corp.internal, lab.internal. Each one gets this deployment's ID in front (${shortId()}.corp.internal) and two demo records, next to the default zone ${shortId()}.demo.internal.` }],
+    ['telemetry_integration.zones.extra', 'Extra DNS zones (optional)', 'text', { help: () => `Up to 4, comma-separated, for example corp.internal, lab.internal. Each one gets this deployment's ID in front (${shortId()}.corp.internal) and two demo records, next to the default zone ${shortId()}.acmesystems.com.` }],
     ['telemetry_integration.dhcp.extra_ranges', 'Extra DHCP ranges (optional)', 'text', { help: c => { const sc = c.dhcp_scope; return `Up to 4, comma-separated start-end${sc ? `, inside the scope ${sc.subnet}/${sc.cidr} and outside the default range ${sc.range_start}-${sc.range_end}` : ''}, for example ${sc ? `${sc.subnet.replace(/\.0$/, '')}.150-${sc.subnet.replace(/\.0$/, '')}.160` : '10.10.1.150-10.10.1.160'}. Not the relay address${sc ? ` ${sc.relay}` : ''}.`; } }],
   ] },
 ];
@@ -2456,7 +2456,7 @@ function renderServices(x) {
     td: [['tide', {}, 'Fetch TIDE domains', 'primary']],
   };
   const kv = {
-    dns: [['Service IP', d?.service_ip || '—'], ['Demo zone', 'demo.internal.'], ['Answers', 'authoritative (AA flag)']],
+    dns: [['Service IP', d?.service_ip || '—'], ['Demo zone', `${shortId()}.acmesystems.com.`], ['Answers', 'authoritative (AA flag)']],
     dhcp: [['Scope', v['telemetry_integration.dhcp.subnet'] ? `${v['telemetry_integration.dhcp.subnet']}/${v['telemetry_integration.dhcp.cidr']}` : '—'], ['Range', `${v['telemetry_integration.dhcp.range_start'] || '—'} – ${v['telemetry_integration.dhcp.range_end'] || '—'}`], ['IP space', d?.deployment_id || 'demo-<date>-<time>-<id>']],
     td: [['TIDE domains', data.tide_domains ?? 'not fetched'], ['Fetched', data.tide_fetched_at || '—']],
   };
@@ -2518,7 +2518,7 @@ const TRAFFIC_DEFAULTS = {
   full: {},
 };
 const EVERY = [[0, 'Run once'], [60, 'Every hour'], [480, 'Every 8 hours'], [720, 'Every 12 hours'], [1440, 'Every 24 hours']];
-const FOR_HOURS = [[24, '1 day'], [72, '3 days'], [168, '7 days'], [240, 'Until the deployment expires']];
+const FOR_HOURS = [[24, '1 day'], [72, '3 days'], [168, '7 days'], [0, 'Until the deployment expires']];
 const everyText = m => m === 60 ? 'hour' : `${m / 60} hours`;
 const hoursText = h => (FOR_HOURS.find(f => f[0] === h) || [0, `${h} hours`])[1].toLowerCase();
 const RUN_LABEL = { dns: ['play', 'Send DNS queries'], td: ['shield', 'Run Threat Defense scenario'], dhcp: ['plug', 'Send DHCP traffic'], full: ['play', 'Generate demo traffic'] };
@@ -2544,7 +2544,7 @@ function buildRepeat() {
   $$('.repeat').forEach(box => {
     const k = box.dataset.for;
     box.innerHTML = `<label class="field"><span>Repeat</span><select id="${k}Every">${EVERY.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>`
-      + `<label class="field"><span>For</span><select id="${k}Hours" disabled>${FOR_HOURS.map(([v, l]) => `<option value="${v}" ${v === 72 ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`
+      + `<label class="field"><span>For</span><select id="${k}Hours" disabled>${FOR_HOURS.map(([v, l]) => `<option value="${v}" ${v === 0 ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`
       + `<span class="spacer"></span><button class="btn sm ghost" type="button" data-defaults="${k}">Reset to defaults</button>`;
     $(`#${k}Every`).onchange = () => { runLabel(k); renderTraffic(derive()); };
     box.querySelector('[data-defaults]').onclick = () => resetDefaults(k);
@@ -2578,9 +2578,9 @@ function renderTraffic(x) {
   ['leasesBtn'].forEach(id => gate($('#' + id), !!why, why));
   // A schedule is started even while a run is going: its first run waits for that one to end.
   const sch = x.s.schedule;
-  for (const k of ['dns', 'td', 'dhcp', 'full']) { const rpt = +($(`#${k}Every`)?.value || 0); gate($(`#${k}Run`), !x.ready || (!rpt && x.running) || (!!rpt && !!sch), !x.ready ? why : rpt && sch ? 'Stop the current schedule first' : why); }
-  setHTML($('#schedBar'), sch ? banner('run', 'clock', `Repeating: ${esc(sch.label)} every ${esc(everyText(sch.every_minutes))}`,
-    `${esc(sch.runs)} run${sch.runs === 1 ? '' : 's'} so far · ${sch.next_in > 0 ? `next run in <b>${esc(fmtDur(sch.next_in))}</b>` : 'next run starting'} · stops ${esc(new Date(sch.until * 1000).toLocaleString())}${sch.waiting ? `<br><small>${esc(sch.waiting)}</small>` : ''}<br><small>Keeps running with the browser closed. Stops by itself at that time or when the deployment expires.</small>`,
+  for (const k of ['dns', 'td', 'dhcp', 'full']) { const rpt = +($(`#${k}Every`)?.value || 0); gate($(`#${k}Run`), !x.ready || (!rpt && x.running), why); }
+  setHTML($('#schedBar'), sch ? banner('run', 'clock', `Repeating${sch.auto ? ' (default)' : ''}: ${esc(sch.label)} every ${esc(everyText(sch.every_minutes))}`,
+    `${esc(sch.runs)} run${sch.runs === 1 ? '' : 's'} so far · ${sch.next_in > 0 ? `next run in <b>${esc(fmtDur(sch.next_in))}</b>` : 'next run starting'} · stops ${esc(new Date(sch.until * 1000).toLocaleString())}${sch.waiting ? `<br><small>${esc(sch.waiting)}</small>` : ''}<br><small>Keeps running with the browser closed. Stops by itself at that time or when the deployment expires. A stopped schedule is not restarted for this deployment; choosing Repeat on any card replaces this schedule.</small>`,
     '<button class="btn sm" id="schedStop">Stop schedule</button>') : '');
   const ss = $('#schedStop'); if (ss) ss.onclick = () => busy(ss, 'Stopping…', async () => { try { await wsApi('/schedule/stop', { method: 'POST', body: {} }); toast('Schedule stopped'); await refresh(); } catch (e) { reportError(e); } });
   const v = S.cfg?.values || {}, ins = S.insights || {}, tr = ins.traffic || {}, hp = tr.helpers || {}, dh = tr.dhcp || {};
@@ -2773,7 +2773,9 @@ async function runTraffic(kind, btn) {
   const every = +($(`#${kind}Every`)?.value || 0);
   if (every) {
     if (body.dry_run) { toast('A schedule sends real traffic. Turn off Dry run to repeat it.', 'warn'); return; }
-    const hours = +$(`#${kind}Hours`).value;
+    const hours = +$(`#${kind}Hours`).value, cur = derive().s.schedule;
+    if (cur && !(await modal({ title: 'Replace the current schedule?', icon: 'clock', ok: 'Replace schedule',
+      body: `<p>A workspace has one repeating schedule. <b>${esc(cur.label)}</b> every ${esc(everyText(cur.every_minutes))} (${esc(cur.runs)} run${cur.runs === 1 ? '' : 's'} so far) stops, and the new one starts.</p>` }))) return;
     await busy(btn, 'Scheduling…', async () => {
       try {
         await wsApi('/schedule', { method: 'POST', body: { action: kind === 'full' ? 'traffic' : kind, body, every_minutes: every, hours } });

@@ -299,7 +299,7 @@ Guided GUI and DHCP network (2026-12-11):
 - **DHCP network:** `demo dhcp synthetic` runs `IpamManager.apply` first (`--no-ensure-network` skips it). Both DHCP paths refuse when the relay (giaddr) is outside the demo scope (`ddi_zones.relay_scope_problem`). The default scope `10.40.0.0/24` with the controller as relay fails this check.
 - **IP space name:** the deployment ID itself (`unified_demo.ip_space_name`).
 Per-deployment DNS and DHCP mapping (2026-12-11):
-- **Zone:** `<short id>.demo.internal` (`unified_demo.deployment_zones`).
+- **Zone:** `<short id>.acmesystems.com` since 2026-12-21, was `<short id>.demo.internal` (`unified_demo.deployment_zones`).
 - **DHCP scope:** derived to contain the relay (`unified_demo.dhcp_scope`). The DHCP fields are admin-only.
 - **`demo map`:** writes `state/mapping.json`, shown in step 5. It runs automatically after READY, and `demo dns run` confirms the zone first.
 - **Step 2:** shows four grouped rows (`checkGroups` in `app.js`).
@@ -315,6 +315,10 @@ SE and administrator access (2026-12-14, prepared, not applied): `docs/ACCESS_AN
 - **Service account:** the portal and expiry report run as `infoblox-demo` (drop-ins in `deploy/systemd/service-account/`), the only account in `docker`.
 - **`demo-workspace start`** recreates a drifted container when idle.
 Synthetic DHCP live check (2026-12-14): one client completed DORA via `dras` from the workspace container (relay = controller IP, scope 10.10.1.0/24, range .200-.220); the lease showed in the Portal minutes later. Earlier HTTP 500s on every endpoint came from a badly pasted API key (65 chars), now caught by `demo_apikey.py`. A dras request counts as success only with an ACK and a lease-file address; leases are then looked up by address (`dhcp.lease_check_seconds`). The DHCP host stays tied to its first IP space; `ipam.legacy_ip_spaces` lets a deployment reuse its tagged older `demo-demo-<id>` space.
+Hourly default and acmesystems.com (2026-12-21):
+- **Default schedule:** a confirmed READY deployment with the API key held repeats the full demo every hour until it expires (`demo_web.app._apply_default_schedule`, once per deployment, marker `state/schedule-default.json`; `telemetry_integration.schedule_every_minutes`, 0 = off). Stopping or replacing it is final for that deployment. hours=0 means until expiry. The key is memory-only, so after a restart the schedule waits for it.
+- **Zone:** `<short id>.acmesystems.com` (`demo_scope.DEFAULT_ZONE`; a config naming `demo.internal.` is renamed). `.acmesystems.com.` is in `ALLOWED_ZONE_SUFFIXES`, written into the generated config.
+DHCP ranges (2026-12-18): with several scope ranges, synthetic clients are spread round-robin; the n-th client of range k asks for its n-th address (option 50 in DISCOVER) and extra-range clients use numbers k*1000+n. Vendored dras sends -O option 50 in DISCOVER only. Not yet seen live.
 Asset cap (2026-12-18): the full demo trims IP streams to `safety.max_assets_per_run` (first address of every device first; `fit_to_stream_limit`) instead of failing DNS and skipping TD; granular `dns run` still refuses. The GUI re-reads `/api/health` every 30 s so a new admin code shows the Administrator link.
 DHCP lease time (2026-12-18): demo subnet gets `dhcp_config.lease_time` 28800 s (8 h) with an inheritance override; `telemetry_integration.dhcp.lease_hours` (admin, 1-168, 0 = server default) -> `ipam.lease_time_seconds`. Existing subnets are patched by the next `demo map`. Field names unverified live.
 Resume (2026-12-18): `demo resume` continues the active deployment only (never a plan, never new). GUI Resume (steps 3 and 4) posts `{"resume": true}`; checks in `demo_web.RESUME_NOT_REQUIRED` (VGW room, free networks, VPN quotas) do not block it, other failed checks do.

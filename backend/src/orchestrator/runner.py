@@ -15,7 +15,7 @@ from demo_core.config import Config
 from demo_core.errors import ConfigError, DemoError, NotVerifiedError, SafetyError
 from demo_core.models import Asset, utcnow_iso
 from generators.dhcp import (build_dhcp_provider, dora_totals, format_totals, run_dhcp_operation, send_problems,
-                             synthetic_clients, verify_leases)
+                             scope_ranges, synthetic_clients, verify_leases)
 from generators.dns import DNSTrafficGenerator, fit_to_stream_limit
 from generators.threat_defense import ThreatDefenseGenerator
 from generators.tide import TideClient, save_snapshot, snapshot_path
@@ -332,7 +332,8 @@ class DemoOrchestrator:
                     if self.cfg.dhcp.provider == "auto" and prov.name == "native":
                         self.emit(f"   provider: built-in native relay client ('{self.cfg.dhcp.dra.binary}' is not installed)")
                     # Synthetic identities only: the demo must not send DHCP as real, discovered devices.
-                    eligible = synthetic_clients(opts.dhcp_clients, hostname_prefix=self.cfg.dhcp.hostname_prefix)
+                    eligible = synthetic_clients(opts.dhcp_clients, hostname_prefix=self.cfg.dhcp.hostname_prefix,
+                                                 ranges=scope_ranges(self.cfg))   # every range of the scope gets leases
                     ops = ["request", opts.dhcp_operation] if opts.dhcp_operation != "request" else ["request"]
                     results = []
                     import contextlib

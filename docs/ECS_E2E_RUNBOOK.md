@@ -11,6 +11,32 @@ Nothing here deletes existing resources. Docker workspaces keep running until yo
 
 Variables are filled in as you go; keep both shells open. Region: `eu-north-1`.
 
+## Before you start: checklist
+
+Plan about 2 hours: about 45 minutes of AWS setup (steps 1 to 7), then 15 to 25 minutes for the deployment in step 9,
+then traffic checks.
+
+| # | Prerequisite | How to check |
+|---|---|---|
+| 1 | Approval for the AWS changes: CloudFormation stack (ECR, ECS cluster, 2 IAM roles, 1 security group, log group), IAM policy attachments on the controller role, and (if step 1b shows `igw-`) a subnet, route table, Elastic IP and NAT gateway (about USD 35 a month plus data). | Written approval from the account owner |
+| 2 | Approval for the Infoblox side: each new deployment creates a billed NIOS-XaaS service and 2 AWS VPNs. Cleanup stays disabled. | Approval from the tenant owner |
+| 3 | Your SSO role can create CloudFormation stacks with IAM resources, attach IAM policies, create EC2 subnets/NAT/EIP, and use ECR, ECS and CloudWatch Logs. | `aws sts get-caller-identity`; the test SSO role was AWSAdministratorAccess |
+| 4 | The controller has enough network interfaces: each workspace task uses one ENI and the controller uses one. | Step 1a; a t3.medium gives 2 workspaces, a t3.large 2, an m5.xlarge 3 |
+| 5 | The controller has memory: 512 MiB reserved per task. | `free -m` in step 0 |
+| 6 | Quotas: 2 free VPN connections on the shared VGW per new deployment (limit 10), 1 Elastic IP and 1 NAT gateway if step 2 runs. | Step 2 of the Demo Center shows the VGW card |
+| 7 | The controller and Windows checkouts are on the same pushed commit, and the Docker image builds on the controller. | `git log --oneline -1` on both; step 5 |
+| 8 | An Infoblox API key for the realm (EU here) for each SE. Keys are held in memory only. | Step 1 of the Demo Center validates it |
+| 9 | SEs reach the portal through the SSM port forward (`InfobloxDemoCenter-PortForward`, or `AWS-StartPortForwardingSession` for administrators). | Step 9 below |
+| 10 | Decide what happens to existing Docker workspaces: keep them on Docker (default) or move them in step 10. | `docker ps --format '{{.Names}}' \| grep infoblox-demo-` |
+
+What still applies on ECS:
+
+- **API key after a restart:** a task that restarts (new image, stop, controller reboot) forgets the API key. The
+  hourly default schedule then waits with "Enter and validate the Infoblox API key first" until the SE opens the
+  workspace and enters the key again.
+- **Not production-validated:** the ECS code was tested with a fake ECS API only. This runbook is its first live run.
+  Treat the first workspace as a pilot and keep the Docker rollback (step 11) ready.
+
 ## 0. Prerequisites
 
 **[W]**

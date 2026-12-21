@@ -88,6 +88,53 @@ class Schedule(unittest.TestCase):
         self.app.stop_schedule(); self.assertIsNone(self.app.schedule_view())
 
 
+class DefaultSchedule(Schedule):
+    """Without any SE choice, a confirmed READY deployment repeats the full demo every hour until it expires."""
+    def test_created_once_ready_and_keyed(self):
+        no_key = lambda: (412, {"error": "Enter and validate the Infoblox API key first"})
+        self.assertEqual(self.tick(T0, gate=no_key), "none")                 # waits for the key, creates nothing
+        self.assertIsNone(self.app.schedule_view())
+        self.assertEqual(self.tick(T0 + 20), "started")
+        v = self.app.schedule_view(T0 + 20)
+        self.assertEqual((v["action"], v["every_minutes"], v["hours"], v["auto"], v["label"]), ("traffic", 60, 0, True, "Full demo"))
+        self.assertAlmostEqual(v["until"], T0 - 86400 + 30 * 86400, delta=1)     # until the deployment expires
+        self.assertEqual(self.launched, [("traffic", {})])
+        self.assertEqual(self.tick(T0 + 20 + 3600), "started")
+
+    def test_not_for_an_unready_deployment(self):
+        self.state = dict(READY, phase="bgp-attention")
+        self.assertEqual(self.tick(T0), "none")
+        self.assertIsNone(self.app.schedule_view())
+
+    def test_stopped_default_is_not_recreated(self):
+        self.tick(T0)
+        self.app.stop_schedule()
+        self.assertEqual(self.tick(T0 + 20), "none")
+        self.assertIsNone(self.app.schedule_view())
+        self.state = dict(READY, deployment_id="demo-2")                        # a new deployment gets the default again
+        self.assertEqual(self.tick(T0 + 40), "started")
+
+    def test_se_choice_wins(self):
+        self.app.set_schedule("dns", {"limit": 3}, 480, 24, now=T0)
+        self.assertEqual(self.tick(T0), "started")
+        self.assertEqual(self.tick(T0 + 24 * 3600), "ended")
+        self.assertEqual(self.tick(T0 + 24 * 3600 + 20), "none")             # no default after the SE's own schedule ended
+
+    def test_config_can_turn_it_off_or_change_it(self):
+        (self.ws / "config.yaml").write_text("telemetry_integration: {schedule_every_minutes: 0}\n", encoding="utf-8")
+        self.assertEqual(self.tick(T0), "none")
+        (self.ws / "config.yaml").write_text("telemetry_integration: {schedule_every_minutes: 480}\n", encoding="utf-8")
+        self.assertEqual(self.tick(T0 + 20), "started")
+        self.assertEqual(self.app.schedule_view(T0 + 20)["every_minutes"], 480)
+
+    def test_until_expiry_follows_an_extension(self):
+        self.tick(T0)
+        self.state = dict(READY, extended_at="x", expires_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(T0 + 49 * 86400)))
+        self.tick(T0 + 60)
+        until = self.app.schedule_view(T0 + 60)["until"]
+        self.assertGreater(until, T0 + 40 * 86400)
+
+
 class ScheduleApi(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
