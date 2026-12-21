@@ -15,7 +15,10 @@ html = (st / 'index.html').read_text(encoding='utf-8')
 css = (st / 'style.css').read_text(encoding='utf-8')
 js = (st / 'app.js').read_text(encoding='utf-8')
 mjs = mock.read_text(encoding='utf-8')
-for name, text in (('app.js', js), ('mock', mjs)):
+# Universal IPAM story evidence, produced offline by the kit (scripts/build_uipam_preview_data.py); loaded before the mock.
+samples = repo / 'frontend' / 'preview' / 'uipam_samples.js'
+ujs = samples.read_text(encoding='utf-8') if samples.exists() else ''
+for name, text in (('app.js', js), ('mock', mjs), ('uipam_samples.js', ujs)):
     assert '</script' not in text.lower(), name
 
 bar_css = """
@@ -51,10 +54,10 @@ def swap(old, new):
 swap('<title>NIOS-XaaS Demo Center</title>', '<title>NIOS-XaaS Demo Center (preview)</title>'
      '<meta name="claude:search" content="An offline, clickable preview of the NIOS-XaaS Demo Center, a step-by-step web console for '
      'sales engineers. It walks through installing a workspace, validating an API key, setting parameters, provisioning, status, '
-     'device discovery, services and traffic, using sample data and a simulated backend. Looks like an admin dashboard with a step rail.">')
+     'device discovery, services, traffic and a Universal IPAM ownership and conflict story, using sample data and a simulated backend. Looks like an admin dashboard with a step rail.">')
 swap('<link rel="icon" href="favicon.svg" type="image/svg+xml">', f'<link rel="icon" href="data:image/svg+xml;base64,{fav}" type="image/svg+xml">')
 swap('<link rel="stylesheet" href="style.css">', f'<style>\n{css}\n{bar_css}</style>')
-swap('<script src="app.js"></script>', f'<script>\n{mjs}\n</script>\n<script>\n{js}\n</script>')
+swap('<script src="app.js"></script>', f'<script>\n{ujs}\n</script>\n<script>\n{mjs}\n</script>\n<script>\n{js}\n</script>')
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(html, encoding='utf-8', newline='\n')
 print(f'{out.relative_to(repo)} ({out.stat().st_size // 1024} KB)')

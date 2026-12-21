@@ -75,7 +75,7 @@
   // What `demo map` records in state/mapping.json for this deployment.
   const listOf = v => String(v || '').split(/[\s,;]+/).filter(Boolean);
   const mappingSample = () => {
-    const zones = [SHORT + '.demo.internal', ...listOf(values['telemetry_integration.zones.extra']).map(z => `${SHORT}.${z}`)];
+    const zones = [SHORT + '.acmesystems.com', ...listOf(values['telemetry_integration.zones.extra']).map(z => `${SHORT}.${z}`)];
     const ranges = ['10.10.1.200-10.10.1.220', ...listOf(values['telemetry_integration.dhcp.extra_ranges'])];
     const records = zones.flatMap(z => [{ name: 'host1.' + z, type: 'A', value: '10.99.0.10' }, { name: 'host2.' + z, type: 'A', value: '10.99.0.11' }]);
     const n = records.length + zones.length;
@@ -90,7 +90,7 @@
     data: null, job: null, deploySim: null, configExists: true };
   if (SC === 'portal') { M.authed = false; M.configExists = false; }
   else M.readiness = readiness();
-  if (SC === 'ready') { M.lastDemo = null; M.mapping = mappingSample(); M.dep = fullDeployment('ready'); M.data = { assets: 137, tide_domains: 100, tide_fetched_at: '2026-12-04T10:41:00Z' }; M.readiness = readiness(); }
+  if (SC === 'ready' || SC === 'ipam') { M.lastDemo = null; M.mapping = mappingSample(); M.dep = fullDeployment('ready'); M.data = { assets: 137, tide_domains: 100, tide_fetched_at: '2026-12-04T10:41:00Z' }; M.readiness = readiness(); }
   if (SC === 'plan') M.plan = { deployment_id: 'demo-20261204-120000-9f8e7d', service_network: { cidr: '10.20.8.0/24', dns: '10.20.8.3' }, tunnel_inside_cidrs: ['169.254.31.0/30', '169.254.32.0/30'], region: 'eu-north-1', portal_url: PORTAL.url, created_at: '2026-12-04T12:00:05Z' };
   if (SC === 'cleanup') M.cleanup = { deployment_id: 'demo-20261203-090000-112233', phase: 'aws-cleaned', csp_cleanup: 'manual-required', aws_cleaned_at: '2026-12-04T11:02:00Z',
     csp_cleanup_detail: "NIOS-XaaS endpoint 'Infoblox-Sales-demo-20261203-090000-112233-Endpoint' and its universal service/access location are not deleted by this tool", service_network: { cidr: '10.20.4.0/24' } };
@@ -263,7 +263,7 @@
       tide: ['Fetch TIDE threat domains', 'service', ['+ demo telemetry -- td fetch', 'TIDE active indicators: 100 record(s) -> 100 distinct domain(s)', '✓ snapshot saved: state/tide_domains.json']],
       discover: ['Discover devices (Asset Insights)', 'service', ['+ demo telemetry -- discover', 'Asset Insights: 137 assets (124 with usable IPs), 3 new, 134 updated', '✓ inventory saved: state/assets.json']],
       dnsquery: [`Test query · ${body.qtype} ${body.name}`, 'traffic', ['+ demo telemetry -- dns query --asset ' + body.asset_id + ' --name ' + body.name + ' --type ' + body.qtype, 'source_mode=spoof via ibdemo-dnssend: 1 query sent as ' + body.asset_id, '✓ sent (send-only; see the portal for the answer)']],
-      map: ['Map DNS zone and DHCP scope to this NIOS-XaaS', 'service', ['+ demo telemetry -- map', 'DNS zone ' + SHORT + '.demo.internal: created, 2 record(s), served by dns/host/2041789',
+      map: ['Map DNS zone and DHCP scope to this NIOS-XaaS', 'service', ['+ demo telemetry -- map', 'DNS zone ' + SHORT + '.acmesystems.com: created, 2 record(s), served by dns/host/2041789',
         'Checking that 10.20.7.3 answers authoritatively (up to 90s)…', '   ✓ 3/3 names answered authoritatively by 10.20.7.3',
         "DHCP scope 10.10.1.0/24 range 10.10.1.200-10.10.1.220 in IP space '" + DEP + "': 1/1 subnet(s) present with their range and assigned to dhcp/host/4569789", 'Mapping complete.']],
       prepare: ['Prepare Asset Insights inventory + TIDE domains', 'service', ['+ demo telemetry -- prepare', 'Asset Insights: 137 assets (124 with usable IPs)', 'TIDE: 100 threat domains', '✓ data prepared']],
@@ -305,16 +305,75 @@
       log: steps.filter(s => s.status !== 'pending').map(s => '$ ' + s.command), steps };
   }
 
+  // ------------------------------------------------------------------ Universal IPAM story (feature flag uipam)
+  // Evidence comes from window.UIPAM_SAMPLES, produced offline by the real kit (scripts/build_uipam_preview_data.py).
+  const FEATURES = { uipam: true };
+  const UI = window.UIPAM_SAMPLES || null;
+  const clone = o => JSON.parse(JSON.stringify(o));
+  if (SC === 'ipam' && !location.hash) { try { history.replaceState(null, '', '#ipam'); } catch { /* sandboxed */ } }
+  const IP = { evidence: null, planned_at: null, sample: '' };
+  { const k = qs.get('ipam'); if (UI && UI[k] && UI[k].steps) { IP.sample = k; IP.evidence = clone(UI[k]); IP.planned_at = iso(); } }   // ?ipam=live|rehearsal|verified opens a sample directly
+  function ipamView() {
+    if (!UI) { const e = new Error('IPAM sample data missing from this preview build'); e.status = 500; throw e; }
+    return { prefix: UI.verified.prefix, fixtures: UI.verified.fixtures, ui_ids: UI.ui_ids, ui_texts: Object.fromEntries(UI.verified.ui_checks.map(c => [c.id, c.text])), recipes: UI.recipes, evidence: IP.evidence, planned_at: IP.planned_at,
+      sample: IP.sample, samples: ['live', 'rehearsal', 'verified'].map(k => ({ key: k, label: UI[k].label, note: UI[k].note })) };
+  }
+  function ipamBuilt() {   // a fresh lab build: the verified sample, nothing attested yet, one realm association not yet visible
+    const ev = clone(UI.verified);
+    ev.run.run_id = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-') + '-' + Math.floor(1000 + Math.random() * 9000);
+    ev.run.created_at = iso(); ev.run.tenant_host = PORTAL.url.replace('https://', ''); ev.attest = { ui_verified: [], leases_confirmed: false };
+    ev.label = 'This preview build'; ev.note = 'Built in this preview session.';
+    const a = ev.steps.find(t => t.sid === 'u7.assoc_acq');
+    if (a) { a.status = 'request accepted'; a.readback = 'association accepted; the realm is not visible on read-back yet (the Portal applies it asynchronously)'; }
+    return ev;
+  }
+  function uipam(method, path, body) {
+    if (method === 'GET') return ipamView();
+    const fx = UI.verified.fixtures, pre = UI.verified.prefix;
+    if (path === '/api/uipam/sample') { IP.sample = body.key || ''; IP.evidence = body.key ? clone(UI[body.key]) : null; IP.planned_at = body.key ? iso() : null; return ipamView(); }
+    if (path === '/api/uipam/attest') { if (IP.evidence) IP.evidence.attest = { ui_verified: body.ui_verified || [], leases_confirmed: !!body.leases_confirmed }; return ipamView(); }
+    if (path === '/api/uipam/cleanup') {
+      if (!IP.evidence || body.run_id !== IP.evidence.run.run_id) { const e = new Error('Run id does not match this deployment\'s last IPAM run'); e.status = 409; throw e; }
+      const n = IP.evidence.created;
+      startJob('uipam', 'IPAM story · clean up lab fixtures', 'uipam', ['+ uipam_federation_demo cleanup --run ' + body.run_id + ' --yes', `Deleting ${n} object(s) created by this run, newest first`,
+        `✓ ${n} deleted and confirmed absent`, 'Objects not created by this run were left alone.'], 0.6, () => { IP.evidence = null; IP.planned_at = null; IP.sample = ''; });
+      return ipamView();
+    }
+    if (body.mode === 'plan') {
+      startJob('uipam', 'IPAM story · plan (dry run)', 'uipam', ['+ uipam_federation_demo run --chapters P,1-8,F' + (body.next_available ? ' --next-available' : '') + ' --prefix-tag a1b2c3   (dry run: no writes)',
+        `Realms: ${fx.corp}, ${fx.acq}, ${fx.assess}`, `IP spaces: ${fx.west}, ${fx.east}, ${fx.plant}, ${fx.lab}, ${fx.copycorp}, ${fx.copyacq}`,
+        'Blocks: 10.10.0.0/16, 10.210.0.0/16 (federated), 10.250.0.0/16 (reserved), 192.168.0.0/16 (overlapping)', `Would create 33 object(s), every name starting ${pre}`, '✓ Plan saved. Nothing was written to the tenant.'], 0.5,
+        () => { IP.planned_at = iso(); });
+      return ipamView();
+    }
+    if (body.mode === 'seed') {
+      if (!IP.planned_at) { const e = new Error('Run Plan (dry run) first'); e.status = 409; throw e; }
+      startJob('uipam', 'IPAM story · build lab fixtures', 'uipam', ['+ uipam_federation_demo run --yes --chapters P,1-8,F' + (body.next_available ? ' --next-available' : '') + ' --prefix-tag a1b2c3',
+        '== P  projected report (read-only): 1 repeated prefix across 2 IP spaces', '== 1  find the network: 2 subnets created, read back', '== 2  one view, conflicts: duplicate in DEMO realm refused (delegation), lab copy accepted',
+        '== 3  ownership: overlapping stores accepted; late overlap refused', '== 4  reserved 10.250.0.0/16: create inside refused (reserved)', '== 5  next available: 1 candidate /24 returned and created',
+        '== 6-7  acquisition: Acq realm, replacement owner; 1 association still pending on read-back', '== 8  DHCP objects in a lab space (no traffic sent)', '✓ 33 object(s) created; 35 of 36 steps read back'], 0.7,
+        () => { IP.evidence = ipamBuilt(); IP.sample = ''; });
+      return ipamView();
+    }
+    if (body.mode === 'verify') {
+      startJob('uipam', 'IPAM story · verify (read-only)', 'uipam', ['+ uipam_federation_demo verify --run ' + (IP.evidence ? IP.evidence.run.run_id : ''), 'GET only: reading back every object this run recorded',
+        '✓ u7.assoc_acq: the space and its subnet records now show the realm', '✓ Every step read back. Nothing was written.'], 0.6,
+        () => { const a = IP.evidence && IP.evidence.steps.find(t => t.sid === 'u7.assoc_acq'); if (a && a.status === 'request accepted') { a.status = 'read-back confirmed'; a.readback = 'the space and its subnet records show the realm'; } });
+      return ipamView();
+    }
+    const e = new Error('Unknown IPAM action'); e.status = 400; throw e;
+  }
+
   async function route(method, path, body, headers) {
     // Administrator view: the real portal checks the controller's administrator code; the preview accepts any code.
     M.admin = M.portal && !!(headers || {})['X-Infoblox-Demo-Admin-Code'];
     if (path === '/api/health') return M.portal
-      ? { ok: true, mode: 'workspace-manager', product: 'Infoblox NIOS-XaaS Demo', realms: REALMS, admin: M.admin, admin_login: 'code', install_steps: [
+      ? { ok: true, mode: 'workspace-manager', product: 'Infoblox NIOS-XaaS Demo', realms: REALMS, features: FEATURES, admin: M.admin, admin_login: 'code', install_steps: [
           { key: 'docker', label: 'Docker daemon accessible', command: 'docker info' }, { key: 'runtime', label: 'Isolated runtime directory ready', command: 'mkdir -m 700 <users-root>/<workspace>' },
           { key: 'image', label: 'Demo image current', command: 'docker build (only when missing or the source changed)' },
           { key: 'container', label: 'Isolated container started', command: 'docker run --network host --user <uid:gid> --cap-drop ALL --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e INFOBLOX_DEMO_REALM=<realm>' },
           { key: 'health', label: 'Backend API healthy', command: 'GET /api/health inside the container' }, { key: 'setup', label: 'Demo workspace initialized', command: 'demo setup (creates config.yaml for the selected Infoblox realm)' }] }
-      : { ok: true, mode: 'workspace', product: 'Infoblox NIOS-XaaS Demo', se_identity: 'sanith', customer: 'ACME Bank', workspace: '/workspace', portal: PORTAL, realms: REALMS };
+      : { ok: true, mode: 'workspace', product: 'Infoblox NIOS-XaaS Demo', features: FEATURES, se_identity: 'sanith', customer: 'ACME Bank', workspace: '/workspace', portal: PORTAL, realms: REALMS };
     if (M.portal) {
       if (path === '/api/workspaces') return { workspaces: M.workspaces };
       if (path === '/api/workspaces/install') return { ...portalInstall(body), access_code: 'preview-sample-code-not-real' };
@@ -330,6 +389,7 @@
       if (m) { if (m[2] === '/install') return installView(); path = '/api' + m[2]; }
     }
     if (path === '/api/state') return state();
+    if (path.startsWith('/api/uipam')) return uipam(method, path, body || {});
     if (path === '/api/insights') return insights();
     if (path === '/api/config') {
       if (method === 'POST') {
@@ -372,9 +432,9 @@
   // Journey stages are practice starting points: finished ones are ticked but stay clickable, and the bar moves on by
   // itself when an install or a deployment finishes (like the step rail, which also keeps finished steps clickable).
   const JOURNEY = [['portal', 'Portal install'], ['deploying', 'Deploy from scratch'], ['ready', 'Demo ready']];
-  const SIDE = [['plan', 'Saved plan'], ['cleanup', 'Cleanup pending']];
+  const SIDE = [['plan', 'Saved plan'], ['cleanup', 'Cleanup pending'], ['ipam', 'IPAM story']];
   const stageNow = () => {
-    if (SC === 'plan' || SC === 'cleanup') return SC;
+    if (SC === 'plan' || SC === 'cleanup' || SC === 'ipam') return SC;
     if (M.dep && M.dep.phase === 'ready') return 'ready';
     if (SC === 'portal' && !(M.install && M.install.done)) return 'portal';
     return 'deploying';
