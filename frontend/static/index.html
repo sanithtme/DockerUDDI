@@ -375,24 +375,14 @@
       <div class="panel-head">
         <div>
           <div class="eyebrow">Step 6 · Universal IPAM story</div>
-          <h1>Show who owns each network, where it conflicts, and how to allocate safely</h1>
-          <p class="lead">A guided 14-minute story on the customer's own Infoblox Portal: lab fixtures named for this deployment are built in the tenant, read back, and every talking point shows whether this run proved it. Nothing here touches DNS, DHCP or Threat Defense traffic.</p>
+          <h1>One view of your enterprise address space</h1>
+          <p class="lead">Open with: “Who understands the complete enterprise address space?” Five themes, answered live in the Infoblox Portal. Each card shows where to look, what to say and why it matters.</p>
         </div>
-        <div class="actions"><div class="seg" id="ipamView"><button data-v="presenter" class="on">Presenter</button><button data-v="operator">Operator</button></div></div>
       </div>
-      <div id="ipamSample"></div>
-      <div id="ipamBanner"></div>
-      <div class="grid g4" id="ipamValue" style="margin-top:16px">
-        <div class="stat vt"><div class="k">Fewer console hops</div><div class="vt-text">Every provider's networks in one Address Space view: find a network without opening five consoles.</div></div>
-        <div class="stat vt"><div class="k">Clear ownership</div><div class="vt-text">Blocks are delegated to teams; a team cannot quietly claim space another team owns.</div></div>
-        <div class="stat vt"><div class="k">Safer allocation</div><div class="vt-text">Reserved space stays off-limits, and next-available allocation only hands out free space.</div></div>
-        <div class="stat vt"><div class="k">Earlier conflict review</div><div class="vt-text">An acquisition's overlaps are seen and modelled before the networks are connected.</div></div>
-      </div>
-      <div class="split" style="margin-top:16px">
-        <div class="card" id="ipamLab"></div>
-        <div class="card" id="ipamProof"></div>
-      </div>
-      <div id="ipamBody" style="margin-top:16px"></div>
+      <div id="ipamLab"></div>
+      <nav class="ipam-chs" id="ipamChapters"></nav>
+      <div id="ipamBody"></div>
+      <details class="card ipam-evd"><summary><b>Evidence</b> <span class="muted small">Steps, findings and downloads for the operator</span></summary><div id="ipamEvidence" style="margin-top:12px"></div></details>
     </section>
   </main>
 </div>

@@ -315,7 +315,7 @@
   { const k = qs.get('ipam'); if (UI && UI[k] && UI[k].steps) { IP.sample = k; IP.evidence = clone(UI[k]); IP.planned_at = iso(); } }   // ?ipam=live|rehearsal|verified opens a sample directly
   function ipamView() {
     if (!UI) { const e = new Error('IPAM sample data missing from this preview build'); e.status = 500; throw e; }
-    return { prefix: UI.verified.prefix, fixtures: UI.verified.fixtures, ui_ids: UI.ui_ids, ui_texts: Object.fromEntries(UI.verified.ui_checks.map(c => [c.id, c.text])), recipes: UI.recipes, evidence: IP.evidence, planned_at: IP.planned_at,
+    return { prefix: UI.verified.prefix, fixtures: UI.verified.fixtures, shots: window.IPAM_SHOTS || {}, ui_ids: UI.ui_ids, ui_texts: Object.fromEntries(UI.verified.ui_checks.map(c => [c.id, c.text])), recipes: UI.recipes, evidence: IP.evidence, planned_at: IP.planned_at,
       sample: IP.sample, samples: ['live', 'rehearsal', 'verified'].map(k => ({ key: k, label: UI[k].label, note: UI[k].note })) };
   }
   function ipamBuilt() {   // a fresh lab build: the verified sample, nothing attested yet, one realm association not yet visible
@@ -450,10 +450,14 @@
       bar.innerHTML = '<b>PREVIEW · sample data</b><span>Follow the SE journey in order. Finished stages are ticked and stay clickable.</span>'
         + JOURNEY.map(([k, l], i) => `<a href="?scenario=${k}" data-sc="${k}" class="${k === cur ? 'on' : i < doneUpTo ? 'done' : ''}"><em>${i + 1}</em>${l}</a>`).join('')
         + '<i>Side cases</i>'
-        + SIDE.map(([k, l]) => `<a href="?scenario=${k}" data-sc="${k}" class="${k === cur ? 'on' : ''}"><em>·</em>${l}</a>`).join('');
+        + SIDE.map(([k, l]) => `<a href="?scenario=${k}" data-sc="${k}" class="${k === cur ? 'on' : ''}"><em>·</em>${l}</a>`).join('')
+        + (SC === 'ipam' ? '<i>IPAM evidence (preview only)</i>' + [['', 'Not built yet'], ['live', 'Imported live report'], ['rehearsal', 'Rehearsal on the mock'], ['verified', 'Built and verified (sample)']]
+          .map(([k, l]) => `<a href="#" data-ipam-sample="${k}" class="${(IP.sample || '') === k ? 'on' : ''}"><em>·</em>${l}</a>`).join('') : '');
     };
     draw();
     bar.addEventListener('click', e => {
+      const smp = e.target.closest('[data-ipam-sample]');
+      if (smp) { e.preventDefault(); wsApi('/uipam/sample', { method: 'POST', body: { key: smp.dataset.ipamSample } }).then(async () => { await loadIpam(); render(); draw(); }); return; }
       const el = e.target.closest('[data-sc]'); if (!el) return;
       try { sessionStorage.setItem('ib.preview.scenario', el.dataset.sc); e.preventDefault(); location.hash = ''; location.reload(); } catch { /* fall back to the ?scenario= link */ }
     });

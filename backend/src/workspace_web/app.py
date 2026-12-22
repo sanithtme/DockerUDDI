@@ -341,7 +341,7 @@ class H(BaseHTTPRequestHandler):
         if p=='/': p='/index.html'
         f=(STATIC/p.lstrip('/')).resolve()
         if STATIC.resolve() not in f.parents or not f.is_file(): self.send_error(404); return
-        ct={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'application/javascript; charset=utf-8','.svg':'image/svg+xml'}.get(f.suffix,'application/octet-stream')
+        ct={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'application/javascript; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.json':'application/json'}.get(f.suffix,'application/octet-stream')
         b=f.read_bytes(); self.send_response(200); self.send_header('Content-Type',ct); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_POST(self):
         p=urlparse(self.path).path

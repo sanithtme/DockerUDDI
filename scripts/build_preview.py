@@ -4,7 +4,7 @@ fake in-browser backend (frontend/preview/preview_mock.js) so it opens as one of
 
 Usage: python scripts/build_preview.py   (re-run after changing frontend/static)
 """
-import base64
+import base64, json
 from pathlib import Path
 
 repo = Path(__file__).resolve().parents[1]
@@ -18,6 +18,15 @@ mjs = mock.read_text(encoding='utf-8')
 # Universal IPAM story evidence, produced offline by the kit (scripts/build_uipam_preview_data.py); loaded before the mock.
 samples = repo / 'frontend' / 'preview' / 'uipam_samples.js'
 ujs = samples.read_text(encoding='utf-8') if samples.exists() else ''
+# Portal screenshots for the IPAM story cards (frontend/static/ipam-<card>.png), inlined as data URIs.
+# Several per card are allowed: ipam-2.2.png, ipam-2.2-2.png. Captions: frontend/static/ipam-shots.json, keyed by file stem.
+notes = json.loads((st / 'ipam-shots.json').read_text(encoding='utf-8')) if (st / 'ipam-shots.json').exists() else {}
+shots = {}
+nkey = lambda f: (f.stem.split('-')[1], int(f.stem.split('-')[2]) if f.stem.count('-') > 1 else 1)   # 2.2 before 2.2-2
+for f in sorted(st.glob('ipam-*.png'), key=nkey):
+    key = f.stem[len('ipam-'):]
+    shots.setdefault(key.split('-')[0], []).append({'url': 'data:image/png;base64,' + base64.b64encode(f.read_bytes()).decode(), 'note': notes.get(key, '')})
+ujs += '\nwindow.IPAM_SHOTS = ' + json.dumps(shots) + ';\n'
 for name, text in (('app.js', js), ('mock', mjs), ('uipam_samples.js', ujs)):
     assert '</script' not in text.lower(), name
 

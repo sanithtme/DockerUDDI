@@ -184,7 +184,7 @@ const S = {
   install: null, workspaces: [], active: 'install', lastJob: null, busy: new Set(), reverifying: false,
   dns: { profile: 'normal', types: new Set(['A', 'AAAA']), mode: null }, td: { scenario: 'mixed-workload', mode: null }, dhcp: { op: 'request' },
   insights: null, devFilter: '',
-  ipam: undefined, ipamErr: null, ipamView: 'presenter', ipamDue: false,
+  ipam: undefined, ipamErr: null, ipamCh: '01', ipamDue: false,
 };
 
 // Workspace access codes (portal mode): issued once when a workspace is created, kept only in this browser.
@@ -1567,16 +1567,118 @@ function trackJob() {
 }
 
 /* ------------------------------------------------------------------ 6 Universal IPAM story (feature flag uipam) */
-// Mirrors the kit's proof_state (integrations/uipam): a talking point is CONFIRMED only when every step it rests on was
-// read back with the expected outcome in THIS run AND every UI check it needs was attested by the presenter.
+// Five chapters, one customer question each. Each card says where to look in the Portal, one line to say and the value.
+// Whether a card is proven comes from the kit's evidence (integrations/uipam), graded like its proof_state: a card is
+// "Proven" only when its objects were read back with the expected outcome in THIS run and its UI check was ticked.
 const IPAM_RANK = { 'not run': 0, 'request accepted': 1, 'read-back confirmed': 2, 'ui verified': 3, failed: -1 };
+// Tone only (card border and tab dot). No status words are shown to the presenter.
 const PROOF = {
-  'CONFIRMED THIS RUN': ['ok', 'Confirmed this run', 'Read back in this tenant and seen on screen. Say it as shown.'],
-  'UI CHECK REQUIRED': ['warn', 'UI check required', 'The API read-back passed. Tick the UI check once you have seen it on screen, before claiming it.'],
-  'NOT VERIFIED THIS RUN: USE FALLBACK': ['bad', 'Not verified: use fallback', 'This run did not prove it. Use the fallback line, not the claim.'],
-  'OPERATOR CHECK': ['', 'Operator check', 'Nothing in the run proves or disproves this beat; the operator checks it on screen.'],
-  'REHEARSAL DATA ONLY': ['', 'Rehearsal only', 'Data from the offline mock. It rehearses the flow and proves nothing about the product.'],
+  'CONFIRMED THIS RUN': ['ok'], 'UI CHECK REQUIRED': ['warn'], 'NOT VERIFIED THIS RUN: USE FALLBACK': ['bad'], 'OPERATOR CHECK': [''], 'REHEARSAL DATA ONLY': [''],
 };
+const IPAM_CH = [
+  { n: '01', theme: 'Visibility', q: 'What networks exist, and where did the information come from?', scene: 'S1',
+    story: 'An incident names a network. Microsoft, NIOS, cloud and SD-WAN each hold part of the picture, and finding where to start takes several teams.' },
+  { n: '02', theme: 'Governance', q: 'How do these networks fit into our enterprise plan?', scene: 'S2',
+    story: 'West and East allocate independently. Both follow their process, and they still collide.' },
+  { n: '03', theme: 'Resource planning', q: 'What can teams use, and what must we protect?', scene: 'S3',
+    story: 'Day-to-day requests quietly consume the space held for strategic projects.' },
+  { n: '04', theme: 'Business transformation', q: 'How can we integrate new infrastructure safely?', scene: 'S4',
+    story: 'An acquisition closes. Both companies use the same ranges, in separate realms, so nothing flags the clash yet.' },
+  { n: '05', theme: 'Operational efficiency', q: 'How can administrators make better daily decisions?', scene: 'S5',
+    story: 'Thousands of subnets. Administrators need answers, not lists.' },
+];
+const IPAM_OPEN = 'Who understands the complete enterprise address space?';
+const IPAM_CLOSE = 'We are not replacing your tools. We close the gap between them, so you manage address space as one strategic resource.';
+// Per beat: where to look, the objects to point at, one line to say, the value, and a diagram. fx = fixture names.
+const IPAM_CARDS = {
+  '1.1': { title: 'One starting point, source kept', where: ['IPAM', 'View: Address Space', 'Provider', 'IP space', 'Address block', 'Subnet'],
+    say: 'Your teams keep their tools. Here is one place to start, and it still shows where each network came from.',
+    value: 'Less time finding where an investigation starts.', dia: () => ipamDia.sources() },
+  '1.2': { title: 'Same prefix, two places', where: ['Address Space', 'Filter: Subnet IS 10.10.1.0/24', 'Read the IP SPACE column'],
+    objs: fx => [`10.10.1.0/24 · ${fx.west}`, `10.10.1.0/24 · ${fx.lab}`],
+    say: 'The same range shows up in two IP spaces. Before acting we ask: one network, or two? The IP space column tells us.',
+    value: 'No changes based on a misread inventory.', dia: () => ipamDia.pair('IP space West', '10.10.1.0/24', 'IP space Lab', '10.10.1.0/24', 'o', 'Same prefix, two IP spaces') },
+  '2.1': { title: 'One realm, one plan, separate teams', where: ['IPAM', 'View: Network', 'Realm', 'IP spaces'],
+    objs: fx => [`Realm ${fx.corp}`, `10.10.1.0/24 · ${fx.west}`, `10.10.2.0/24 · ${fx.east}`],
+    say: 'Each team keeps its own IP space. Put them in one realm and you get one address plan: federation and overlap checks work inside a realm.',
+    value: 'Central address governance without centralising operations.', dia: fx => ipamDia.realm('Corporate realm', 'g', ['West', '10.10.1.0/24'], ['East', '10.10.2.0/24'], 'Separate IP spaces · one plan') },
+  '2.2': { title: 'Existing overlaps, found early', where: fx => ['View: Network', `Realm ${fx.assess}`, '198.51.100.0/26', 'Hover the overlap icon'],
+    objs: fx => [`${fx.copycorp} and ${fx.copyacq} are both in realm ${fx.assess}`, `198.51.100.0/26 · ${fx.copycorp}`, `198.51.100.0/26 · ${fx.copyacq}`],
+    say: 'Inside one realm, overlaps that already exist are flagged before anyone connects the networks. A decision to make, not an alarm.',
+    value: 'Fewer surprises in integration projects.', dia: fx => ipamDia.realm(`One realm: ${fx.assess}`, 'o', ['IP space CopyCorp', '198.51.100.0/26'], ['IP space CopyAcq', '198.51.100.0/26'], 'Same realm, same prefix: overlap flagged', 'r') },
+  '2.3': { title: 'A new conflict, stopped', where: ['IPAM', 'Add Subnet 10.10.1.0/24 in East', 'Read the refusal'],
+    objs: fx => [`10.10.1.0/24 · ${fx.west} (owner)`, `Try in ${fx.east}`, `Allowed in ${fx.lab} (no realm)`],
+    say: 'East tries to take a range West already owns. The shared realm refuses it.',
+    value: 'Mistakes stopped at creation, not found after deployment.', dia: () => ipamDia.stack([['n', 'West already owns', '10.10.1.0/24'], ['o', 'East requests 10.10.1.0/24'], ['r', 'Refused: existing delegation']]) },
+  '2.4': { title: 'Reuse by design', where: ['View: Network', 'Overlapping Block 192.168.0.0/16', 'No overlap indicator'],
+    objs: fx => [`192.168.1.0/24 · ${fx.west}`, `192.168.1.0/24 · ${fx.east}`, `Late declare on 10.10.5.0/24: refused`],
+    say: 'Identical store networks are declared up front as an exception, so real conflicts still stand out.',
+    value: 'Standard designs kept; exceptions visible and owned.', dia: () => ipamDia.realm('Overlapping Block 192.168.0.0/16', 'g', ['Store A', '192.168.1.0/24'], ['Store B', '192.168.1.0/24'], 'Declared reuse') },
+  '3.1': { title: 'Four objects, four answers', where: fx => ['View: Network', `Realm ${fx.corp}`, 'Hover each block: type', 'Details panel'],
+    objs: fx => ['Federated Block 10.211.0.0/16', `Delegation 10.211.1.0/24 → ${fx.west}`, 'Reserved Block 10.250.0.0/16', 'Overlapping Block 192.168.0.0/16'],
+    say: 'What can be allocated, who owns a slice, what is held back, where reuse is allowed: each request is answered from the plan.',
+    value: 'Short-term requests do not eat strategic space.', dia: () => ipamDia.stack([['g', 'Federated Block · can be allocated', '10.211.0.0/16'], ['b', 'Delegation · who owns the slice', '10.211.1.0/24 → West'], ['o', 'Reserved Block · held back', '10.250.0.0/16'], ['n', 'Overlapping Block · reuse allowed', '192.168.0.0/16']]) },
+  '3.2': { title: 'Held space stays off-limits', where: ['IPAM', 'Add Subnet 10.250.1.0/24 in West', 'Read the result'],
+    objs: fx => ['Reserved 10.250.0.0/16', `Try 10.250.1.0/24 in ${fx.west}`],
+    say: 'This range is held for next year\'s cloud migration. A manual subnet inside it is refused in this lab.',
+    value: 'Strategic plans protected; no redesign later.', dia: () => ipamDia.stack([['o', 'Reserved for cloud migration', '10.250.0.0/16'], ['n', 'Branch requests 10.250.1.0/24'], ['r', 'Refused']]) },
+  '3.3': { title: 'Every slice has an owner', where: ['View: Network', 'Federated Block 10.211.0.0/16', '10.211.1.0/24', 'Owner IP space'],
+    objs: fx => [`10.211.1.0/24 · ${fx.west}`],
+    say: 'Each allocated slice names its owning team, so the next request or incident goes to the right people.',
+    value: 'Clear accountability across distributed teams.', dia: () => ipamDia.tree('Federated Block 10.211.0.0/16', ['West', '10.211.1.0/24'], ['Next slice', 'unallocated']) },
+  '4.1': { title: 'Two companies, two realms', where: ['View: Network', 'Corporate and acquired realms side by side'],
+    objs: fx => [`198.51.100.0/26 · ${fx.west}`, `198.51.100.0/26 · ${fx.plant}`, '203.0.113.192/26: reserved vs reuse'],
+    say: 'Each company sits in its own realm, its own namespace. The same range in both is not flagged, so the clash stays invisible until you look for it.',
+    value: 'Both companies keep running under their own rules while the plan is built.', dia: fx => ipamDia.pair(`Realm ${fx.corp}`, '198.51.100.0/26 · West', `Realm ${fx.acq}`, '198.51.100.0/26 · Plant', 'n', 'Different realms: no overlap flag') },
+  '4.2': { title: 'Bring both into one realm to see conflicts', where: fx => ['View: Network', `Realm ${fx.assess}`, 'Subnets with the overlap icon'],
+    objs: fx => [`${fx.assess} = copies only, never the live spaces`, '198.51.100.0/26 → renumber the plant', '203.0.113.192/26 → keep isolated'],
+    say: 'Overlaps are only detected inside one realm. So we put copies of both spaces into an assessment realm, and every conflict shows with both owners.',
+    value: 'Every conflict and its owners known before the cutover.', dia: fx => ipamDia.realm(`One realm: ${fx.assess}`, 'o', ['IP space CopyCorp', '198.51.100.0/26'], ['IP space CopyAcq', '198.51.100.0/26'], 'Each overlap = one register line, two owners', 'r') },
+  '4.3': { title: 'Plan the renumbering', where: fx => ['View: Network', `Realm ${fx.assess}`, 'Federated Block 203.0.113.0/25', 'Subnet 203.0.113.64/26', 'Details panel: owner'],
+    objs: fx => ['Today: plant on 198.51.100.0/26 (clashes with West)', 'New pool 203.0.113.0/25', `New plant subnet 203.0.113.64/26 → ${fx.copyacq}`],
+    say: 'If the plant must connect, we renumber it. Its new range and owner are planned here, before anything changes in production.',
+    value: 'An actionable migration plan with named owners.', dia: () => ipamDia.move(['Plant today', '198.51.100.0/26 · clashes with West'], ['Plant after renumbering', '203.0.113.64/26 · from pool 203.0.113.0/25'], 'Other options: keep isolated, or scoped NAT') },
+  '5.1': { title: 'Filters answer questions', where: ['Any IPAM view', 'Filter bar (clear old chips first)'],
+    objs: () => ['Subnet Usage IS IPAM / Discovered', 'Subnet IS 10.10.1.0/24 → IP space, realm', 'Subnet Tags IS site:west'],
+    say: 'Managed or discovered? Where else does this prefix live, and who owns it? Two clicks each.',
+    value: 'Less manual digging in daily work.', dia: () => '' },
+  '5.2': { title: 'Subnet full, or pool full?', where: () => { const h = ipamDhcp(); return ['Address Space', h ? h.space : 'This deployment\'s IP space', h ? h.subnet : 'DHCP scope', 'Filter: IP Address Usage']; },
+    objs: () => { const h = ipamDhcp(); return h ? [`Scope ${h.subnet} · ${h.usable} usable`, ...h.pools.map(p => `DHCP range ${p.text} · ${p.size} addresses`)] : ['DHCP scope appears once the deployment is mapped (step 4)']; },
+    say: 'The subnet and its DHCP pool are different measures. Run the demo traffic: the pool fills while the subnet barely moves.',
+    value: 'The right fix, not a subnet redesign.', dia: () => ipamDia.meter() },
+};
+const ipamDia = (() => {
+  const C = { g: '#16a34a', o: '#d97706', r: '#dc2626', n: '#64748b', b: '#2563eb' };
+  const box = (x, y, w, h, t, l1, l2 = '', dash = false) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" stroke="${C[t]}" fill="${C[t]}" fill-opacity=".08"${dash ? ' stroke-dasharray="5 3"' : ''}/>`
+    + `<text x="${x + w / 2}" y="${y + h / 2 + (l2 ? -3 : 4)}" text-anchor="middle" font-size="11" font-weight="700" fill="#17252e">${esc(l1)}</text>`
+    + (l2 ? `<text x="${x + w / 2}" y="${y + h / 2 + 12}" text-anchor="middle" font-size="10.5" fill="${C[t]}">${esc(l2)}</text>` : '');
+  const line = (d, t = 'n') => `<path d="${d}" stroke="${C[t]}" fill="none" stroke-width="1.4"/>`;
+  const svg = (h, body) => `<svg viewBox="0 0 300 ${h}" role="img" aria-hidden="true">${body}</svg>`;
+  const label = (y, t, s) => `<text x="150" y="${y}" text-anchor="middle" font-size="11" font-weight="700" fill="${C[t]}">${esc(s)}</text>`;
+  return {
+    sources: () => svg(112, ['Microsoft', 'NIOS', 'Cloud', 'SD-WAN'].map((s, i) => box(i * 76, 0, 70, 30, 'n', s)).join('')
+      + line('M35 30 V46 H263 V30 M111 30 V46 M187 30 V46 M150 46 V64') + box(40, 64, 220, 44, 'g', 'Universal IPAM', 'Provider › IP space › Network')),
+    pair: (a1, a2, b1, b2, t, lab) => svg(100, box(0, 0, 142, 50, t, a1, a2) + box(158, 0, 142, 50, t, b1, b2) + line('M71 50 V66 H229 V50', t) + label(88, t, lab)),
+    realm: (title, t, a, b, lab, inner) => svg(116, box(0, 0, 300, 116, t, '', '', true).replace(/<text[^>]*><\/text>/g, '') + `<text x="150" y="17" text-anchor="middle" font-size="11" font-weight="700" fill="${C[t]}">${esc(title)}</text>`
+      + box(10, 28, 135, 46, inner || 'n', a[0], a[1]) + box(155, 28, 135, 46, inner || 'n', b[0], b[1]) + label(100, inner || t, lab)),
+    stack: rows => svg(rows.length * 38 - 4, rows.map(([t, a, b], i) => box(0, i * 38, 300, 34, t, a, b)).join('')),
+    tree: (p, a, b) => svg(104, box(40, 0, 220, 34, 'g', p) + line('M150 34 V48 H75 V60 M150 48 H225 V60', 'g') + box(0, 60, 150, 42, 'b', a[0], a[1]) + box(160, 60, 140, 42, 'n', b[0], b[1], true)),
+    move: (a, b, note) => svg(122, box(0, 0, 300, 40, 'r', a[0], a[1]) + line('M150 40 V54 M145 49 L150 55 L155 49', 'g') + box(0, 56, 300, 40, 'g', b[0], b[1]) + `<text x="150" y="115" text-anchor="middle" font-size="10.5" fill="#64748b">${esc(note)}</text>`),
+    options: () => svg(64, box(0, 0, 92, 60, 'n', 'Isolate', 'no routing') + box(104, 0, 92, 60, 'o', 'Scoped NAT', 'if approved') + box(208, 0, 92, 60, 'g', 'Renumber', '203.0.113.64/26')),
+    meter: () => { const h = ipamDhcp(); if (!h) return ''; const pct = Math.max(1, Math.round(h.pool / h.usable * 100));
+      return `<div class="ipam-meter"><div><span>Subnet ${esc(h.subnet)}</span><b>${h.usable} usable</b></div><div class="track"><i style="width:100%;background:#cfd8d3"></i></div>
+      <div><span>DHCP pool</span><b>${h.pool} addresses · ${pct}%</b></div><div class="track"><i style="width:${pct}%"></i></div><small class="faint">Each synthetic DHCP client from step 5 takes one lease from this pool.</small></div>`; },
+    meterOld: () => `<div class="ipam-meter"><div><span>Subnet utilization</span><b>19%</b></div><div class="track"><i style="width:19%"></i></div>
+      <div><span>DHCP pool utilization</span><b class="bad-text">96%</b></div><div class="track"><i class="hot" style="width:96%"></i></div><small class="faint">Illustration: 48 leases, 50-address pool, /24 subnet</small></div>`,
+  };
+})();
+// The deployment's own DHCP scope and range (state/mapping.json, step 4): the lab shows pool vs subnet on real demo data.
+function ipamDhcp() {
+  const h = S.state?.mapping?.dhcp; if (!h?.subnets?.length) return null;
+  const ip = v => v.split('.').reduce((n, o) => n * 256 + (+o), 0), subnet = h.subnets[0], pre = +subnet.split('/')[1];
+  const pools = (h.ranges || []).map(r => { const [lo, hi] = r.split('-'); return { text: r, size: hi ? ip(hi) - ip(lo) + 1 : 1 }; });
+  return { space: h.ip_space, subnet, usable: Math.pow(2, 32 - pre) - 2, pools, pool: pools.reduce((n, p) => n + p.size, 0) };
+}
 const ipamEv = () => S.ipam?.evidence || null;
 function ipamConfirmed(ev, sid, outcome) {
   const s = (ev.steps || []).find(t => t.sid === sid);
@@ -1586,6 +1688,7 @@ function ipamConfirmed(ev, sid, outcome) {
   return (IPAM_RANK[s.status] || 0) >= IPAM_RANK['read-back confirmed'];
 }
 function ipamProof(ev, b) {
+  if (!ev) return null;
   if (ev.run?.environment === 'mock') return 'REHEARSAL DATA ONLY';
   const data = b.data || [], refused = b.refused || [], ui = b.ui || [];
   if (!data.length && !refused.length && !ui.length) return 'OPERATOR CHECK';
@@ -1594,13 +1697,6 @@ function ipamProof(ev, b) {
   return ui.every(u => done.has(u)) ? 'CONFIRMED THIS RUN' : 'UI CHECK REQUIRED';
 }
 const ipamCounts = ev => (ev?.steps || []).reduce((c, s) => (c[s.status] = (c[s.status] || 0) + 1, c), {});
-const ipamUiText = (ev, id) => (ev?.ui_checks || []).find(c => c.id === id)?.text || S.ipam?.ui_texts?.[id] || id;
-function ipamStepChip(ev, sid, want) {
-  const s = (ev.steps || []).find(t => t.sid === sid);
-  const ok = ipamConfirmed(ev, sid, want), tone = !s ? '' : s.status === 'failed' ? 'bad' : ok ? 'ok' : 'warn';
-  const tip = s ? `${s.desc}\nExpected ${s.expect}, observed ${s.outcome} (${s.status})${s.http ? `, HTTP ${s.http}` : ''}${s.message ? `\n${s.message}` : ''}` : 'Not in this run';
-  return `<span class="pill ${tone} mono" title="${esc(tip)}">${esc(sid)} · ${esc(want === 'refused' ? 'must be refused' : 'must exist')}</span>`;
-}
 async function loadIpam() {
   if (!S.health?.features?.uipam || !base()) return;
   try { S.ipam = await wsApi('/uipam'); S.ipamErr = null; } catch (e) { S.ipamErr = e.message; if (S.ipam === undefined) S.ipam = null; }
@@ -1608,97 +1704,83 @@ async function loadIpam() {
 function renderIpam(x) {
   const panel = $('#p-ipam'); if (!panel || !S.health?.features?.uipam) return;
   const g = S.ipam, ev = ipamEv(), running = x.running && x.j?.action === 'uipam';
-  $$('#ipamView button').forEach(b => b.classList.toggle('on', b.dataset.v === S.ipamView));
-  // Preview builds only: switch between the sample evidence sets.
-  setHTML($('#ipamSample'), g?.samples ? `<div style="margin-bottom:12px">${banner('', 'eye', 'Preview data', esc(g.samples.find(s => s.key === g.sample)?.note || 'No run yet: start from Plan, then Build, as an SE would.'),
-    `<div class="seg">${[{ key: '', label: 'No run yet' }, ...g.samples].map(s => `<button data-ipam-sample="${esc(s.key)}" class="${(g.sample || '') === s.key ? 'on' : ''}">${esc(s.label)}</button>`).join('')}</div>`)}</div>` : '');
-  if (S.ipamErr && !g) { setHTML($('#ipamBanner'), banner('bad', 'x', 'IPAM story unavailable', S.ipamErr)); return; }
-  if (!g) { setHTML($('#ipamBanner'), banner('', 'info', 'Loading the IPAM story…')); return; }
-  const env = ev?.run?.environment, mode = ev?.run?.mode, c = ipamCounts(ev);
-  setHTML($('#ipamBanner'), running ? banner('run', 'sync', x.j.label || 'IPAM run in progress', 'Output streams in the console below. Writes are limited to objects named with this deployment\'s prefix.')
-    : !ev ? banner('', 'info', 'No IPAM run for this deployment yet', 'Start with <b>Plan (dry run)</b>: it lists every object the story would create, with no write to the tenant. Then build the lab fixtures in an approved lab tenant.')
-    : env === 'mock' ? banner('warn', 'alert', 'Rehearsal data only', 'This evidence comes from the offline mock. Use it to practise the flow; do not present any of it as product behaviour.')
-    : mode === 'imported' ? banner('warn', 'alert', 'Imported report: nothing was read back', `${esc(ev.legacy?.summary || '')} at the time. Talking points that rest on tenant objects fall back until a new run reads them back.`)
-    : (c.failed || 0) ? banner('warn', 'alert', `${c.failed} step${c.failed > 1 ? 's' : ''} did not behave as expected`, 'The affected talking points switch to their fallback line automatically. Details are in the Operator view.')
-    : banner('ok', 'check', 'Lab fixtures built and read back', `Run ${esc(ev.run.run_id)} on ${esc(ev.run.tenant_host || 'this tenant')}. Tick each UI check as you see it on screen; a beat is confirmed only then.`));
+  if (!g) { setHTML($('#ipamLab'), S.ipamErr ? banner('bad', 'x', 'IPAM story unavailable', esc(S.ipamErr)) : banner('', 'info', 'Loading…')); return; }
+  const env = ev?.run?.environment, mode = ev?.run?.mode, c = ipamCounts(ev), fx = g.fixtures || {};
+  const att = new Set(ev?.attest?.ui_verified || []), total = (ev?.steps || []).length, rb = (c['read-back confirmed'] || 0) + (c['ui verified'] || 0);
+  const [pt, pw] = running ? ['run', 'Running…'] : !ev ? ['', 'Lab not built'] : env === 'mock' ? ['', 'Rehearsal data'] : mode === 'imported' ? ['warn', 'Imported report'] : (c.failed ? ['warn', 'Built · attention'] : ['ok', 'Lab built']);
+  const built = !!ev && mode !== 'imported', planned = !!g.planned_at;
+  const act = running ? '' : built ? `<button class="btn sm" id="ipamVerify" data-ipam="verify">Verify</button><button class="btn sm ghost danger" id="ipamClean" data-ipam="cleanup">Clean up lab</button>`
+    : planned ? '<button class="btn sm primary" id="ipamBuild" data-ipam="seed">Build lab</button>' : '<button class="btn sm primary" id="ipamPlan" data-ipam="plan">Plan</button>';
+  setHTML($('#ipamLab'), `<div class="ipam-lab"><span class="pill ${pt}">${pw}</span>
+    <span class="small muted">Lab objects <b class="mono">${esc(g.prefix || 'DEMO-')}*</b>${ev ? ` · ${rb}/${total} read back · ${att.size}/${(g.ui_ids || []).length} rehearsed` : ''}</span>
+    <span class="spacer"></span><span class="ipam-btns">${act}</span></div>`);
+  gate($('#ipamPlan'), x.running, 'Another operation is running');
+  gate($('#ipamBuild'), x.running, 'Another operation is running');
+  gate($('#ipamVerify'), x.running, 'Another operation is running');
+  gate($('#ipamClean'), x.running || !ev?.created, 'Nothing created by a run of this deployment');
 
-  // Lab fixtures card.
-  const fx = g.fixtures || ev?.fixtures || {}, created = ev?.created || 0;
-  const pill = running ? ['run', 'Running…'] : !ev ? ['', 'Not built'] : env === 'mock' ? ['', 'Rehearsal'] : mode === 'imported' ? ['warn', 'Imported'] : ['ok', 'Built'];
-  setHTML($('#ipamLab'), `<div class="card-head"><div class="row"><div class="ex-ico">${ico('db')}</div><div><h3>Lab fixtures</h3><div class="sub">IP spaces, realms and blocks this story needs, named for this deployment only</div></div></div><span class="pill ${pill[0]}">${pill[1]}</span></div>
-    <div class="facts">${fact('Name prefix', g.prefix || '—')}${fact('Realms', [fx.corp, fx.acq, fx.assess].filter(Boolean))}${fact('IP spaces', [fx.west, fx.east, fx.plant, fx.lab].filter(Boolean))}
-    ${fact('Address plan', '10.10.0.0/16 corporate · 10.210.0.0/16 allocation · 10.250.0.0/16 reserved · 192.168.0.0/16 overlap')}
-    ${ev ? fact('Run', `${ev.run.run_id}${ev.run.created_at ? ` · ${when(ev.run.created_at)}` : ''}`) + fact('Tenant', env === 'mock' ? 'Offline mock' : (ev.run.tenant_host || '—')) + fact('Objects created', created ? `${created} (cleanup deletes only these)` : '—') : ''}</div>
-    <div class="row" style="margin-top:14px;gap:8px;flex-wrap:wrap">
-      <button class="btn" id="ipamPlan" data-ipam="plan">${ico('list', 16)}Plan (dry run)</button>
-      <button class="btn primary" id="ipamBuild" data-ipam="seed">${ico('plus', 16)}Build lab fixtures</button>
-      <button class="btn" id="ipamVerify" data-ipam="verify">${ico('eye', 16)}Verify (read-only)</button>
-      <button class="btn danger" id="ipamClean" data-ipam="cleanup">${ico('trash', 16)}Clean up</button>
-    </div>
-    <label class="row small muted" style="margin-top:10px;gap:6px"><input type="checkbox" id="ipamNA" ${S.ipamNA !== false ? 'checked' : ''}> Include next-available allocation (scene 5)</label>
-    <p class="small muted" style="margin:8px 0 0">Build writes to the tenant this workspace's API key belongs to: use an approved lab tenant only. DHCP leases are not generated here.</p>`);
-  gate($('#ipamPlan'), running || x.running, 'Another operation is running');
-  gate($('#ipamBuild'), running || x.running || !g.planned_at, !g.planned_at ? 'Run Plan (dry run) first' : 'Another operation is running');
-  gate($('#ipamVerify'), running || x.running || !ev || mode === 'imported', !ev ? 'Build the lab fixtures first' : 'Rebuild: an imported report has nothing to read back');
-  gate($('#ipamClean'), running || x.running || !created, 'Nothing created by a run of this deployment');
+  // Nothing to show until the lab exists: the three steps, with the current one marked.
+  if (!ev) {
+    const step = (n, t, d, st) => `<div class="ipam-step ${st}"><span class="ipam-n">${st === 'done' ? ico('check', 14) : n}</span><div><b>${t}</b><p>${d}</p></div></div>`;
+    setHTML($('#ipamChapters'), '');
+    setHTML($('#ipamBody'), `<div class="ipam-steps"><h3>Build the lab, then the story appears</h3>
+      ${step(1, 'Plan', 'Lists every object the story needs. No writes to the tenant.', planned ? 'done' : 'now')}
+      ${step(2, 'Build lab', 'Creates all of them in one run, for all five themes, and reads each back.', planned ? 'now' : '')}
+      ${step(3, 'Verify', 'Later, re-reads them (no writes) to confirm the lab is still intact before a session.', '')}</div>`);
+    setHTML($('#ipamEvidence'), '<div class="empty"><b>No evidence yet</b>Build the lab to grade every card against the tenant.</div>');
+    return;
+  }
 
-  // What this run proves.
-  const beats = ev?.beats || [], byProof = beats.reduce((m, b) => { const p = ipamProof(ev, b); m[p] = (m[p] || 0) + 1; return m; }, {});
-  const uiIds = g.ui_ids || [], att = new Set(ev?.attest?.ui_verified || []);
-  const stat = (k, v, tone = '', sub = '') => `<div class="stat ${tone}"><div class="k">${esc(k)}</div><div class="v">${v}${sub ? ` <small>${esc(sub)}</small>` : ''}</div></div>`;
-  setHTML($('#ipamProof'), `<div class="card-head"><div class="row"><div class="ex-ico">${ico('shield')}</div><div><h3>What this run proves</h3><div class="sub">Each talking point is graded against the evidence, never assumed</div></div></div>
-    <div class="row" style="gap:6px">${ev ? `<button class="btn sm ghost" data-ipam-dl="presenter">${ico('list', 14)}Script</button><button class="btn sm ghost" data-ipam-dl="report">${ico('db', 14)}Report</button><button class="btn sm ghost" data-ipam-dl="attest">${ico('check', 14)}attest.json</button>` : ''}</div></div>
-    ${ev ? `<div class="grid g4">${stat('Read back', (c['read-back confirmed'] || 0) + (c['ui verified'] || 0), (c['read-back confirmed'] || 0) ? 'ok' : '', `of ${(ev.steps || []).length}`)}${stat('Accepted only', c['request accepted'] || 0, (c['request accepted'] || 0) ? 'warn' : '')}${stat('Failed', c.failed || 0, (c.failed || 0) ? 'bad' : '')}${stat('UI checks seen', att.size, att.size === uiIds.length && att.size ? 'ok' : '', `of ${uiIds.length}`)}</div>
-    <div class="chips" style="margin-top:14px">${Object.keys(PROOF).filter(p => byProof[p]).map(p => `<span class="pill ${PROOF[p][0]}" title="${esc(PROOF[p][2])}">${byProof[p]} × ${esc(PROOF[p][1])}</span>`).join('')}</div>`
-    : `<div class="empty"><b>No evidence yet</b>After a build, every beat of the story shows whether this tenant proved it.</div>`}`);
+  // Chapter tabs: theme + question, with a dot for how much of it this run proved.
+  const beatsOf = ch => (ev?.beats || []).filter(b => b.scene === ch.scene);
+  const tone = ch => { if (!ev) return ''; const p = beatsOf(ch).map(b => ipamProof(ev, b)); return p.some(v => v.startsWith('NOT')) ? 'bad' : p.some(v => v === 'UI CHECK REQUIRED') ? 'warn' : p.every(v => v === 'CONFIRMED THIS RUN' || v === 'OPERATOR CHECK') ? 'ok' : ''; };
+  const cur = IPAM_CH.find(ch => ch.n === S.ipamCh) || IPAM_CH[0];
+  setHTML($('#ipamChapters'), IPAM_CH.map(ch => `<button class="ipam-ch ${ch === cur ? 'on' : ''}" data-ipam-ch="${ch.n}"><span class="ipam-n">${ch.n}</span><span><b>${esc(ch.theme)}</b><span>${esc(ch.q)}</span></span>${ev ? `<i class="ipam-dot ${tone(ch)}"></i>` : ''}</button>`).join(''));
 
-  // Body: presenter script or operator evidence.
-  if (!ev) { setHTML($('#ipamBody'), ''); return; }
-  setHTML($('#ipamBody'), S.ipamView === 'operator' ? ipamOperator(ev, g) : ipamPresenter(ev, att, env === 'mock'));
+  // The chapter: the story in one line, then one card per beat.
+  const kitBeats = Object.fromEntries((ev?.beats || []).map(b => [b.id, b]));
+  const ids = Object.keys(IPAM_CARDS).filter(id => id.startsWith(cur.n.slice(1) + '.'));
+  setHTML($('#ipamBody'), `<div class="ipam-story"><span class="ipam-n big">${cur.n}</span><div><b>${esc(cur.q)}</b><p>${esc(cur.story)}</p></div></div>
+    <div class="ipam-cards">${ids.map(id => ipamCard(id, kitBeats[id], ev, fx, att)).join('')}</div>
+    ${cur.n === '05' ? `<div class="ipam-close">${ico('target', 16)}<span><b>Close:</b> ${esc(IPAM_CLOSE)}</span></div>` : ''}`);
+  setHTML($('#ipamEvidence'), ev ? ipamOperator(ev, g) : '<div class="empty"><b>No evidence yet</b>Plan, then build the lab, to grade every card against the tenant.</div>');
 }
-function ipamPresenter(ev, att, mock) {
-  const open = S.ipamOpen || (S.ipamOpen = new Set(['S1']));
-  return (ev.scenes || []).map(sc => {
-    const beats = (ev.beats || []).filter(b => b.scene === sc.id);
-    const proofs = beats.map(b => ipamProof(ev, b)), worst = proofs.find(p => p.startsWith('NOT VERIFIED')) || proofs.find(p => p === 'UI CHECK REQUIRED') || proofs[0];
-    const [tone, word] = PROOF[worst] || ['', ''];
-    return `<details class="card ipam-scene" data-scene="${esc(sc.id)}" ${open.has(sc.id) ? 'open' : ''}><summary><span class="mono faint">${esc(sc.id)}</span> <b>${esc(sc.title)}</b> <span class="muted small">${esc(sc.minutes)} min · ${beats.length} beat${beats.length === 1 ? '' : 's'}</span>${beats.length ? `<span class="pill ${tone}" style="margin-left:auto">${esc(word)}</span>` : ''}</summary>
-      ${beats.map(b => ipamBeat(ev, b, att, mock)).join('')}</details>`;
-  }).join('');
+function ipamCard(id, kb, ev, fx, att) {
+  const card = IPAM_CARDS[id], p = kb ? ipamProof(ev, kb) : null, [tone] = p ? PROOF[p] : [''];
+  const fallback = p?.startsWith('NOT') && kb?.fallback, objs = card.objs ? card.objs(fx, ev) : [];
+  const ui = (kb?.ui || [])[0], mock = ev?.run?.environment === 'mock';
+  return `<article class="ipam-card ${tone}">
+    <header><span class="mono faint">${esc(id)}</span><h4>${esc(card.title)}</h4></header>
+    ${card.dia(fx, ev) ? `<div class="ipam-dia">${card.dia(fx, ev)}</div>` : ''}
+    <div class="ipam-where">${ico('eye', 14)}<span>${(typeof card.where === 'function' ? card.where(fx) : card.where).map(w => `<b>${esc(w)}</b>`).join('<i>›</i>')}</span></div>
+    ${ipamShot(id)}
+    ${objs.length ? `<div class="ipam-objs">${objs.map(o => `<code>${esc(o)}</code>`).join('')}</div>` : ''}
+    <p class="ipam-say">“${esc(card.say)}”</p>
+    ${fallback ? `<details class="ipam-fb"><summary>Alternative wording</summary><p>${esc(kb.fallback)}</p></details>` : ''}
+    <div class="ipam-value">${ico('target', 14)}<span>${esc(card.value)}</span></div>
+    ${ui ? `<label class="ipam-ui"><input type="checkbox" data-ipam-ui="${esc(ui)}" ${att.has(ui) ? 'checked' : ''} ${!ev || mock ? 'disabled' : ''} title="${!ev ? 'Build the lab first' : mock ? 'Only on a tenant run' : 'Tick once you have rehearsed this in the Portal'}"> Rehearsed</label>` : ''}
+  </article>`;
 }
-function ipamBeat(ev, b, att, mock) {
-  const p = ipamProof(ev, b), [tone, word, help] = PROOF[p], fallback = p.startsWith('NOT VERIFIED');
-  const tbl = b.extra?.preview || b.extra?.register;
-  return `<div class="ipam-beat ${tone}">
-    <div class="row" style="justify-content:space-between;gap:12px"><h4><span class="mono faint">${esc(b.id)}</span> ${esc(b.title)}</h4><span class="pill ${tone}" title="${esc(help)}">${esc(word)}</span></div>
-    ${fallback ? `<div class="ipam-say fb"><b>Say instead (fallback)</b><p>${esc(b.fallback)}</p></div>` : ''}
-    <div class="ipam-say ${fallback ? 'struck' : ''}"><b>Say</b>${(b.say || []).map(l => `<p>${esc(l)}</p>`).join('')}</div>
-    <div class="ipam-grid"><div><b>Show</b><span>${esc(b.show)}</span></div><div><b>Claim only if</b><span>${esc(b.must)}</span></div>${!fallback && b.fallback ? `<div><b>If not</b><span>${esc(b.fallback)}</span></div>` : ''}</div>
-    ${tbl ? `<div class="scroll" style="margin-top:8px"><table class="tbl"><tbody>${tbl.map(r => `<tr>${r.map(v => `<td class="mono small">${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : ''}
-    ${(b.data || []).length || (b.refused || []).length ? `<div class="chips" style="margin-top:8px">${(b.data || []).map(s => ipamStepChip(ev, s, 'accepted')).join('')}${(b.refused || []).map(s => ipamStepChip(ev, s, 'refused')).join('')}</div>` : ''}
-    ${(b.ui || []).map(u => `<label class="ipam-ui"><input type="checkbox" data-ipam-ui="${esc(u)}" ${att.has(u) ? 'checked' : ''} ${mock ? 'disabled title="UI checks are attested on a tenant run only"' : ''}> <span>I saw this on screen: ${esc(ipamUiText(ev, u))}</span></label>`).join('')}
-    ${b.value ? `<div class="ipam-value">${ico('target', 14)}<span><b>Business value</b> ${esc(b.value)}</span></div>` : ''}
-    ${b.transition ? `<p class="small muted" style="margin:8px 0 0"><i>→ ${esc(b.transition)}</i></p>` : ''}
-  </div>`;
+// Portal screenshots per card: frontend/static/ipam-<card>[-n].png with captions in ipam-shots.json.
+// GET /uipam lists them as shots: {card: [{url, note}]}.
+const ipamShots = id => { const v = S.ipam?.shots?.[id]; return !v ? [] : (Array.isArray(v) ? v : [v]).map(x => typeof x === 'string' ? { url: x, note: '' } : x); };
+function ipamShot(id) {
+  const list = ipamShots(id);
+  return list.length ? `<button class="ipam-shot" data-ipam-shot="${esc(id)}" title="${esc(list[0].note || 'Open the Portal screenshot')}"><img src="${esc(list[0].url)}" alt="Infoblox Portal: ${esc(IPAM_CARDS[id].title)}" loading="lazy"><span>${ico('eye', 12)} In the Portal${list.length > 1 ? ` · ${list.length} screens` : ''}</span></button>`
+    : `<div class="ipam-shot none">${ico('eye', 12)} Portal screenshot not captured yet</div>`;
 }
 function ipamOperator(ev, g) {
   const tone = s => s.status === 'failed' ? 'bad' : (IPAM_RANK[s.status] || 0) >= 2 ? 'ok' : s.status === 'request accepted' ? 'warn' : '';
-  const f = ev.facts || {}, dup = f.projected?.duplicates || [];
-  return `<div class="split"><div class="card"><div class="card-head"><div><h3>Findings</h3><div class="sub">Where this run differs from the expected behaviour or from older reports</div></div></div>
-      ${(ev.findings || []).length ? `<ul class="ipam-find">${ev.findings.map(x => `<li class="${x.kind === 'failed' ? 'bad-text' : ''}"><b>${esc(x.kind)}</b> ${esc(x.text)}</li>`).join('')}</ul>` : '<div class="empty"><b>No findings</b>Every step behaved as expected.</div>'}</div>
-    <div class="card"><div class="card-head"><div><h3>Tenant facts</h3><div class="sub">Read-only observations used by the scenes</div></div></div><div class="facts">
-      ${fact('Repeated prefixes', dup.length ? dup.map(d => `${d.prefix} in ${d.spaces.map(s => s.name).join(', ')}`) : 'none found')}${fact('Next available', f.next_available || 'not run')}
-      ${fact('DHCP host', f.dhcp_host ? `${f.dhcp_host}${f.dhcp_host_resolved ? ' (found)' : ' (not found)'}` : '—')}${fact('Leases', f.leases || 'not confirmed')}</div></div></div>
-    <div class="section-title"><h2>Steps</h2><span class="line"></span></div>
-    <div class="card" style="padding:0"><div class="scroll"><table class="tbl"><thead><tr><th>Step</th><th>What</th><th>Expected</th><th>Observed</th><th>Evidence</th><th>Message</th></tr></thead><tbody>
-      ${(ev.steps || []).map(s => `<tr><td class="mono small">${esc(s.sid)}</td><td>${esc(s.desc)}</td><td>${esc(s.expect)}</td><td>${esc(s.outcome || '—')}${s.http ? ` <span class="faint mono">${esc(s.http)}</span>` : ''}</td><td><span class="pill ${tone(s)}">${esc(s.status)}</span></td><td class="small muted">${esc(s.message || s.readback || '')}</td></tr>`).join('')}</tbody></table></div></div>
-    <div class="section-title"><h2>Filter recipes</h2><span class="line"></span></div>
-    <div class="card" style="padding:0"><table class="tbl"><thead><tr><th>Customer question</th><th>Filter in the Portal</th><th>Support</th></tr></thead><tbody>
-      ${(g.recipes || []).map(r => `<tr><td>${esc(r.question)}</td><td class="mono small">${esc(r.filter)}</td><td class="small muted">${esc(r.support)}</td></tr>`).join('')}</tbody></table></div>`;
+  return `<div class="row" style="gap:8px;margin-bottom:12px"><span class="small muted">Run <b class="mono">${esc(ev.run?.run_id)}</b> · ${esc(ev.run?.environment === 'mock' ? 'offline mock' : ev.run?.tenant_host || 'tenant')}</span><span class="spacer"></span>
+      <button class="btn sm ghost" data-ipam-dl="presenter">Script</button><button class="btn sm ghost" data-ipam-dl="report">Report</button><button class="btn sm ghost" data-ipam-dl="attest">attest.json</button></div>
+    ${(ev.findings || []).length ? `<ul class="ipam-find">${ev.findings.map(x => `<li class="${x.kind === 'failed' ? 'bad-text' : ''}"><b>${esc(x.kind)}</b> ${esc(x.text)}</li>`).join('')}</ul>` : ''}
+    <div class="scroll"><table class="tbl"><thead><tr><th>Step</th><th>What</th><th>Expected</th><th>Observed</th><th>Evidence</th><th>Message</th></tr></thead><tbody>
+      ${(ev.steps || []).map(s => `<tr><td class="mono small">${esc(s.sid)}</td><td>${esc(s.desc)}</td><td>${esc(s.expect)}</td><td>${esc(s.outcome || '—')}${s.http ? ` <span class="faint mono">${esc(s.http)}</span>` : ''}</td><td><span class="pill ${tone(s)}">${esc(s.status)}</span></td><td class="small muted">${esc(s.message || s.readback || '')}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function ipamDownload(kind) {
   const ev = ipamEv(); if (!ev) return;
-  const id = ev.run?.run_id || 'run', att = ev.attest?.ui_verified || [];
+  const id = ev.run?.run_id || 'run', att = ev.attest?.ui_verified || [], fx = S.ipam?.fixtures || {};
+  const kb = Object.fromEntries((ev.beats || []).map(b => [b.id, b]));
   let name, text, type = 'text/markdown';
   if (kind === 'attest') { name = `attest_${id}.json`; type = 'application/json'; text = JSON.stringify({ run_id: id, ui_verified: att, leases_confirmed: !!ev.attest?.leases_confirmed }, null, 2); }
   else if (kind === 'report') {
@@ -1707,12 +1789,11 @@ function ipamDownload(kind) {
       + (ev.steps || []).map(s => `| ${s.sid} | ${s.desc} | ${s.expect} | ${s.outcome || ''} ${s.http || ''} | ${s.status} | ${(s.message || s.readback || '').replace(/\|/g, '/')} |`).join('\n')
       + `\n\n## Findings\n\n${(ev.findings || []).map(x => `- **${x.kind}** ${x.text}`).join('\n') || 'None.'}\n`;
   } else {
-    name = `uipam_presenter_${id}.md`;
-    text = `# Universal IPAM story: presenter script\n\nRun ${id}. Each beat is graded against this run's evidence.\n`
-      + (ev.scenes || []).map(sc => `\n## ${sc.id} ${sc.title} (${sc.minutes} min)\n` + (ev.beats || []).filter(b => b.scene === sc.id).map(b => {
-        const p = ipamProof(ev, b);
-        return `\n### ${b.id} ${b.title}  [${p}]\n\n${p.startsWith('NOT VERIFIED') ? `**Say (fallback):** ${b.fallback}\n` : (b.say || []).map(l => `> ${l}`).join('\n') + '\n'}\n- **Show:** ${b.show}\n- **Claim only if:** ${b.must}\n- **Fallback:** ${b.fallback}\n- **Value:** ${b.value || ''}\n`;
-      }).join('')).join('');
+    name = `uipam_story_${id}.md`;
+    text = `# Universal IPAM story\n\nOpen: ${IPAM_OPEN}\n` + IPAM_CH.map(ch => `\n## ${ch.n} ${ch.theme}: ${ch.q}\n\n${ch.story}\n` + Object.keys(IPAM_CARDS).filter(k => k.startsWith(ch.n.slice(1) + '.')).map(k => {
+      const c = IPAM_CARDS[k], p = kb[k] ? ipamProof(ev, kb[k]) : '';
+      return `\n### ${k} ${c.title}\n\n- Where: ${(typeof c.where === 'function' ? c.where(fx) : c.where).join(' › ')}\n${c.objs ? `- Objects: ${c.objs(fx, ev).join('; ')}\n` : ''}- Say: ${p.startsWith('NOT') && kb[k]?.fallback ? `(fallback) ${kb[k].fallback}` : c.say}\n- Value: ${c.value}\n`;
+    }).join('')).join('') + `\nClose: ${IPAM_CLOSE}\n`;
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click();
@@ -1720,21 +1801,13 @@ function ipamDownload(kind) {
 }
 async function ipamAction(act) {
   const ev = ipamEv(), btn = { plan: '#ipamPlan', seed: '#ipamBuild', verify: '#ipamVerify', cleanup: '#ipamClean' }[act];
-  const na = $('#ipamNA')?.checked !== false;
-  if (act === 'seed') {
-    const acct = S.state?.account?.name || S.health?.account?.name || 'approved lab';
-    const ok = await modal({ title: 'Build the IPAM lab fixtures?', icon: 'db', ok: 'Build',
-      body: `<p>This creates IP spaces, realms, address blocks and subnets named <code>${esc(S.ipam?.prefix || 'DEMO-')}…</code> in the tenant this workspace's API key belongs to, then reads each one back.</p><p class="small muted">Use an approved lab tenant only. Nothing outside the prefix is changed, and no DHCP traffic is sent.</p>`,
-      confirmText: acct });
-    if (!ok) return;
-  }
   if (act === 'cleanup') {
-    const ok = await modal({ title: 'Delete the IPAM lab fixtures?', tone: 'danger', icon: 'trash', ok: 'Delete',
-      body: `<p>Deletes only the ${esc(ev?.created || 0)} objects recorded as created by run <code>${esc(ev?.run?.run_id || '')}</code>, newest first, and confirms each is gone. Anything else in the tenant is left alone.</p>`,
+    const ok = await modal({ title: 'Delete the IPAM lab objects?', tone: 'danger', icon: 'trash', ok: 'Delete',
+      body: `<p>Deletes only the ${esc(ev?.created || 0)} objects run <code>${esc(ev?.run?.run_id || '')}</code> created, and confirms each is gone.</p>`,
       confirmText: ev?.run?.run_id || '' });
     if (!ok) return;
   }
-  const body = act === 'cleanup' ? { run_id: ev.run.run_id } : { mode: act, next_available: na, confirm: act === 'seed' };
+  const body = act === 'cleanup' ? { run_id: ev.run.run_id } : { mode: act, next_available: true, confirm: act === 'seed' };
   await busy($(btn), act === 'plan' ? 'Planning…' : act === 'seed' ? 'Starting…' : act === 'verify' ? 'Verifying…' : 'Deleting…', async () => {
     await wsApi(act === 'cleanup' ? '/uipam/cleanup' : '/uipam/run', { method: 'POST', body });
     await refresh();
@@ -1742,19 +1815,15 @@ async function ipamAction(act) {
 }
 function bindIpam() {
   const p = $('#p-ipam'); if (!p) return;
-  seg('ipamView', v => { S.ipamView = v; render(); });
   p.addEventListener('click', e => {
     const a = e.target.closest('[data-ipam]'); if (a && !a.disabled) { ipamAction(a.dataset.ipam).catch(err => toast(esc(err.message), 'bad')); return; }
     const d = e.target.closest('[data-ipam-dl]'); if (d) { ipamDownload(d.dataset.ipamDl); return; }
-    const s = e.target.closest('[data-ipam-sample]');
-    if (s) wsApi('/uipam/sample', { method: 'POST', body: { key: s.dataset.ipamSample } }).then(async () => { await loadIpam(); render(); }).catch(err => toast(esc(err.message), 'bad'));
+    const ch = e.target.closest('[data-ipam-ch]'); if (ch) { S.ipamCh = ch.dataset.ipamCh; render(); return; }
+    const sh = e.target.closest('[data-ipam-shot]');
+    if (sh) modal({ title: `${sh.dataset.ipamShot} ${IPAM_CARDS[sh.dataset.ipamShot].title}: in the Portal`, icon: 'eye', ok: 'Close',
+      body: ipamShots(sh.dataset.ipamShot).map(x => `<figure class="ipam-fig"><img class="ipam-shot-big" src="${esc(x.url)}" alt="">${x.note ? `<figcaption>${esc(x.note)}</figcaption>` : ''}</figure>`).join('') });
   });
-  p.addEventListener('toggle', e => {
-    const d = e.target.closest?.('details[data-scene]'); if (!d) return;
-    S.ipamOpen = S.ipamOpen || new Set(); d.open ? S.ipamOpen.add(d.dataset.scene) : S.ipamOpen.delete(d.dataset.scene);
-  }, true);
   p.addEventListener('change', e => {
-    if (e.target.id === 'ipamNA') { S.ipamNA = e.target.checked; return; }
     const u = e.target.dataset?.ipamUi; if (!u) return;
     const ev = ipamEv(), set = new Set(ev?.attest?.ui_verified || []);
     e.target.checked ? set.add(u) : set.delete(u);
