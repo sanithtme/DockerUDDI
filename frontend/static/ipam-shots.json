@@ -1,20 +1,20 @@
 {
   "1.1": "Address Space view: providers AWS, MSAD, NIOS and NIOS-X. Under NIOS-X, each IP space (DEMO-East, DEMO-West, ...) opens to its subnets.",
-  "2.2": "Network view, realm DEMO-Corp: 198.51.100.0/26 expanded. Both DEMO-Plant and DEMO-West hold it; the red dots mark the overlap.",
-  "2.2-2": "Network view, realm DEMO-Corp: the red dot on 198.51.100.0/26 flags the overlap before you expand it.",
-  "4.1": "Network view: DEMO-Acq holds 203.0.113.192/26; DEMO-Corp holds 203.0.113.0/24 with 203.0.113.0/25 and 203.0.113.192/26 inside.",
-  "4.2": "Network view, DEMO-Corp › 198.51.100.0/26: two rows, IP space DEMO-West (u6-corp-nyc) and DEMO-Plant (u6-acq-plant). One prefix, two owners.",
-  "4.3": "Address Space, NIOS-X › DEMO-CopyAcq: today's 198.51.100.0/26 (realm DEMO-Assess) and the planned replacement 203.0.113.64/26 (u7-replacement).",
-  "5.1": "Filter picker in any IPAM table: Subnet, IP Space, Subnet Realm, Subnet Usage, Subnet Tags and more.",
-  "5.2": "10.10.8.0/24 in DEMO-West filtered by IP Address Usage IS Fixed Address: 10.10.8.10 (u8-fixed).",
   "1.2": "Address Space view filtered to Subnet IS 10.10.1.0/24: two rows, IP space DEMO-West (u1-west-lan) and DEMO-Lab (u2-lab-copy). The same prefix in two IP spaces.",
   "2.1": "Network view, DEMO-Corp › 10.0.0.0/8 › 10.10.0.0/16: subnet 10.10.1.0/24, IP space DEMO-West, realm DEMO-Corp.",
   "2.1-2": "Same realm, next subnet: 10.10.2.0/24, IP space DEMO-East, realm DEMO-Corp. Two teams, two IP spaces, one realm.",
+  "2.2": "Network view, DEMO-Assess › 198.51.100.0/26: DEMO-CopyAcq and DEMO-CopyCorp both carry the overlap marker. The table lists both rows with OVERLAP Yes, realm DEMO-Assess.",
   "2.3": "Add Subnet 10.10.1.0/24 in DEMO-East is refused: \"CIDR range '10.10.1.0/24' conflicts with existing block `delegation`, '10.10.1.0/24'.\"",
   "2.4": "Network view, DEMO-Corp › Overlapping Block 192.168.0.0/16 › 192.168.1.0/24: the same subnet under both DEMO-East and DEMO-West, no overlap marker.",
   "3.1": "Hover tooltip in the DEMO-Corp tree: 10.211.0.0/16 is a Federated Block.",
   "3.1-2": "Hover tooltip: 10.250.0.0/16 is a Reserved Block.",
   "3.1-3": "Hover tooltip: 192.168.0.0/16 is an Overlapping Block.",
   "3.2": "Add Subnet 10.250.1.0/24 in DEMO-West is refused: \"The address block or subnet is reserved.\"",
-  "3.3": "Details panel for 10.211.1.0/24 (Address Block u5-parent-fed): IP space DEMO-West, realm DEMO-Corp, 256 addresses free."
+  "3.3": "Details panel for 10.211.1.0/24 (Address Block u5-parent-fed): IP space DEMO-West, realm DEMO-Corp, 0% utilization, 256 addresses free.",
+  "4.1": "Network view: DEMO-Acq holds 203.0.113.192/26; DEMO-Corp holds 203.0.113.0/24 with 203.0.113.0/25 and 203.0.113.192/26 inside.",
+  "4.2": "Network view, DEMO-Assess › 198.51.100.0/26: DEMO-CopyAcq and DEMO-CopyCorp both carry the overlap marker. The table lists both rows with OVERLAP Yes, realm DEMO-Assess.",
+  "4.2-2": "Address Space, NIOS-X › DEMO-CopyAcq › 198.51.100.0/26: OVERLAP Yes. The same prefix sits in DEMO-CopyCorp (left tree).",
+  "4.3": "Address Space, NIOS-X › DEMO-CopyAcq: 198.51.100.0/26 (u7-copy-acq) and the planned replacement 203.0.113.64/26 (u7-replacement).",
+  "5.1": "Filter picker in any IPAM table: Subnet, IP Space, Subnet Realm, Subnet Usage, Subnet Tags and more.",
+  "5.2": "10.10.8.0/24 in DEMO-West filtered by IP Address Usage IS Fixed Address: 10.10.8.10 (u8-fixed)."
 }
